@@ -216,6 +216,7 @@ import {
   isLocalHomeServer,
   isLocalBridgeProbePending,
   waitForLocalBridgeProbe,
+  retryProbeLocalBridge,
   isFileListExclusiveRomanianTitle,
   buildFileListApiUrl,
   normalizeFileListResolveData,
@@ -231,6 +232,10 @@ import { setActiveTvPlaylistContext } from '../components/tv/TvOsdChannelList';
 import { RadioPipPlayer } from '../components/player/RadioPipPlayer';
 import { MusicPipPlayer, toggleMusicPip } from '../components/player/MusicPipPlayer';
 import { useAudioPlayer } from '../hooks/useAudioPlayer';
+import {
+  resolveEpisodeGridNavigation,
+  inferGridColumnCount,
+} from '../utils/episodeGridNav';
 
 interface SmartTvLampaViewProps {
   onExitTvMode: () => void;
@@ -2676,6 +2681,8 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
   const [klubSuggestions, setKlubSuggestions] = useState<KlubnichkaVideoCard[]>([]);
   const klubSuggestionsListRef = useRef<HTMLDivElement | null>(null);
   const [isInfoSheetOpen, setIsInfoSheetOpen] = useState<boolean>(false);
+  const [isFallbackSourcePickerOpen, setIsFallbackSourcePickerOpen] =
+    useState<boolean>(false);
   const [isPlayingVod, setIsPlayingVod] = useState<boolean>(false);
   isPlayingVodRef.current = isPlayingVod;
   const isEpisodesDrawerOpenRef = useRef<boolean>(false);
@@ -4377,6 +4384,10 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
           setIsKlubSuggestionsOpen(false);
           return;
         }
+        if (isFallbackSourcePickerOpen) {
+          setIsFallbackSourcePickerOpen(false);
+          return;
+        }
         if (isInfoSheetOpen) {
           setIsInfoSheetOpen(false);
           vodAudioBtnRef.current?.focus();
@@ -4401,6 +4412,7 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
         }
         setIsPlayingVod(false);
         setIsInfoSheetOpen(false);
+        setIsFallbackSourcePickerOpen(false);
         if (activeVodItem?.id.startsWith('yt_') || activeVodItem?.isAdultKlubnichka) {
           setActiveVodItem(null);
           if (!activeVodItem?.isAdultKlubnichka) {
@@ -4460,6 +4472,7 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
     hideVodOsd,
     pendingResumePromptSec,
     isInfoSheetOpen,
+    isFallbackSourcePickerOpen,
     isEpisodesDrawerOpen,
     isKlubSuggestionsOpen,
     isTrailerModalOpen,
@@ -4615,6 +4628,10 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
             }, 35);
             return;
           }
+          if (isFallbackSourcePickerOpen) {
+            setIsFallbackSourcePickerOpen(false);
+            return;
+          }
           if (isInfoSheetOpen) {
             setIsInfoSheetOpen(false);
             vodAudioBtnRef.current?.focus();
@@ -4640,6 +4657,7 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
           flushPlaybackOnClose();
           setIsPlayingVod(false);
           setIsInfoSheetOpen(false);
+          setIsFallbackSourcePickerOpen(false);
           if (activeVodItem?.id.startsWith('yt_') || activeVodItem?.isAdultKlubnichka) {
             setActiveVodItem(null);
             if (!activeVodItem?.isAdultKlubnichka) {
@@ -5037,7 +5055,11 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
         const isVodSubMenuOpen =
           Boolean(vodMenuState) && vodMenuState !== 'none';
         const isAnyVodOverlayOpen =
-          isInfoSheetOpen || isEpisodesDrawerOpen || isKlubSuggestionsOpen || isVodSubMenuOpen;
+          isInfoSheetOpen ||
+          isFallbackSourcePickerOpen ||
+          isEpisodesDrawerOpen ||
+          isKlubSuggestionsOpen ||
+          isVodSubMenuOpen;
         const activeEl = document.activeElement as HTMLElement | null;
         const isOsdControlFocused =
           isVodOsdVisible &&
@@ -5146,6 +5168,7 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
         }
 
         // 4. RED BUTTON (403 / 183 / F1 / ColorF0Red / Red / 'r'): Toggle Video Source & Quality Menu directly
+        // NEVER open Info Serial on Red even when stream is loading or failed (open Fallback Source Picker instead).
         if (
           kc === 403 ||
           kc === 183 ||
@@ -5159,15 +5182,31 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
           e.stopImmediatePropagation();
           wakeVodOsd();
           setIsEpisodesDrawerOpen(false);
+          setIsInfoSheetOpen(false);
           if (vodMenuEl) {
-            setIsInfoSheetOpen(false);
+            setIsFallbackSourcePickerOpen(false);
             window.dispatchEvent(
               new CustomEvent('aether:vod-open-menu', {
                 detail: { menu: 'quality' },
               })
             );
           } else {
-            setIsInfoSheetOpen((prev) => !prev);
+            setIsFallbackSourcePickerOpen((prev) => {
+              const nextOpen = !prev;
+              if (nextOpen) {
+                window.setTimeout(() => {
+                  const firstBtn =
+                    playerBoxRef.current?.querySelector<HTMLElement>(
+                      '[data-fallback-source-picker="true"] [data-server-opt-active="true"]'
+                    ) ||
+                    playerBoxRef.current?.querySelector<HTMLElement>(
+                      '[data-fallback-source-picker="true"] button'
+                    );
+                  firstBtn?.focus();
+                }, 45);
+              }
+              return nextOpen;
+            });
           }
           return;
         }
@@ -5333,9 +5372,33 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
               }
             }
           } else if (
+            isFallbackSourcePickerOpen &&
+            (e.key === 'ArrowDown' || e.key === 'ArrowUp')
+          ) {
+            e.preventDefault();
+            e.stopPropagation();
+            const btns = Array.from(
+              playerBoxRef.current?.querySelectorAll<HTMLButtonElement>(
+                '[data-fallback-source-picker="true"] button:not([disabled])'
+              ) || []
+            );
+            if (btns.length > 0) {
+              const idx = btns.indexOf(activeEl as HTMLButtonElement);
+              const nextIdx =
+                idx === -1
+                  ? 0
+                  : e.key === 'ArrowDown'
+                    ? (idx + 1) % btns.length
+                    : (idx - 1 + btns.length) % btns.length;
+              btns[nextIdx]?.focus();
+              btns[nextIdx]?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+            }
+            return;
+          } else if (
             e.key === 'ArrowDown' &&
             !isVodSubMenuOpen &&
             !isInfoSheetOpen &&
+            !isFallbackSourcePickerOpen &&
             !isEpisodesDrawerOpen &&
             (!isOsdControlFocused ||
               Boolean(
@@ -6182,12 +6245,93 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
           return Math.abs(aCy - bCy) <= Math.max(26, Math.min(a.height, b.height) * 0.72);
         };
 
+        // 0. Dedicated Series Episode Grid Navigation (Details 4-col grid & In-Player Episodes Drawer 3-col grid):
+        //    Moves linearly on Left/Right (wrapping cleanly across rows and stopping at the last episode)
+        //    and strictly by column stride on Up/Down, preventing diagonal jumps or leaking into Drawer headers/Cast!
+        if (
+          current.matches('[data-episode-card="true"]') &&
+          current.parentElement &&
+          (e.key === 'ArrowLeft' ||
+            e.key === 'ArrowRight' ||
+            e.key === 'ArrowUp' ||
+            e.key === 'ArrowDown')
+        ) {
+          const epContainer = current.parentElement;
+          const isInEpDrawer = Boolean(
+            current.closest('[data-episodes-drawer="true"]')
+          );
+          const rawEpCards = epContainer.querySelectorAll<HTMLElement>(
+            '[data-episode-card="true"]:not([disabled])'
+          );
+          const epCards: Array<{ el: HTMLElement; rect: DOMRect }> = [];
+          for (let i = 0; i < rawEpCards.length; i++) {
+            const el = rawEpCards[i];
+            const r = el.getBoundingClientRect();
+            if (r.width > 0 && r.height > 0) {
+              epCards.push({ el, rect: r });
+            }
+          }
+          const curEpIdx = epCards.findIndex((item) => item.el === current);
+          if (curEpIdx >= 0) {
+            const cols = inferGridColumnCount(epCards.map((c) => c.rect.top));
+            const navDec = resolveEpisodeGridNavigation({
+              key: e.key,
+              currentIndex: curEpIdx,
+              totalCount: epCards.length,
+              columns: cols,
+              isDrawer: isInEpDrawer,
+            });
+            if (navDec.action === 'focus') {
+              const target = epCards[navDec.index];
+              if (target) {
+                e.preventDefault();
+                focusTvTarget(target.el, target.rect);
+                return;
+              }
+            } else if (navDec.action === 'stay') {
+              e.preventDefault();
+              return;
+            } else if (navDec.action === 'open_sidebar') {
+              e.preventDefault();
+              if (asideEl) {
+                const targetSidebarBtn =
+                  asideEl.querySelector<HTMLElement>(
+                    '[data-sidebar-active="true"]'
+                  ) || asideEl.querySelector<HTMLElement>('button');
+                if (targetSidebarBtn) {
+                  focusTvTarget(targetSidebarBtn);
+                  return;
+                }
+              }
+              if (
+                activeVodItem &&
+                !isPlayingVod &&
+                !isSidebarOpen &&
+                !isSettingsDrawerOpen
+              ) {
+                setIsSidebarOpen(true);
+                window.setTimeout(() => {
+                  const firstNav =
+                    rootContainerRef.current?.querySelector<HTMLElement>(
+                      'aside [data-sidebar-active="true"]'
+                    ) ||
+                    rootContainerRef.current?.querySelector<HTMLElement>(
+                      'aside button'
+                    );
+                  firstNav?.focus();
+                }, 40);
+              }
+              return;
+            }
+            // 'passthrough' -> fall through to standard Up/Down spatial nav (Season tabs above / Cast below)
+          }
+        }
+
         // 1. ArrowLeft inside <main>: stay strictly on the same horizontal row, or if at leftmost item of the row, jump to <aside>!
         if (
           e.key === 'ArrowLeft' &&
           isCurrentInMain &&
           mainEl &&
-          asideEl &&
           !isSettingsDrawerOpen &&
           !isFilterDrawerOpen &&
           !isCatalogDrawerOpen
@@ -6240,12 +6384,36 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
             focusTvTarget(bestColLeft.el, bestColLeft.rect);
             return;
           }
-          const targetSidebarBtn =
-            asideEl.querySelector<HTMLElement>('[data-sidebar-active="true"]') ||
-            asideEl.querySelector<HTMLElement>('button');
-          if (targetSidebarBtn) {
+          if (asideEl) {
+            const targetSidebarBtn =
+              asideEl.querySelector<HTMLElement>('[data-sidebar-active="true"]') ||
+              asideEl.querySelector<HTMLElement>('button');
+            if (targetSidebarBtn) {
+              e.preventDefault();
+              focusTvTarget(targetSidebarBtn);
+              return;
+            }
+          } else if (
+            activeVodItem &&
+            !isPlayingVod &&
+            !isSidebarOpen &&
+            !isSettingsDrawerOpen
+          ) {
             e.preventDefault();
-            focusTvTarget(targetSidebarBtn);
+            setIsSidebarOpen(true);
+            window.setTimeout(() => {
+              const firstNav =
+                rootContainerRef.current?.querySelector<HTMLElement>(
+                  'aside [data-sidebar-active="true"]'
+                ) ||
+                rootContainerRef.current?.querySelector<HTMLElement>(
+                  'aside button'
+                );
+              firstNav?.focus();
+            }, 40);
+            return;
+          } else {
+            e.preventDefault();
             return;
           }
         }
@@ -6442,7 +6610,8 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
             }
           }
         } else {
-          // Drawer / Modal Left & Right
+          // Drawer / Modal Left & Right: stay strictly on the same horizontal row so header bars
+          // (e.g. Seasons / Sort / Close in Episodes Drawer) never zig-zag into cards below!
           for (let i = 0; i < focusablesWithRect.length; i++) {
             const item = focusablesWithRect[i];
             if (item.el === current) continue;
@@ -6453,6 +6622,7 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
             const dy = cy - curCy;
             if (e.key === 'ArrowRight' && dx <= 6) continue;
             if (e.key === 'ArrowLeft' && dx >= -6) continue;
+            if (!isSameHorizontalRow(curRect, r)) continue;
             const score = Math.abs(dx) + Math.abs(dy) * 3.2;
             if (score < bestScore) {
               bestScore = score;
@@ -6542,6 +6712,7 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
     hideVodOsd,
     pendingResumePromptSec,
     isInfoSheetOpen,
+    isFallbackSourcePickerOpen,
     isEpisodesDrawerOpen,
     isKlubSuggestionsOpen,
     klubSuggestions,
@@ -16884,7 +17055,8 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                                 onClick={() => {
                                   wakeVodOsd();
                                   setIsEpisodesDrawerOpen(false);
-                                  setIsInfoSheetOpen((v) => !v);
+                                  setIsInfoSheetOpen(false);
+                                  setIsFallbackSourcePickerOpen((v) => !v);
                                 }}
                                 title="Sursă & Calitate Video (Butonul Roșu)"
                                 aria-label="Sursă & Calitate Video (Butonul Roșu)"
@@ -16970,6 +17142,130 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                           </div>
                         </div>
                       )}
+
+                    {/* FALLBACK SOURCE & QUALITY PICKER (RED BUTTON WHEN PLAYER IS LOADING OR SOURCE FAILED) */}
+                    {isFallbackSourcePickerOpen && (
+                      <div
+                        data-fallback-source-picker="true"
+                        className="absolute inset-x-4 sm:inset-x-auto sm:right-8 bottom-20 z-40 sm:w-[460px] max-w-[calc(100vw-2rem)] max-h-[75vh] overflow-y-auto rounded-[28px] bg-[#0d111a]/95 tahoe-glass border border-white/15 p-5 shadow-[0_24px_64px_rgba(0,0,0,0.9)] text-white"
+                      >
+                        <div className="flex items-center justify-between gap-3 pb-3 mb-3 border-b border-white/10">
+                          <div className="flex items-center gap-2">
+                            <span className="w-2.5 h-2.5 rounded-full bg-[#FF453A]" />
+                            <h3 className="text-base font-bold tracking-tight">
+                              {tr(
+                                'Sursă & Calitate Video',
+                                'Video Source & Quality',
+                                'Источник и качество'
+                              )}
+                            </h3>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setIsFallbackSourcePickerOpen(false)}
+                            className="h-9 px-3 rounded-full bg-white/10 hover:bg-white/20 focus:bg-white focus:text-zinc-950 text-xs font-bold cursor-pointer"
+                          >
+                            {tr('Închide', 'Close', 'Закрыть')}
+                          </button>
+                        </div>
+
+                        <div className="space-y-2">
+                          <div className="text-[11px] font-bold uppercase tracking-wider text-zinc-400">
+                            {tr('Servere disponibile', 'Available servers', 'Доступные серверы')}
+                          </div>
+                          {(currentServerOptions.length > 0
+                            ? currentServerOptions
+                            : [
+                                {
+                                  id: 'filelist_torrent' as VodServerId,
+                                  label: 'FileList / Kinozal 4K (QNAP)',
+                                },
+                                {
+                                  id: 'kinogram_hls' as VodServerId,
+                                  label: 'Cloud Direct HD / iEdem',
+                                },
+                              ]
+                          ).map((srv) => {
+                            const isAct = activeServer === srv.id;
+                            return (
+                              <button
+                                key={`fb_srv_${srv.id}`}
+                                type="button"
+                                data-server-opt-active={isAct ? 'true' : undefined}
+                                onClick={() => {
+                                  userManuallySelectedServerRef.current = true;
+                                  if (srv.id !== 'filelist_torrent') {
+                                    userSelectedFlTorrentIdRef.current = null;
+                                  }
+                                  setActiveServer(srv.id);
+                                  setIsFallbackSourcePickerOpen(false);
+                                }}
+                                className={`w-full min-h-[44px] px-4 py-2.5 rounded-2xl flex items-center justify-between gap-2 text-left text-sm font-semibold transition-all focus:outline-none focus:bg-white focus:text-zinc-950 cursor-pointer ${
+                                  isAct
+                                    ? 'bg-emerald-500/25 border border-emerald-400/60 text-emerald-100'
+                                    : 'bg-white/[0.06] border border-white/10 text-zinc-100 hover:bg-white/12'
+                                }`}
+                              >
+                                <span className="truncate">{srv.label}</span>
+                                {isAct && (
+                                  <span className="text-[11px] font-black uppercase px-2 py-0.5 rounded-full bg-emerald-400 text-zinc-950 shrink-0">
+                                    {tr('Activ', 'Active', 'Актив')}
+                                  </span>
+                                )}
+                              </button>
+                            );
+                          })}
+                        </div>
+
+                        {flQualityOptions.length > 0 && (
+                          <div className="mt-4 space-y-2">
+                            <div className="text-[11px] font-bold uppercase tracking-wider text-zinc-400">
+                              {tr('Torente / Calități', 'Torrents / Qualities', 'Торренты / Качество')}
+                            </div>
+                            {flQualityOptions.slice(0, 6).map((opt) => (
+                              <button
+                                key={`fb_q_${opt.id}`}
+                                type="button"
+                                onClick={() => {
+                                  opt.onSelect();
+                                  setIsFallbackSourcePickerOpen(false);
+                                }}
+                                className={`w-full min-h-[44px] px-4 py-2.5 rounded-2xl flex items-center justify-between gap-2 text-left text-xs font-semibold transition-all focus:outline-none focus:bg-white focus:text-zinc-950 cursor-pointer ${
+                                  opt.active
+                                    ? 'bg-emerald-500/25 border border-emerald-400/60 text-emerald-100'
+                                    : 'bg-white/[0.06] border border-white/10 text-zinc-200 hover:bg-white/12'
+                                }`}
+                              >
+                                <span className="truncate">{opt.label}</span>
+                                {opt.badge && (
+                                  <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-white/15 shrink-0">
+                                    {opt.badge}
+                                  </span>
+                                )}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+
+                        <div className="mt-4 pt-3 border-t border-white/10 flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void retryProbeLocalBridge();
+                              userManuallySelectedServerRef.current = false;
+                              setIsFallbackSourcePickerOpen(false);
+                            }}
+                            className="flex-1 min-h-[44px] px-4 py-2 rounded-2xl bg-white/10 hover:bg-white/20 focus:bg-white focus:text-zinc-950 text-xs font-bold cursor-pointer"
+                          >
+                            {tr(
+                              'Reîncearcă server QNAP',
+                              'Retry QNAP server',
+                              'Повторить сервер QNAP'
+                            )}
+                          </button>
+                        </div>
+                      </div>
+                    )}
 
                     {/* APPLE macOS TAHOE FLOATING INFORMATION SHEET OVERLAY IN FULLSCREEN PLAYER (YELLOW BUTTON: DESCRIERE FILM CU POZĂ & ACTORI) */}
                     {isInfoSheetOpen && (

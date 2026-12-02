@@ -300,7 +300,7 @@ export const SettingsView: React.FC = () => {
               Conectare pe TV LG (Media Station X & webOS)
             </h2>
             <p className="text-sm text-slate-600 dark:text-zinc-400">
-              Introdu adresa de mai jos în aplicația <strong>Media Station X</strong> (Settings → Start Parameter → Setup) de pe televizorul tău LG:
+              În <strong>Media Station X</strong> (Settings → Start Parameter → Setup) activează iconița de <strong>Lacăt (HTTPS)</strong> și introdu adresa de mai jos:
             </p>
           </div>
         </div>

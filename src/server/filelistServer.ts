@@ -12,6 +12,10 @@ import {
 } from './transcodePlanner.ts';
 import { isSmartTvUserAgent } from '../utils/platformCapabilities.ts';
 import { isRomanianVodTitleOrImdb } from '../shared/vodOriginPolicy.mjs';
+import {
+  hasHealthyPlayableFileListTorrent,
+  selectBestTorrentCandidatePool,
+} from '../services/vodSourceResolver.ts';
 
 const EXPLICIT_FFMPEG_PATH = (process.env.FILMIO_FFMPEG_PATH || '').trim();
 const SYSTEM_FFMPEG_PATH = EXPLICIT_FFMPEG_PATH || '/usr/bin/ffmpeg';
@@ -259,7 +263,9 @@ interface GlobalFileListState {
   internalRangeServerPort: number;
   rangePrioritySeq: number;
   lastFlIpVerifiedAt?: number;
+  lastFlForceLoginAt?: number;
   inFlightFlUnlockPromise?: Promise<boolean> | null;
+  inFlightFlAuthPromise?: Promise<FileListSession> | null;
   liveSubBuckets?: Map<string, LiveSubBucket>;
 }
 
@@ -710,10 +716,24 @@ export async function authenticateFileList(
   password?: string
 ): Promise<FileListSession> {
   const current = loadSession();
+  const hasExplicitCreds = Boolean(username || password);
+  if (
+    !hasExplicitCreds &&
+    current.cookie?.includes('uid=') &&
+    gState.lastFlForceLoginAt &&
+    Date.now() - gState.lastFlForceLoginAt < 60_000
+  ) {
+    return current;
+  }
+  if (!hasExplicitCreds && gState.inFlightFlAuthPromise) {
+    return gState.inFlightFlAuthPromise;
+  }
   const user = (username || current.username || DEFAULT_FL_CREDENTIALS.username).trim();
   const pass = password || current.password || DEFAULT_FL_CREDENTIALS.password;
 
-  try {
+  const authTask = (async (): Promise<FileListSession> => {
+    gState.lastFlForceLoginAt = Date.now();
+    try {
     const res1 = await safeFetch('https://filelist.io/login.php', {
       headers: { 'User-Agent': USER_AGENT },
     });
@@ -808,11 +828,28 @@ export async function authenticateFileList(
     console.warn('[FileList-Auth] authenticateFileList error:', (err as Error)?.message || err);
     return current;
   }
+  })();
+
+  if (!hasExplicitCreds) {
+    gState.inFlightFlAuthPromise = authTask;
+    try {
+      return await authTask;
+    } finally {
+      if (gState.inFlightFlAuthPromise === authTask) {
+        gState.inFlightFlAuthPromise = null;
+      }
+    }
+  }
+  return authTask;
 }
 
 export async function ensureFileListTrackerIpUnlocked(force = false): Promise<boolean> {
+  // Never flood FileList.io takelogin.php: hard 90s cooldown on forced re-logins
+  const effectiveForce =
+    force &&
+    (!gState.lastFlForceLoginAt || Date.now() - gState.lastFlForceLoginAt >= 90_000);
   if (
-    !force &&
+    !effectiveForce &&
     gState.lastFlIpVerifiedAt &&
     Date.now() - gState.lastFlIpVerifiedAt < 10 * 60 * 1000
   ) {
@@ -825,7 +862,7 @@ export async function ensureFileListTrackerIpUnlocked(force = false): Promise<bo
   const runPromise = (async (): Promise<boolean> => {
     try {
       const current = loadSession();
-      let needLogin = force || !current.cookie?.includes('uid=');
+      let needLogin = effectiveForce || !current.cookie?.includes('uid=');
       let okSession = false;
 
       if (!needLogin) {
@@ -843,6 +880,7 @@ export async function ensureFileListTrackerIpUnlocked(force = false): Promise<bo
 
       let activeSession = current;
       if (needLogin) {
+        gState.lastFlForceLoginAt = Date.now();
         activeSession = await authenticateFileList();
         try {
           const verifyRes = await safeFetch('https://filelist.io/my.php', {
@@ -855,7 +893,9 @@ export async function ensureFileListTrackerIpUnlocked(force = false): Promise<bo
         }
       }
 
-      gState.lastFlIpVerifiedAt = Date.now();
+      if (okSession) {
+        gState.lastFlIpVerifiedAt = Date.now();
+      }
 
       for (const [eid, entry] of activeEngines.entries()) {
         if (eid <= 0 || !entry?.engine) continue;
@@ -1351,17 +1391,18 @@ const DEFAULT_PUBLIC_TRACKERS = [
 ];
 
 const RUSSIAN_OPEN_HTTP_TRACKERS = [
+  'http://tracker.opentrackr.org:1337/announce',
   'http://bt.t-ru.org/ann',
   'http://bt2.t-ru.org/ann',
   'http://bt3.t-ru.org/ann',
   'http://bt4.t-ru.org/ann',
-  'http://tracker.opentrackr.org:1337/announce',
 ];
 
 async function announceDirectHttpPeersForEngine(
   infoHash: string,
   engine: any,
-  entry?: ActiveTorrentEngine
+  entry?: ActiveTorrentEngine,
+  extraTrackers?: string[]
 ): Promise<number> {
   const cleanHash = String(infoHash || '').trim().toLowerCase();
   if (!/^[a-f0-9]{40}$/.test(cleanHash) || typeof engine?.connect !== 'function') {
@@ -1381,13 +1422,20 @@ async function announceDirectHttpPeersForEngine(
   }
   const peerId = `-qB4650-${cleanHash.slice(0, 12)}`;
   const discovered = new Set<string>();
+  const httpTrackers = Array.from(
+    new Set([
+      ...(extraTrackers || []).filter((t) => /^https?:\/\//i.test(String(t || '').trim())),
+      ...RUSSIAN_OPEN_HTTP_TRACKERS,
+    ])
+  ).slice(0, 12);
 
   await Promise.all(
-    RUSSIAN_OPEN_HTTP_TRACKERS.map(async (trUrl) => {
+    httpTrackers.map(async (trUrl) => {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 3500);
       try {
-        const announceUrl = `${trUrl}?info_hash=${encodedHash}&peer_id=${encodeURIComponent(peerId)}&port=6881&uploaded=0&downloaded=0&left=1000000&compact=1&numwant=100`;
+        const sep = trUrl.includes('?') ? '&' : '?';
+        const announceUrl = `${trUrl}${sep}info_hash=${encodedHash}&peer_id=${encodeURIComponent(peerId)}&port=6881&uploaded=0&downloaded=0&left=1000000&compact=1&numwant=100`;
         const res = await fetch(announceUrl, {
           signal: controller.signal,
           headers: { 'User-Agent': 'qBittorrent/4.6.5' },
@@ -1418,7 +1466,16 @@ async function announceDirectHttpPeersForEngine(
           ) {
             continue;
           }
-          discovered.add(`${a}.${b}.${c}.${d}:${port}`);
+          const addr = `${a}.${b}.${c}.${d}:${port}`;
+          if (!discovered.has(addr)) {
+            discovered.add(addr);
+            // Connect immediately as each tracker responds (never block on slower trackers!)
+            try {
+              engine.connect(addr);
+            } catch {
+              // ignore
+            }
+          }
         }
       } catch {
         // ignore tracker timeout / unreachable host
@@ -1428,13 +1485,6 @@ async function announceDirectHttpPeersForEngine(
     })
   );
 
-  for (const addr of discovered) {
-    try {
-      engine.connect(addr);
-    } catch {
-      // ignore
-    }
-  }
   return discovered.size;
 }
 
@@ -2517,9 +2567,12 @@ async function getOrStartTorrentEngine(
     };
 
     if (torrentId < 0 && magnetMeta?.infoHash) {
-      announceDirectHttpPeersForEngine(magnetMeta.infoHash, engine, entry).catch(
-        () => {}
-      );
+      announceDirectHttpPeersForEngine(
+        magnetMeta.infoHash,
+        engine,
+        entry,
+        magnetMeta.trackers
+      ).catch(() => {});
     }
 
     if (torrentId > 0) {
@@ -2889,7 +2942,9 @@ function prewarmVideoTailCues(
     }
 
     const totalLen = Number(rawFile.length);
-    const tailStart = Math.max(0, totalLen - 2 * 1024 * 1024);
+    const isMp4Tail = /\.(mp4|m4v|mov)$/i.test(rawFile.name || '');
+    const tailWindowBytes = isMp4Tail ? 5 * 1024 * 1024 : 2 * 1024 * 1024;
+    const tailStart = Math.max(0, totalLen - tailWindowBytes);
     if (verifyDiskPiecesForByteRange(entry, fileIdx, tailStart, totalLen - 1)) {
       entry.prewarmedFiles.add(fileIdx);
       return;
@@ -2908,7 +2963,7 @@ function prewarmVideoTailCues(
             tailStream.startPiece +
             1
         );
-        entry.engine.critical(tailStream.startPiece, Math.min(3, span));
+        entry.engine.critical(tailStream.startPiece, Math.min(isMp4Tail ? 5 : 3, span));
       }
     } catch {
       // ignore
@@ -2972,6 +3027,12 @@ async function probeTorrentVideoFile(
     };
   }
 
+  const verifiedDiskPath = getVerifiedCompleteDiskFilePath(entry, fileIdx);
+  const probeUseRangeUrl =
+    !verifiedDiskPath && /\.(mp4|m4v|mov)$/i.test(rawFile.name || '')
+      ? `http://127.0.0.1:${await ensureInternalRangeServer()}/raw?id=${entry.id}&fileIdx=${fileIdx}`
+      : null;
+
   const probePromise = new Promise<{
     durationSec: number;
     videoCodec: string;
@@ -2984,11 +3045,10 @@ async function probeTorrentVideoFile(
     }>;
     subtitleTracks?: EmbeddedSubtitleTrack[];
   }>((resolve) => {
-    const verifiedDiskPath = getVerifiedCompleteDiskFilePath(entry, fileIdx);
     const ff = spawn(RESOLVED_FFMPEG_BIN, [
       '-hide_banner',
       '-i',
-      verifiedDiskPath || 'pipe:0',
+      verifiedDiskPath || probeUseRangeUrl || 'pipe:0',
     ]);
     let stderr = '';
     ff.stderr.on('data', (d) => {
@@ -2996,7 +3056,7 @@ async function probeTorrentVideoFile(
     });
 
     let rs: any = null;
-    if (!verifiedDiskPath) {
+    if (!verifiedDiskPath && !probeUseRangeUrl) {
       const probeBytes = Math.min(rawFile.length - 1, 2 * 1024 * 1024);
       const headerDiskPath = verifyDiskPiecesForByteRange(
         entry,
@@ -3445,7 +3505,7 @@ function attachRollingPieceReadahead(
   }
 }
 
-const RANGE_SERVER_VERSION = 3;
+const RANGE_SERVER_VERSION = 4;
 
 function ensureInternalRangeServer(): Promise<number> {
   if (
@@ -3465,6 +3525,7 @@ function ensureInternalRangeServer(): Promise<number> {
         const id = parseInt(u.searchParams.get('id') || '0', 10);
         const fileIdx = parseInt(u.searchParams.get('fileIdx') || '0', 10);
         const entry = await getOrStartTorrentEngine(id);
+        entry.lastAccessed = Date.now();
         if (!entry.activeStreams) {
           entry.activeStreams = new Set();
         }
@@ -3482,18 +3543,21 @@ function ensureInternalRangeServer(): Promise<number> {
         const endPart = range ? range.replace(/bytes=/, '').split('-')[1] : '';
         const end = endPart ? parseInt(endPart, 10) : total - 1;
 
+        const contentType = /\.(mp4|m4v|mov)$/i.test(videoFile.name || '')
+          ? 'video/mp4'
+          : 'video/x-matroska';
         if (range) {
           res.writeHead(206, {
             'Content-Range': `bytes ${start}-${end}/${total}`,
             'Accept-Ranges': 'bytes',
             'Content-Length': end - start + 1,
-            'Content-Type': 'video/x-matroska',
+            'Content-Type': contentType,
           });
         } else {
           res.writeHead(200, {
             'Content-Length': total,
             'Accept-Ranges': 'bytes',
-            'Content-Type': 'video/x-matroska',
+            'Content-Type': contentType,
           });
         }
         if (req.method === 'HEAD') {
@@ -3561,12 +3625,19 @@ function ensureInternalRangeServer(): Promise<number> {
         entry.activeStreams.add(closeStream);
         req.on('aborted', closeStream);
         res.on('close', closeStream);
+        res.on('error', closeStream);
+        s.on('error', closeStream);
         s.pipe(res);
       } catch {
         if (!res.headersSent) res.writeHead(500);
         res.end();
       }
     });
+    // Prevent Node 18/22/24's default 5-minute requestTimeout (300s) from dropping long MP4/seeked loopback streams mid-playback!
+    srv.requestTimeout = 0;
+    srv.timeout = 0;
+    srv.headersTimeout = 60_000;
+    srv.keepAliveTimeout = 65_000;
     srv.listen(0, '127.0.0.1', () => {
       const addr = srv.address();
       gState.internalRangeServerPort =
@@ -4207,7 +4278,7 @@ export async function handleFileListRequest(
       }
 
       if (
-        matchingTorrents.length === 0 &&
+        !hasHealthyPlayableFileListTorrent(matchingTorrents) &&
         !isRussianParam &&
         !isRomanianQuery &&
         imdbParam &&
@@ -4432,14 +4503,7 @@ export async function handleFileListRequest(
       }
 
       if (!targetTorrentId && matchingTorrents.length > 0) {
-        const kzOnly = matchingTorrents.filter((t) => t.provider === 'kinozal');
-        const flOnly = matchingTorrents.filter((t) => t.id > 0);
-        const pool =
-          kzOnly.length > 0
-            ? kzOnly
-            : flOnly.length > 0
-              ? flOnly
-              : matchingTorrents;
+        const pool = selectBestTorrentCandidatePool(matchingTorrents);
         const best4kNonDoVi = pool.find(
           (t) =>
             t.quality === '4K UHD' &&
@@ -4838,7 +4902,7 @@ export async function handleFileListRequest(
               // ignore
             }
           } else {
-            ensureFileListTrackerIpUnlocked(true).catch(() => {});
+            ensureFileListTrackerIpUnlocked(false).catch(() => {});
           }
         }
         ensureTorrentSwarmAlive(entry);
@@ -4974,6 +5038,7 @@ export async function handleFileListRequest(
       }
 
       res.writeHead(200, streamHeaders);
+      res.flushHeaders?.();
 
       const liveSubTrack = !isOfflineDownload
         ? pickEmbeddedSubtitleTrack(
@@ -5385,7 +5450,12 @@ export async function handleFileListRequest(
           ffArgs,
           hlsSubTrack ? { stdio: ['pipe', 'pipe', 'pipe', 'pipe'] } : undefined
         );
-        ff.stderr?.resume();
+        let hlsStderrTail = '';
+        ff.stderr?.on('data', (d: Buffer) => {
+          if (hlsStderrTail.length < 800) {
+            hlsStderrTail += d.toString();
+          }
+        });
         if (hlsSubTrack && ff.stdio && ff.stdio[3]) {
           const subBucket = getOrCreateLiveSubBucket(
             `${id}:${fileIdx}:${hlsSubTrack.index}`,
@@ -5446,7 +5516,12 @@ export async function handleFileListRequest(
           }
         }, 15_000);
         hlsIdleReaper.unref?.();
-        ff.on('close', () => {
+        ff.on('close', (code) => {
+          if (code && code !== 0 && hlsStderrTail.trim() && !fs.existsSync(path.join(sessionDir, 'stream.m3u8'))) {
+            console.warn(
+              `[FileList-HLS-Error] id=${id} fileIdx=${fileIdx} start=${startSec} code=${code}: ${hlsStderrTail.trim()}`
+            );
+          }
           if (directHlsReadStream) {
             try {
               directHlsReadStream.destroy();
@@ -5523,6 +5598,11 @@ export async function handleFileListRequest(
     }
     if (gState.activeHlsSession && gState.activeHlsSession.sessionId === s) {
       gState.activeHlsSession.lastAccessed = Date.now();
+      const hlsIdMatch = String(gState.activeHlsSession.key || '').match(/^(-?\d+):/);
+      if (hlsIdMatch) {
+        const activeEng = activeEngines.get(parseInt(hlsIdMatch[1], 10));
+        if (activeEng) activeEng.lastAccessed = Date.now();
+      }
     }
     const segPath = path.join(TORRENT_CACHE_DIR, `hls_${s}`, f);
     if (!fs.existsSync(segPath)) {

@@ -249,3 +249,56 @@ test('Embedded live subtitle track enables -copyts and pipe:3 WebVTT stream', ()
   assert.ok(plan.ffArgs.includes('0:s:2'));
   assert.ok(plan.ffArgs.includes('pipe:3'));
 });
+
+test('Uncached MP4/M4V/MOV at startSec=0 uses HTTP range server so FFmpeg can seek tail moov atom without stalling on pipe:0', () => {
+  assert.equal(
+    needsRangeServerForInput('Fuck.Me.2000.FRENCH.720p.BluRay.H264.AAC-VXT.mp4', null, 0),
+    true
+  );
+  assert.equal(needsRangeServerForInput('Movie.2026.1080p.m4v', null, 0), true);
+  assert.equal(needsRangeServerForInput('Clip.mov', null, 0), true);
+  // Complete on SSD still reads direct disk path (no range server needed)
+  assert.equal(
+    needsRangeServerForInput('Fuck.Me.2000.mp4', '/ssd/Fuck.Me.2000.mp4', 0),
+    false
+  );
+  // Uncached MKV at start=0 stays direct pipe:0
+  assert.equal(needsRangeServerForInput('Movie.2026.1080p.mkv', null, 0), false);
+
+  const mp4Start = planMediaTranscode({
+    fileName: 'Fuck.Me.2000.FRENCH.720p.BluRay.H264.AAC-VXT.mp4',
+    fileLength: 998_245_878,
+    startSec: 0,
+    audioIdx: 0,
+    hasExplicitAudioParam: false,
+    wantOrigAudio: true,
+    capTo1080p: true,
+    forceVideoTranscode: false,
+    rangeUrl: 'http://127.0.0.1:45555/raw?id=-1&fileIdx=0',
+    host: QNAP_HOST,
+    output: { format: 'fmp4' },
+  });
+  assert.equal(mp4Start.useDirectPipe, false);
+  assert.ok(mp4Start.ffArgs.includes('http://127.0.0.1:45555/raw?id=-1&fileIdx=0'));
+  assert.equal(mp4Start.ffArgs.includes('pipe:0'), false);
+  assert.equal(mp4Start.ffArgs.includes('-ss'), false);
+  assert.equal(mp4Start.ffArgs.includes('-noaccurate_seek'), false);
+
+  const mp4Seek = planMediaTranscode({
+    fileName: 'Fuck.Me.2000.FRENCH.720p.BluRay.H264.AAC-VXT.mp4',
+    fileLength: 998_245_878,
+    startSec: 320,
+    audioIdx: 0,
+    hasExplicitAudioParam: false,
+    wantOrigAudio: true,
+    capTo1080p: true,
+    forceVideoTranscode: false,
+    rangeUrl: 'http://127.0.0.1:45555/raw?id=-1&fileIdx=0',
+    host: QNAP_HOST,
+    output: { format: 'fmp4' },
+  });
+  assert.equal(mp4Seek.useDirectPipe, false);
+  assert.ok(mp4Seek.ffArgs.includes('-noaccurate_seek'));
+  assert.equal(mp4Seek.ffArgs[mp4Seek.ffArgs.indexOf('-ss') + 1], '320');
+  assert.ok(mp4Seek.ffArgs.includes('http://127.0.0.1:45555/raw?id=-1&fileIdx=0'));
+});

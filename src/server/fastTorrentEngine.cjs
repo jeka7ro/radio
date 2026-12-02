@@ -27,7 +27,7 @@ const BLOCK_LEN = piece.BLOCK_LENGTH || 16384;
 const MIN_REQUESTS = 24;
 const MAX_REQUESTS_FAST = 64; // 64 * 16KB = 1MB in-flight pipeline per fast seedbox peer
 const CHOKE_TIMEOUT = 4000;
-const REQUEST_TIMEOUT = 10000;
+const REQUEST_TIMEOUT = 6000;
 const SPEED_THRESHOLD = 4 * BLOCK_LEN; // 64 KB/s baseline
 const DEFAULT_PORT = 6881;
 const BAD_PIECE_STRIKES_MAX = 3;
@@ -164,10 +164,10 @@ function FastFileStream(engine, file, opts) {
   this._missing = this.length;
   this._reading = false;
   this._notifying = false;
-  // Keep a tight 24MB (min 2 pieces) critical window right at the active playhead!
+  // Keep a tight 24MB (min 2, max 12 pieces) critical window right at the active playhead!
   this._critical = Math.max(
     2,
-    Math.min(8, Math.ceil((24 * 1024 * 1024) / pieceLength))
+    Math.min(12, Math.ceil((24 * 1024 * 1024) / pieceLength))
   );
   this._offset = offset - this.startPiece * pieceLength;
   this._stallTimer = null;
@@ -961,6 +961,21 @@ function fastTorrentStream(link, opts, cb) {
           pieces[pIdx] = piece(expectedLen);
           reservations[pIdx] = [];
           pieceLastActivity[pIdx] = now;
+        } else if (now - (pieceLastActivity[pIdx] || 0) > 4500) {
+          // Active playhead piece stalled > 4.5s on a slow/unresponsive peer: release its pending block reservations
+          // (keeping already-received blocks!) so healthy peers immediately finish the piece instead of pausing 10s.
+          for (let w = 0; w < wires.length; w++) {
+            const reqs = wires[w] && wires[w].requests;
+            if (!Array.isArray(reqs)) continue;
+            for (let q = 0; q < reqs.length; q++) {
+              const rq = reqs[q];
+              if (rq && rq.piece === pIdx) {
+                pieces[pIdx].cancel((rq.offset / BLOCK_LEN) | 0);
+              }
+            }
+          }
+          reservations[pIdx] = [];
+          pieceLastActivity[pIdx] = now;
         }
       };
 
@@ -1072,7 +1087,11 @@ function fastTorrentStream(link, opts, cb) {
       const parsed = parseTorrent(buf);
       if (parsed.infoHash !== infoHash) return discovery.setTorrent(link);
       if (!parsed.announce || !parsed.announce.length) {
-        opts.trackers = [].concat(opts.trackers || []).concat(link.announce || []);
+        const mergedTrackers = Array.from(
+          new Set([].concat(opts.trackers || [], link.announce || []).filter(Boolean))
+        );
+        opts.trackers = mergedTrackers;
+        parsed.announce = mergedTrackers;
       }
       engine.metadata = parsed.infoBuffer;
       ontorrent(parsed);

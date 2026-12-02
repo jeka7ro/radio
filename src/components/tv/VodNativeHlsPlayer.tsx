@@ -68,6 +68,12 @@ import {
   isHardwareTvDevice,
   isIpadTabletDevice,
 } from '../../utils/platformCapabilities';
+import {
+  normalizeVodMediaKey,
+  buildFileListSeekUrl,
+  evaluateInitialResumeSeek,
+  resolveRecoveryPositionSec,
+} from '../../utils/vodSeekHelpers';
 
 export type TvSubFontSize = 'normal' | 'large' | 'xlarge';
 export type TvPreferredQuality = 'max' | '1080' | '720' | '480' | 'auto';
@@ -345,6 +351,7 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
   const qualityBtnRef = useRef<HTMLButtonElement | null>(null);
   const highestLevelIndexRef = useRef<number>(-1);
   const appliedStartRef = useRef<boolean>(false);
+  const userHasSeekedRef = useRef<boolean>(false);
   const lastSeekAttemptMsRef = useRef<number>(0);
   const startAtSecondsRef = useRef<number>(startAtSeconds);
   const hasNotifiedInitialPlayOsdRef = useRef<boolean>(false);
@@ -394,10 +401,12 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
   const nativeHlsFallbackTimerRef = useRef<number | null>(null);
   const watchedTicksInEpisodeRef = useRef<number>(0);
   const activeEpisodeMediaKeyRef = useRef<string>(
-    `${season}_${episode}_${hlsUrl || ''}_${dashUrl || ''}`
+    normalizeVodMediaKey(season, episode, hlsUrl, dashUrl)
   );
   useEffect(() => {
-    startAtSecondsRef.current = startAtSeconds || 0;
+    if (!userHasSeekedRef.current) {
+      startAtSecondsRef.current = startAtSeconds || 0;
+    }
   }, [startAtSeconds]);
 
   const effectiveAudioPref = useMemo<AudioTrackPreference>(() => {
@@ -590,6 +599,7 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
     setStreamOffsetSec(safeStart);
     setCurrentTimeSec(safeStart);
     appliedStartRef.current = false;
+    userHasSeekedRef.current = false;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [season, episode]);
 
@@ -1740,17 +1750,15 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
                             onStreamError();
                           } else if (resumeAt > 5) {
                             flStallStrikeRef.current += 1;
-                            const cleanBase = flStreamUrl
-                              .replace(/([?&])start=\d+/g, '')
-                              .replace(/([?&])audio=\d+/g, '');
-                            const sep = cleanBase.includes('?') ? '&' : '?';
                             const audioParam =
                               forcedAudioIdx >= 0 ? forcedAudioIdx : 0;
                             streamOffsetRef.current = resumeAt;
                             setStreamOffsetSec(resumeAt);
                             loadFileListStreamIntoVideo(
                               video,
-                              `${cleanBase}${sep}start=${resumeAt}&audio=${audioParam}`
+                              buildFileListSeekUrl(flStreamUrl, resumeAt, {
+                                forcedAudioIdx: audioParam,
+                              })
                             );
                           } else if (onStreamError) {
                             hideFrozenFrame();
@@ -1883,16 +1891,14 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
                   videoRef.current === video
                 ) {
                   flStallStrikeRef.current += 1;
-                  const cleanBase = flStreamUrl
-                    .replace(/([?&])start=\d+/g, '')
-                    .replace(/([?&])audio=\d+/g, '');
-                  const sep = cleanBase.includes('?') ? '&' : '?';
                   const audioParam = forcedAudioIdx >= 0 ? forcedAudioIdx : 0;
                   streamOffsetRef.current = resumeAt;
                   setStreamOffsetSec(resumeAt);
                   loadFileListStreamIntoVideo(
                     video,
-                    `${cleanBase}${sep}start=${resumeAt}&audio=${audioParam}`
+                    buildFileListSeekUrl(flStreamUrl, resumeAt, {
+                      forcedAudioIdx: audioParam,
+                    })
                   );
                 } else {
                   hideFrozenFrame();
@@ -2129,18 +2135,17 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
     const video = videoRef.current;
     if (!video) return;
 
-    const normalizedHlsKey = (hlsUrl || '')
-      .replace(/([?&])(subLang|subIdx)=[^&]*/gi, '')
-      .replace(/[?&]+$/, '');
-    const nextMediaKey = `${season}_${episode}_${normalizedHlsKey}_${dashUrl || ''}`;
+    const nextMediaKey = normalizeVodMediaKey(season, episode, hlsUrl, dashUrl);
     const isSameEpisodeStream =
       activeEpisodeMediaKeyRef.current === nextMediaKey;
     activeEpisodeMediaKeyRef.current = nextMediaKey;
 
-    if (isSameEpisodeStream && (streamOffsetRef.current + video.currentTime) > 3) {
-      startAtSecondsRef.current = Math.floor(
-        streamOffsetRef.current + video.currentTime
-      );
+    const liveSameEpisodePos = Math.floor(
+      streamOffsetRef.current + (video.currentTime || 0)
+    );
+    if (isSameEpisodeStream && (liveSameEpisodePos > 3 || (userHasSeekedRef.current && currentTimeSecRef.current > 3))) {
+      startAtSecondsRef.current =
+        liveSameEpisodePos > 3 ? liveSameEpisodePos : Math.floor(currentTimeSecRef.current);
     } else if (!isSameEpisodeStream) {
       const safeStart = startAtSeconds || 0;
       startAtSecondsRef.current = safeStart;
@@ -2148,6 +2153,7 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
       setStreamOffsetSec(0);
       setCurrentTimeSec(safeStart);
       watchedTicksInEpisodeRef.current = 0;
+      userHasSeekedRef.current = false;
     }
     appliedStartRef.current = false;
     hasNotifiedInitialPlayOsdRef.current = false;
@@ -2220,35 +2226,31 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
     };
 
     const applyInitialSeek = () => {
-      const targetStart = startAtSecondsRef.current;
-      if (
-        !appliedStartRef.current &&
-        targetStart > 5 &&
-        video &&
-        Number.isFinite(video.duration) &&
-        video.duration > 10
-      ) {
-        const clampedTarget = Math.min(
-          targetStart,
-          Math.max(0, video.duration - 5)
-        );
-        if (Math.abs(video.currentTime - clampedTarget) <= 15) {
-          if (!video.seeking && video.readyState >= 2) {
-            appliedStartRef.current = true;
+      if (!video) return;
+      const decision = evaluateInitialResumeSeek({
+        isFileListStream: false,
+        appliedStart: appliedStartRef.current,
+        userHasSeeked: userHasSeekedRef.current,
+        targetStartSec: startAtSecondsRef.current,
+        currentTimeSec: video.currentTime || 0,
+        durationSec: video.duration,
+        isSeeking: video.seeking,
+        readyState: video.readyState,
+        lastSeekAttemptMs: lastSeekAttemptMsRef.current,
+        nowMs: Date.now(),
+        isHls: Boolean(hlsRef.current),
+      });
+      if (decision.kind === 'mark_applied') {
+        appliedStartRef.current = true;
+      } else if (decision.kind === 'seek') {
+        lastSeekAttemptMsRef.current = Date.now();
+        try {
+          video.currentTime = decision.targetSec;
+          if (hlsRef.current) {
+            hlsRef.current.startLoad(decision.targetSec);
           }
-        } else if (
-          Date.now() - lastSeekAttemptMsRef.current >=
-          (hlsRef.current ? 16000 : 2500)
-        ) {
-          lastSeekAttemptMsRef.current = Date.now();
-          try {
-            video.currentTime = clampedTarget;
-            if (hlsRef.current) {
-              hlsRef.current.startLoad(clampedTarget);
-            }
-          } catch {
-            // ignore
-          }
+        } catch {
+          // ignore
         }
       }
     };
@@ -2397,15 +2399,23 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
         }
         if (!retriedNative) {
           retriedNative = true;
+          const preservedRetrySec = Math.max(
+            0,
+            Math.floor(
+              video.currentTime > 3
+                ? video.currentTime
+                : userHasSeekedRef.current
+                  ? currentTimeSecRef.current || startAtSecondsRef.current || 0
+                  : !appliedStartRef.current && startAtSecondsRef.current > 5
+                    ? startAtSecondsRef.current
+                    : currentTimeSecRef.current || 0
+            )
+          );
           window.setTimeout(() => {
             if (!cancelled && video) {
-              const initialFragSec =
-                !appliedStartRef.current && startAtSecondsRef.current > 5
-                  ? Math.floor(startAtSecondsRef.current)
-                  : 0;
               const nativeSrcUrl =
-                initialFragSec > 0 && !targetUrl.includes('#')
-                  ? `${targetUrl}#t=${initialFragSec}`
+                preservedRetrySec > 5 && !targetUrl.includes('#')
+                  ? `${targetUrl}#t=${preservedRetrySec}`
                   : targetUrl;
               video.src = nativeSrcUrl;
               ensureAutoPlay(video);
@@ -2899,18 +2909,10 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
         setStreamOffsetSec(initialSeek);
         appliedStartRef.current = true;
 
-        let cleanBase = hlsUrl
-          .replace(/([?&])start=\d+/g, '')
-          .replace(/([?&])audio=\d+/g, '');
-        if (isForeign && !cleanBase.includes('orig=')) {
-          const sep0 = cleanBase.includes('?') ? '&' : '?';
-          cleanBase = `${cleanBase}${sep0}orig=1`;
-        }
-        const sep = cleanBase.includes('?') ? '&' : '?';
-        const flStreamUrl =
-          forcedAudioIdx >= 0
-            ? `${cleanBase}${sep}start=${initialSeek}&audio=${forcedAudioIdx}`
-            : `${cleanBase}${sep}start=${initialSeek}`;
+        const flStreamUrl = buildFileListSeekUrl(hlsUrl, initialSeek, {
+          forcedAudioIdx,
+          isForeign,
+        });
 
         logTvVod('start_filelist_stream', flStreamUrl);
         loadFileListStreamIntoVideo(video, flStreamUrl);
@@ -3330,15 +3332,18 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
         return;
       }
       const v = videoRef.current;
-      if (v && v.currentTime > 3) {
-        const isFl = Boolean(
-          hlsUrl &&
-          (hlsUrl.includes('/api/filelist/stream') ||
-            hlsUrl.includes('/api/youtube/stream'))
-        );
-        startAtSecondsRef.current = Math.floor(
-          isFl ? streamOffsetRef.current + v.currentTime : v.currentTime
-        );
+      const isFl = Boolean(
+        hlsUrl &&
+        (hlsUrl.includes('/api/filelist/stream') ||
+          hlsUrl.includes('/api/youtube/stream'))
+      );
+      const livePosForAudio = v
+        ? isFl
+          ? streamOffsetRef.current + (v.currentTime || 0)
+          : v.currentTime || 0
+        : 0;
+      if (livePosForAudio > 3) {
+        startAtSecondsRef.current = Math.floor(livePosForAudio);
         if (!isFl) {
           appliedStartRef.current = false;
         }
@@ -3362,17 +3367,14 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
     );
     if (startAtSeconds === 0 && prevStart > 0 && video.currentTime > 2) {
       appliedStartRef.current = true;
+      userHasSeekedRef.current = true;
+      startAtSecondsRef.current = 0;
       setStreamOffsetSec(0);
       if (isFl && hlsUrl) {
-        let cleanBase = hlsUrl.replace(/([?&])start=\d+/g, '$1').replace(/[?&]+$/, '');
-        if (forcedAudioIdx >= 0) {
-          cleanBase = cleanBase.replace(/([?&])audio=\d+/g, '$1').replace(/[?&]+$/, '');
-        }
-        const sep = cleanBase.includes('?') ? '&' : '?';
-        const audioTail = forcedAudioIdx >= 0 ? `&audio=${forcedAudioIdx}` : '';
+        streamOffsetRef.current = 0;
         loadFileListStreamIntoVideo(
           video,
-          `${cleanBase}${sep}start=0${audioTail}`
+          buildFileListSeekUrl(hlsUrl, 0, { forcedAudioIdx })
         );
       } else {
         video.currentTime = 0;
@@ -3380,6 +3382,7 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
       }
     } else if (
       !isFl &&
+      !userHasSeekedRef.current &&
       startAtSeconds > 5 &&
       !appliedStartRef.current &&
       Math.abs(video.currentTime + streamOffsetSec - startAtSeconds) > 15 &&
@@ -4065,6 +4068,10 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
       );
 
       const bufCheck = isTargetInsideVideoBuffer(v, nextSec);
+      userHasSeekedRef.current = true;
+      appliedStartRef.current = true;
+      startAtSecondsRef.current = nextSec;
+      lastSeekAttemptMsRef.current = Date.now();
       if (bufCheck.inBuffer && !isSeekingFileListRef.current) {
         try {
           v.currentTime = bufCheck.relSec;
@@ -4078,21 +4085,13 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
         onTimeUpdate?.(Math.floor(nextSec), Math.floor(totalDur));
       } else {
         isSeekingFileListRef.current = true;
-        appliedStartRef.current = true;
         lastTimeUpdateWallMsRef.current = Date.now();
-        startAtSecondsRef.current = nextSec;
         streamOffsetRef.current = nextSec;
         setStreamOffsetSec(nextSec);
         setCurrentTimeSec(nextSec);
         setScrubPreviewSec(null);
         onTimeUpdate?.(Math.floor(nextSec), Math.floor(totalDur));
 
-        let cleanBase = hlsUrl.replace(/([?&])start=\d+/g, '$1').replace(/[?&]+$/, '');
-        if (forcedAudioIdx >= 0) {
-          cleanBase = cleanBase.replace(/([?&])audio=\d+/g, '$1').replace(/[?&]+$/, '');
-        }
-        const sep = cleanBase.includes('?') ? '&' : '?';
-        const audioTail = forcedAudioIdx >= 0 ? `&audio=${forcedAudioIdx}` : '';
         if (flSeekDebounceRef.current) {
           window.clearTimeout(flSeekDebounceRef.current);
           flSeekDebounceRef.current = null;
@@ -4100,7 +4099,7 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
         captureFrozenFrame();
         loadFileListStreamIntoVideo(
           v,
-          `${cleanBase}${sep}start=${nextSec}${audioTail}`
+          buildFileListSeekUrl(hlsUrl, nextSec, { forcedAudioIdx })
         );
         if (flBufferingTimerRef.current) {
           window.clearTimeout(flBufferingTimerRef.current);
@@ -4146,6 +4145,10 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
       ? v.duration
       : effectiveDurationSec;
     const nextSec = Math.max(0, Math.min(totalDur, targetSec));
+    userHasSeekedRef.current = true;
+    appliedStartRef.current = true;
+    startAtSecondsRef.current = nextSec;
+    lastSeekAttemptMsRef.current = Date.now();
     hideFrozenFrame();
     setIsSeekBuffering(false);
     try {
@@ -4264,12 +4267,12 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
       lastKeySeekDirRef.current = 0;
     }, 1500);
 
-    // 1. Live Instant Visual Frame Jump for HLS / MP4 / Offline OR FileList targets already in RAM buffer!
-    // Video frame updates immediately on screen with ZERO freeze and ZERO refresh.
-    const canInstantLiveJump =
-      !isServerSeekStream ||
-      (!isSeekingFileListRef.current &&
-        isTargetInsideVideoBuffer(v, clampedTarget).inBuffer);
+    // 1. Live Instant Visual Frame Jump ONLY when target is already buffered in RAM,
+    //    or for single-tap non-server seeks (never hammer remote MP4/HLS range requests mid-hold!).
+    const targetBufInfo = isTargetInsideVideoBuffer(v, clampedTarget);
+    const canInstantLiveJump = isServerSeekStream
+      ? !isSeekingFileListRef.current && targetBufInfo.inBuffer
+      : !isHoldingSeekRef.current || targetBufInfo.inBuffer;
 
     if (canInstantLiveJump) {
       if (pendingSeekTimerRef.current) {
@@ -4277,6 +4280,10 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
         pendingSeekTimerRef.current = null;
       }
       pendingSeekTargetSecRef.current = null;
+      userHasSeekedRef.current = true;
+      appliedStartRef.current = true;
+      startAtSecondsRef.current = clampedTarget;
+      lastSeekAttemptMsRef.current = Date.now();
       const targetRel = isServerSeekStream
         ? clampedTarget - streamOffsetRef.current
         : clampedTarget;
@@ -4295,8 +4302,11 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
       return;
     }
 
-    // 2. Out-of-buffer FileList / YouTube server seek: keep live video playing smoothly while holding or multi-tapping,
-    // then perform ONE single fast server jump once the user stops tapping/holding!
+    // 2. Out-of-buffer seek (FileList / YouTube OR holding ArrowLeft/ArrowRight on MP4/HLS):
+    //    keep live video playing smoothly while holding or multi-tapping, then commit ONE clean jump on release!
+    userHasSeekedRef.current = true;
+    appliedStartRef.current = true;
+    startAtSecondsRef.current = clampedTarget;
     pendingSeekTargetSecRef.current = clampedTarget;
     pendingSeekMetaRef.current = { prefix, direction };
     setScrubPreviewSec(clampedTarget);
@@ -4345,16 +4355,14 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
     userIntentionallyPausedRef.current = false;
     setIsPaused(false);
     const now = Date.now();
-    const currentEff = Math.max(
-      0,
-      Math.floor(
-        isFileListStream
-          ? isSeekingFileListRef.current
-            ? streamOffsetRef.current
-            : Math.max(currentTimeSec, streamOffsetRef.current + (v.currentTime || 0))
-          : v.currentTime || currentTimeSec
-      )
-    );
+    const currentEff = resolveRecoveryPositionSec({
+      isFileListStream,
+      isSeekingFileList: isSeekingFileListRef.current,
+      streamOffsetSec: streamOffsetRef.current,
+      videoCurrentTime: v.currentTime || 0,
+      videoReadyState: v.readyState || 0,
+      lastTrackedTimeSec: currentTimeSecRef.current,
+    });
 
     // Check if the stream buffer is exhausted / MSE ended / connection dropped mid-movie
     let bufferedAhead = 0;
@@ -6017,33 +6025,32 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
             syncVideoDims(e.currentTarget);
           }}
           onLoadedMetadata={() => {
-            const targetStart = startAtSecondsRef.current;
             const v = videoRef.current;
             syncVideoDims(v);
             if (!isFileListStream && v && Number.isFinite(v.duration) && v.duration > 60) {
               setVideoDurationSec(v.duration);
             }
-            if (
-              !isFileListStream &&
-              !appliedStartRef.current &&
-              targetStart > 5 &&
-              v &&
-              Number.isFinite(v.duration) &&
-              v.duration > 10
-            ) {
-              const clampedTarget = Math.min(
-                targetStart,
-                Math.max(0, v.duration - 5)
-              );
-              if (Math.abs(v.currentTime - clampedTarget) <= 15) {
-                if (!v.seeking && v.readyState >= 2) {
-                  appliedStartRef.current = true;
-                }
-              } else if (Date.now() - lastSeekAttemptMsRef.current >= (hlsRef.current ? 16000 : 2500)) {
+            if (v) {
+              const initDec = evaluateInitialResumeSeek({
+                isFileListStream,
+                appliedStart: appliedStartRef.current,
+                userHasSeeked: userHasSeekedRef.current,
+                targetStartSec: startAtSecondsRef.current,
+                currentTimeSec: v.currentTime || 0,
+                durationSec: v.duration,
+                isSeeking: v.seeking,
+                readyState: v.readyState,
+                lastSeekAttemptMs: lastSeekAttemptMsRef.current,
+                nowMs: Date.now(),
+                isHls: Boolean(hlsRef.current),
+              });
+              if (initDec.kind === 'mark_applied') {
+                appliedStartRef.current = true;
+              } else if (initDec.kind === 'seek') {
                 lastSeekAttemptMsRef.current = Date.now();
                 try {
-                  v.currentTime = clampedTarget;
-                  hlsRef.current?.startLoad(clampedTarget);
+                  v.currentTime = initDec.targetSec;
+                  hlsRef.current?.startLoad(initDec.targetSec);
                 } catch {
                   // ignore
                 }
@@ -6055,32 +6062,30 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
               window.clearTimeout(nativeHlsFallbackTimerRef.current);
               nativeHlsFallbackTimerRef.current = null;
             }
-            const targetStart = startAtSecondsRef.current;
             const v = e.currentTarget;
             syncVideoDims(v);
-            if (
-              !isFileListStream &&
-              !appliedStartRef.current &&
-              targetStart > 5 &&
-              Number.isFinite(v.duration) &&
-              v.duration > 10
-            ) {
-              const clampedTarget = Math.min(
-                targetStart,
-                Math.max(0, v.duration - 5)
-              );
-              if (Math.abs(v.currentTime - clampedTarget) <= 15) {
-                if (!v.seeking && v.readyState >= 2) {
-                  appliedStartRef.current = true;
-                }
-              } else if (Date.now() - lastSeekAttemptMsRef.current >= (hlsRef.current ? 16000 : 2500)) {
-                lastSeekAttemptMsRef.current = Date.now();
-                try {
-                  v.currentTime = clampedTarget;
-                  hlsRef.current?.startLoad(clampedTarget);
-                } catch {
-                  // ignore
-                }
+            const initDec = evaluateInitialResumeSeek({
+              isFileListStream,
+              appliedStart: appliedStartRef.current,
+              userHasSeeked: userHasSeekedRef.current,
+              targetStartSec: startAtSecondsRef.current,
+              currentTimeSec: v.currentTime || 0,
+              durationSec: v.duration,
+              isSeeking: v.seeking,
+              readyState: v.readyState,
+              lastSeekAttemptMs: lastSeekAttemptMsRef.current,
+              nowMs: Date.now(),
+              isHls: Boolean(hlsRef.current),
+            });
+            if (initDec.kind === 'mark_applied') {
+              appliedStartRef.current = true;
+            } else if (initDec.kind === 'seek') {
+              lastSeekAttemptMsRef.current = Date.now();
+              try {
+                v.currentTime = initDec.targetSec;
+                hlsRef.current?.startLoad(initDec.targetSec);
+              } catch {
+                // ignore
               }
             }
             if (status === 'loading') {
@@ -6093,36 +6098,34 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
               window.clearTimeout(nativeHlsFallbackTimerRef.current);
               nativeHlsFallbackTimerRef.current = null;
             }
-            const targetStart = startAtSecondsRef.current;
             const v = e.currentTarget;
             if (v.readyState >= 3) {
               hasRenderedFirstFrameRef.current = true;
             }
             lastTimeUpdateWallMsRef.current = Date.now();
             syncVideoDims(v);
-            if (
-              !isFileListStream &&
-              !appliedStartRef.current &&
-              targetStart > 5 &&
-              Number.isFinite(v.duration) &&
-              v.duration > 10
-            ) {
-              const clampedTarget = Math.min(
-                targetStart,
-                Math.max(0, v.duration - 5)
-              );
-              if (Math.abs(v.currentTime - clampedTarget) <= 15) {
-                if (!v.seeking && v.readyState >= 2) {
-                  appliedStartRef.current = true;
-                }
-              } else if (Date.now() - lastSeekAttemptMsRef.current >= (hlsRef.current ? 16000 : 2500)) {
-                lastSeekAttemptMsRef.current = Date.now();
-                try {
-                  v.currentTime = clampedTarget;
-                  hlsRef.current?.startLoad(clampedTarget);
-                } catch {
-                  // ignore
-                }
+            const initDec = evaluateInitialResumeSeek({
+              isFileListStream,
+              appliedStart: appliedStartRef.current,
+              userHasSeeked: userHasSeekedRef.current,
+              targetStartSec: startAtSecondsRef.current,
+              currentTimeSec: v.currentTime || 0,
+              durationSec: v.duration,
+              isSeeking: v.seeking,
+              readyState: v.readyState,
+              lastSeekAttemptMs: lastSeekAttemptMsRef.current,
+              nowMs: Date.now(),
+              isHls: Boolean(hlsRef.current),
+            });
+            if (initDec.kind === 'mark_applied') {
+              appliedStartRef.current = true;
+            } else if (initDec.kind === 'seek') {
+              lastSeekAttemptMsRef.current = Date.now();
+              try {
+                v.currentTime = initDec.targetSec;
+                hlsRef.current?.startLoad(initDec.targetSec);
+              } catch {
+                // ignore
               }
             }
             if (!v.muted && v.volume > 0) {
@@ -6177,34 +6180,32 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
             if (status === 'loading' && !vid.paused && vid.currentTime > 0.15) {
               setStatus('playing');
             }
-            const targetStart = startAtSecondsRef.current;
-            if (!isFileListStream && !appliedStartRef.current && targetStart > 5) {
-              if (Number.isFinite(vid.duration) && vid.duration > 10) {
-                const clampedTarget = Math.min(
-                  targetStart,
-                  Math.max(0, vid.duration - 5)
-                );
-                if (Math.abs(vid.currentTime - clampedTarget) <= 15) {
-                  if (!vid.seeking && vid.readyState >= 2) {
-                    appliedStartRef.current = true;
-                  } else {
-                    return;
-                  }
-                } else {
-                  if (Date.now() - lastSeekAttemptMsRef.current >= (hlsRef.current ? 16000 : 2500)) {
-                    lastSeekAttemptMsRef.current = Date.now();
-                    try {
-                      vid.currentTime = clampedTarget;
-                      hlsRef.current?.startLoad(clampedTarget);
-                    } catch {
-                      // ignore
-                    }
-                  }
-                  return;
-                }
-              } else if (vid.currentTime < targetStart - 15) {
-                return;
+            const initDec = evaluateInitialResumeSeek({
+              isFileListStream,
+              appliedStart: appliedStartRef.current,
+              userHasSeeked: userHasSeekedRef.current,
+              targetStartSec: startAtSecondsRef.current,
+              currentTimeSec: vid.currentTime || 0,
+              durationSec: vid.duration,
+              isSeeking: vid.seeking,
+              readyState: vid.readyState,
+              lastSeekAttemptMs: lastSeekAttemptMsRef.current,
+              nowMs: Date.now(),
+              isHls: Boolean(hlsRef.current),
+            });
+            if (initDec.kind === 'mark_applied') {
+              appliedStartRef.current = true;
+            } else if (initDec.kind === 'seek') {
+              lastSeekAttemptMsRef.current = Date.now();
+              try {
+                vid.currentTime = initDec.targetSec;
+                hlsRef.current?.startLoad(initDec.targetSec);
+              } catch {
+                // ignore
               }
+              return;
+            } else if (initDec.kind === 'wait') {
+              return;
             }
             if (isSeekingFileListRef.current) {
               return;
@@ -7000,6 +7001,10 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
                     );
                     if (!isServerStream) {
                       lastLiveScrubMsRef.current = nowMs;
+                      userHasSeekedRef.current = true;
+                      appliedStartRef.current = true;
+                      startAtSecondsRef.current = targetSec;
+                      lastSeekAttemptMsRef.current = nowMs;
                       try {
                         vid.currentTime = targetSec;
                       } catch {
@@ -7009,6 +7014,10 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
                       const bCheck = isTargetInsideVideoBuffer(vid, targetSec);
                       if (bCheck.inBuffer) {
                         lastLiveScrubMsRef.current = nowMs;
+                        userHasSeekedRef.current = true;
+                        appliedStartRef.current = true;
+                        startAtSecondsRef.current = targetSec;
+                        lastSeekAttemptMsRef.current = nowMs;
                         try {
                           vid.currentTime = bCheck.relSec;
                         } catch {

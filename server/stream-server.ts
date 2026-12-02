@@ -1,4 +1,5 @@
 import http from 'node:http';
+import https from 'node:https';
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
@@ -274,7 +275,13 @@ function tryServeStaticApp(
   if (!fs.existsSync(DIST_DIR)) return false;
   if (req.method !== 'GET' && req.method !== 'HEAD') return false;
 
-  const cleanRel = decodeURIComponent(pathname).replace(/^\/+/, '');
+  let decodedPath = pathname;
+  try {
+    decodedPath = decodeURIComponent(pathname);
+  } catch {
+    return false;
+  }
+  const cleanRel = decodedPath.replace(/^\/+/, '');
   let filePath = cleanRel ? path.resolve(DIST_DIR, cleanRel) : path.join(DIST_DIR, 'index.html');
   if (!filePath.startsWith(DIST_DIR)) return false;
 
@@ -339,7 +346,10 @@ function tryServeStaticApp(
   return true;
 }
 
-const server = http.createServer(async (req, res) => {
+const handleRequest = async (
+  req: http.IncomingMessage,
+  res: http.ServerResponse
+) => {
   setCorsHeaders(res);
 
   if (req.method === 'OPTIONS') {
@@ -503,12 +513,47 @@ const server = http.createServer(async (req, res) => {
       res.end();
     }
   }
-});
+};
 
-// Prevent Node 22's default 5-minute requestTimeout from dropping long 4K streams.
+const server = http.createServer(handleRequest);
+
+// Prevent Node 22/24's default 5-minute requestTimeout from dropping long 4K streams.
 server.requestTimeout = 0;
+server.timeout = 0;
 server.headersTimeout = 60_000;
 server.keepAliveTimeout = 65_000;
+
+let httpsServer: https.Server | null = null;
+const TLS_CERT_PATH = (process.env.FILMIO_TLS_CERT || '').trim();
+const TLS_KEY_PATH = (process.env.FILMIO_TLS_KEY || '').trim();
+const HTTPS_PORT = Number(process.env.FILMIO_HTTPS_PORT || 8443);
+
+if (
+  TLS_CERT_PATH &&
+  TLS_KEY_PATH &&
+  fs.existsSync(TLS_CERT_PATH) &&
+  fs.existsSync(TLS_KEY_PATH)
+) {
+  try {
+    httpsServer = https.createServer(
+      {
+        cert: fs.readFileSync(TLS_CERT_PATH),
+        key: fs.readFileSync(TLS_KEY_PATH),
+      },
+      handleRequest
+    );
+    httpsServer.requestTimeout = 0;
+    httpsServer.timeout = 0;
+    httpsServer.headersTimeout = 60_000;
+    httpsServer.keepAliveTimeout = 65_000;
+  } catch (err) {
+    console.warn(
+      '[FilmioStream] Failed to initialize native HTTPS server:',
+      err instanceof Error ? err.message : String(err)
+    );
+    httpsServer = null;
+  }
+}
 
 const cleanupInterval = setInterval(cleanupTorrentCache, 15 * 60 * 1000);
 cleanupInterval.unref();
@@ -517,6 +562,13 @@ server.listen(PORT, HOST, () => {
   console.log(
     `[FilmioStream] Listening on http://${HOST}:${PORT} (node=${process.env.FILMIO_NODE_NAME || 'local'}, maxCache=${MAX_CACHE_GB}GB, hwAccel=${getHardwareAccelSummary()}, localUI=${fs.existsSync(path.join(DIST_DIR, 'index.html'))})`
   );
+  if (httpsServer) {
+    httpsServer.listen(HTTPS_PORT, HOST, () => {
+      console.log(
+        `[FilmioStream] Native HTTPS listening on https://${HOST}:${HTTPS_PORT} (cert=${path.basename(TLS_CERT_PATH)})`
+      );
+    });
+  }
   ensureFileListTrackerIpUnlocked(true)
     .then((unlocked) => {
       console.log(`[FilmioStream] FileList tracker IP unlock: ${unlocked ? 'OK' : 'pending'}`);
@@ -533,6 +585,11 @@ server.listen(PORT, HOST, () => {
 function shutdown(signal: string): void {
   console.log(`[FilmioStream] Received ${signal}, shutting down...`);
   clearInterval(cleanupInterval);
+  try {
+    httpsServer?.close();
+  } catch {
+    // ignore
+  }
   server.close(() => {
     process.exit(0);
   });

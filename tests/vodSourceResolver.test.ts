@@ -10,6 +10,9 @@ import {
 import {
   resolvePreferredVodServer,
   planTorrentStreamFailover,
+  isRawBluRayDiscTorrent,
+  hasHealthyPlayableFileListTorrent,
+  selectBestTorrentCandidatePool,
   type TorrentFailoverState,
 } from '../src/services/vodSourceResolver.ts';
 
@@ -241,4 +244,90 @@ test('planTorrentStreamFailover prefers fast 1080p non-HEVC, never repeats IDs, 
   assert.equal(stepEp2.action, 'switch_torrent');
   assert.equal(stepEp2.torrentId, 103);
   assert.equal(stepEp2.nextState.failedIds.size, 1);
+});
+
+test('Raw Blu-Ray BDMV discs, SD/DVD releases, and dead 0-seeder FileList releases trigger Torrentio fallback instead of stalling playback', () => {
+  const romanceSdFl = {
+    id: 395831,
+    category: 'Movies SD',
+    quality: 'HD',
+    releaseTitle: '[REQ]Romance.1999.DVDRip.x264-PTP',
+    seeders: 14,
+    provider: 'filelist',
+  };
+  const romanceFl = {
+    id: 910168,
+    category: 'Movies Blu-Ray',
+    quality: '1080p Full HD',
+    releaseTitle: 'Romance.1999.1080p.GBR.Blu-ray.AVC.DTS-HD.MA.5.1-CrsS',
+    seeders: 0,
+    provider: 'filelist',
+  };
+  const idioterneDvdFl = {
+    id: 540920,
+    category: 'Movies DVD',
+    quality: 'HD',
+    releaseTitle: 'Idioterne.1998.DVD9.PAL',
+    seeders: 5,
+    provider: 'filelist',
+  };
+  const idioterneFl = {
+    id: 860251,
+    category: 'Movies Blu-Ray',
+    quality: '1080p Full HD',
+    releaseTitle: 'Idioterne.1998.1080p.Blu-ray.AVC.DTS-HD.MA.2.0-RyanHG',
+    seeders: 2,
+    provider: 'filelist',
+  };
+  const healthyRipFl = {
+    id: 971963,
+    category: 'Movies HD',
+    quality: '1080p Full HD',
+    releaseTitle: 'Romance.1999.1080p.BluRay.x264-GROUP',
+    seeders: 18,
+    provider: 'filelist',
+  };
+  const healthyRemuxFl = {
+    id: 971964,
+    category: 'Movies 4K',
+    quality: '4K UHD',
+    releaseTitle: 'Dune.2024.2160p.UHD.BluRay.REMUX.HEVC-FraMeSToR',
+    seeders: 45,
+    provider: 'filelist',
+  };
+  const torrentioFast = {
+    id: -123456,
+    category: 'Torrentio • YTS',
+    quality: '1080p Full HD',
+    releaseTitle: 'Romance.1999.1080p.BluRay.x264-[YTS.LT].mp4',
+    seeders: 50,
+    provider: 'torrentio',
+  };
+
+  assert.equal(isRawBluRayDiscTorrent(romanceFl), true);
+  assert.equal(isRawBluRayDiscTorrent(idioterneFl), true);
+  assert.equal(isRawBluRayDiscTorrent(idioterneDvdFl), true);
+  assert.equal(isRawBluRayDiscTorrent(healthyRipFl), false);
+  assert.equal(isRawBluRayDiscTorrent(healthyRemuxFl), false);
+
+  // Even when FileList has seeded Movies SD or Movies DVD alongside dead Blu-Ray BDMV,
+  // it MUST NOT block Torrentio 1080p fallback!
+  assert.equal(hasHealthyPlayableFileListTorrent([romanceSdFl, romanceFl]), false);
+  assert.equal(hasHealthyPlayableFileListTorrent([idioterneDvdFl, idioterneFl]), false);
+  assert.equal(hasHealthyPlayableFileListTorrent([healthyRipFl]), true);
+  assert.equal(hasHealthyPlayableFileListTorrent([healthyRemuxFl]), true);
+
+  // When FileList only has SD/DVD or dead/raw BDMV and Torrentio has 50-seeder 1080p MP4, pool MUST select Torrentio
+  const poolFallback = selectBestTorrentCandidatePool([romanceSdFl, romanceFl, torrentioFast]);
+  assert.deepEqual(
+    poolFallback.map((t) => t.id),
+    [-123456]
+  );
+
+  // When FileList has a healthy seeded 1080p/4K MKV/MP4 release, FileList VIP stays #1 priority
+  const poolHealthy = selectBestTorrentCandidatePool([healthyRipFl, torrentioFast]);
+  assert.deepEqual(
+    poolHealthy.map((t) => t.id),
+    [971963]
+  );
 });

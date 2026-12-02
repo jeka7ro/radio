@@ -302,7 +302,7 @@ export const SmartTvMsxModal: React.FC<SmartTvMsxModalProps> = ({
                   <strong className="text-white">Settings → Start Parameter → Setup</strong>.
                 </li>
                 <li>
-                  Tastează exact adresa de mai jos și apasă pe butonul de confirmare (Bifă / OK):
+                  Apasă pe iconița de <strong className="text-amber-400">Lacăt (HTTPS / Security Lock)</strong> de lângă câmpul de adresă pentru a activa modul securizat HTTPS, tastează adresa de mai jos și apasă pe Bifă / OK:
                 </li>
               </ol>
 

@@ -263,3 +263,99 @@ export function planTorrentStreamFailover(
     nextState,
   };
 }
+
+const PLAYABLE_RIP_OR_REMUX_REGEX =
+  /\b(remux|x264|x265|hevc|web-?dl|webrip|bdrip|dvdrip|hdtv)\b/i;
+const RAW_OPTICAL_DISC_REGEX =
+  /\b(complete[.\s_-]*blu-?ray|full[.\s_-]*blu-?ray|bd25|bd50|bdmv|dvd[59]|dvd-?r|video_ts)\b/i;
+
+function isTrueHdQuality(quality?: string): boolean {
+  return (
+    quality === '4K UHD' ||
+    quality === '1080p Full HD' ||
+    quality === '720p HD'
+  );
+}
+
+/**
+ * Identifies unstreamable raw Blu-Ray / DVD disc folders (FileList "Movies Blu-Ray" /
+ * "Movies DVD" / BDMV / .m2ts / DVD9) while preserving normal MKV/MP4 rips and REMUX releases.
+ */
+export function isRawBluRayDiscTorrent(t: {
+  category?: string;
+  releaseTitle?: string;
+}): boolean {
+  const cat = String(t?.category || '');
+  const title = String(t?.releaseTitle || '');
+  if (PLAYABLE_RIP_OR_REMUX_REGEX.test(title)) {
+    return false;
+  }
+  if (/blu-?ray|\bdvd\b/i.test(cat)) {
+    return true;
+  }
+  return RAW_OPTICAL_DISC_REGEX.test(title);
+}
+
+/**
+ * Returns true when FileList already returned at least one well-seeded (>=3)
+ * streamable true-HD (720p/1080p/4K, non-BDMV/non-DVD) torrent so /resolve can stay on
+ * the fast FileList path without waiting on public Torrentio.
+ */
+export function hasHealthyPlayableFileListTorrent<
+  T extends {
+    id: number;
+    category?: string;
+    quality?: string;
+    releaseTitle?: string;
+    seeders?: number;
+  },
+>(torrents: readonly T[]): boolean {
+  return torrents.some(
+    (t) =>
+      t.id > 0 &&
+      isTrueHdQuality(t.quality) &&
+      (t.seeders || 0) >= 3 &&
+      !isRawBluRayDiscTorrent(t)
+  );
+}
+
+/**
+ * Picks the highest-priority playable torrent pool:
+ *   1) Kinozal VIP (Russian content)
+ *   2) Healthy true-HD FileList VIP (>=3 seeders, 720p/1080p/4K, non-raw-BDMV/DVD)
+ *   3) Seeded Torrentio (>=2 seeders) when FileList only has SD/DVD, dead, or raw Blu-Ray discs
+ *   4) Any remaining seeded FileList -> any FileList -> all candidates
+ */
+export function selectBestTorrentCandidatePool<
+  T extends {
+    id: number;
+    category?: string;
+    quality?: string;
+    releaseTitle?: string;
+    seeders?: number;
+    provider?: string;
+  },
+>(torrents: readonly T[]): T[] {
+  const kzOnly = torrents.filter((t) => t.provider === 'kinozal');
+  if (kzOnly.length > 0) return kzOnly;
+
+  const flPlayable = torrents.filter(
+    (t) =>
+      t.id > 0 &&
+      isTrueHdQuality(t.quality) &&
+      (t.seeders || 0) >= 3 &&
+      !isRawBluRayDiscTorrent(t)
+  );
+  if (flPlayable.length > 0) return flPlayable;
+
+  const torrentioSeeded = torrents.filter(
+    (t) => t.provider === 'torrentio' && (t.seeders || 0) >= 2
+  );
+  if (torrentioSeeded.length > 0) return torrentioSeeded;
+
+  const flSeeded = torrents.filter((t) => t.id > 0 && (t.seeders || 0) >= 1);
+  if (flSeeded.length > 0) return flSeeded;
+
+  const flAny = torrents.filter((t) => t.id > 0);
+  return flAny.length > 0 ? flAny : [...torrents];
+}

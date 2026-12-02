@@ -51,12 +51,15 @@ export interface MediaTranscodePlan {
   safeAudioIdx: number;
 }
 
+const SEEKABLE_MP4_CONTAINER_REGEX = /\.(mp4|m4v|mov)$/i;
+
 export function needsRangeServerForInput(
   fileName: string,
   verifiedDiskPath: string | null | undefined,
   startSec: number
 ): boolean {
   if (verifiedDiskPath) return false;
+  if (SEEKABLE_MP4_CONTAINER_REGEX.test(fileName || '')) return true;
   const isMpegTs = /\.ts$/i.test(fileName || '');
   const useDirectPipe = startSec <= 1 || isMpegTs;
   return !useDirectPipe;
@@ -149,7 +152,9 @@ export function planMediaTranscode(
     ffArgs.push('-copyts');
   }
 
-  const useDirectPipe = !verifiedDiskPath && (startSec <= 1 || isMpegTsFile);
+  const isSeekableMp4Container = SEEKABLE_MP4_CONTAINER_REGEX.test(fileName || '');
+  const useDirectPipe =
+    !verifiedDiskPath && !isSeekableMp4Container && (startSec <= 1 || isMpegTsFile);
   let directPipeStartByte = 0;
   if (useDirectPipe && isMpegTsFile && startSec > 1) {
     const totalTsBytes = Math.max(0, Number(fileLength || 0));
@@ -198,10 +203,10 @@ export function planMediaTranscode(
       verifiedDiskPath
     );
   } else if (!useDirectPipe) {
+    if (startSec > 1) {
+      ffArgs.push('-noaccurate_seek', '-ss', seekSecStr);
+    }
     ffArgs.push(
-      '-noaccurate_seek',
-      '-ss',
-      seekSecStr,
       '-probesize',
       '1200000',
       '-analyzeduration',
