@@ -79,6 +79,18 @@ import {
   setYoutubeMusicVolume,
   stopYoutubeMusicTrack,
 } from '../services/musicStreamEngine';
+import {
+  LOCAL_AUDIO_ZONE_ID,
+  type SignalPathSummary,
+  buildLocalDeviceSignalPath,
+  getActiveHardwareZone,
+  playTrackOnAudioZone,
+  pollAudioZoneState,
+  sendAudioZoneTransport,
+  setActiveAudioZoneId,
+  setAudioZoneMute,
+  setAudioZoneVolume,
+} from '../services/audioZonesClient';
 import { OfflineDownloadedBadgeIcon } from '../components/tv/spotifyMusicPremiumViews';
 import {
   downloadHlsToOfflineDb,
@@ -676,7 +688,9 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
     []
   );
 
-  const activeMusicBackendRef = useRef<'none' | 'audio' | 'yt'>('none');
+  const activeMusicBackendRef = useRef<'none' | 'audio' | 'yt' | 'zone'>('none');
+  const [activeAudioSignalPath, setActiveAudioSignalPath] =
+    useState<SignalPathSummary | null>(null);
   const audioFallbackOnlyRef = useRef<boolean>(false);
   const isMusicRepeatRef = useRef<boolean>(isMusicRepeat);
   isMusicRepeatRef.current = isMusicRepeat;
@@ -932,6 +946,45 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
         }
       }
       const audioEl = musicAudioRef.current;
+      const activeHwZone = getActiveHardwareZone();
+      if (activeHwZone) {
+        if (audioEl) {
+          audioEl.pause();
+          audioEl.removeAttribute('src');
+        }
+        activeMusicBackendRef.current = 'zone';
+        void playTrackOnAudioZone(
+          activeHwZone.id,
+          {
+            id: track.id,
+            title: track.title,
+            artist: track.artist || 'Filmio',
+            album: track.album || 'Filmio Hi-Fi',
+            cover: track.cover || track.coverSmall,
+            durationSec: track.durationSec || 200,
+            videoId: track.videoId,
+            fullAudioUrl: track.fullAudioUrl,
+          },
+          0
+        )
+          .then((res) => {
+            if (musicPlaybackSeqRef.current !== playbackSeq) return;
+            setActiveAudioSignalPath(res.signalPath);
+            if (res.durationSec > 0) {
+              musicDurationSecRef.current = res.durationSec;
+              setMusicDurationSec(res.durationSec);
+            }
+          })
+          .catch((err) => {
+            console.warn('[AudioZones] Zone play failed:', err);
+            if (musicPlaybackSeqRef.current === playbackSeq) {
+              setIsMusicPlaying(false);
+            }
+          });
+        return;
+      }
+
+      setActiveAudioSignalPath(buildLocalDeviceSignalPath({ title: track.title }));
       const startOnlinePlayback = () => {
         if (musicPlaybackSeqRef.current !== playbackSeq) return;
         const launchResolvedOnlineAudio = () => {
@@ -1021,6 +1074,24 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
             : INITIAL_SPOTIFY_TRACKS;
       handlePlayMusicTrack(initList[0], initList);
       return;
+    }
+
+    if (activeMusicBackendRef.current === 'zone') {
+      const hwZone = getActiveHardwareZone();
+      if (hwZone) {
+        if (isMusicPlayingRef.current) {
+          void sendAudioZoneTransport(hwZone.id, 'pause').catch(() => {});
+          setIsMusicPlaying(false);
+          persistAndSyncMusicState();
+        } else {
+          stopRadio();
+          setIsTvRadioPlayerOpen(false);
+          if (currentTvChannel) closeTvPlayer();
+          void sendAudioZoneTransport(hwZone.id, 'play').catch(() => {});
+          setIsMusicPlaying(true);
+        }
+        return;
+      }
     }
 
     if (activeMusicBackendRef.current === 'yt') {
@@ -1256,6 +1327,15 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
             : INITIAL_SPOTIFY_TRACKS;
     if (list.length === 0) return;
     if ((musicElapsedSecRef.current || 0) > 5) {
+      if (activeMusicBackendRef.current === 'zone') {
+        const hwZone = getActiveHardwareZone();
+        if (hwZone) {
+          void sendAudioZoneTransport(hwZone.id, 'seek', 0).catch(() => {});
+          musicElapsedSecRef.current = 0;
+          setMusicElapsedSec(0);
+          return;
+        }
+      }
       if (activeMusicBackendRef.current === 'yt') {
         seekYoutubeMusicTrack(0);
         musicElapsedSecRef.current = 0;
@@ -1278,7 +1358,12 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
   const handleSeekMusic = useCallback(
     (targetSec: number) => {
       const clamped = Math.max(0, targetSec);
-      if (activeMusicBackendRef.current === 'yt') {
+      if (activeMusicBackendRef.current === 'zone') {
+        const hwZone = getActiveHardwareZone();
+        if (hwZone) {
+          void sendAudioZoneTransport(hwZone.id, 'seek', clamped).catch(() => {});
+        }
+      } else if (activeMusicBackendRef.current === 'yt') {
         seekYoutubeMusicTrack(clamped);
       } else {
         const audioEl = musicAudioRef.current;
@@ -1339,6 +1424,13 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
     const clamped = Math.min(1, Math.max(0, Number(nextVol.toFixed(2))));
     setMusicVolume(clamped);
     setIsMusicMuted(clamped === 0);
+    const hwZone = getActiveHardwareZone();
+    if (hwZone && activeMusicBackendRef.current === 'zone') {
+      void setAudioZoneVolume(hwZone.id, Math.round(clamped * 100), {
+        group: hwZone.groupMemberIds.length > 1,
+      }).catch(() => {});
+      return;
+    }
     setYoutubeMusicVolume(clamped, clamped === 0);
     if (musicAudioRef.current) {
       musicAudioRef.current.volume = clamped;
@@ -1348,6 +1440,13 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
   const handleToggleMusicMute = useCallback(() => {
     setIsMusicMuted((prev) => {
       const next = !prev;
+      const hwZone = getActiveHardwareZone();
+      if (hwZone && activeMusicBackendRef.current === 'zone') {
+        void setAudioZoneMute(hwZone.id, next, {
+          group: hwZone.groupMemberIds.length > 1,
+        }).catch(() => {});
+        return next;
+      }
       setYoutubeMusicVolume(musicVolume, next);
       if (musicAudioRef.current) {
         musicAudioRef.current.volume = next ? 0 : musicVolume;
@@ -1356,7 +1455,130 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
     });
   }, [musicVolume]);
 
+  const handleSelectAudioZone = useCallback(
+    (nextZoneId: string) => {
+      const prevHwZone = getActiveHardwareZone();
+      const prevWasZone = activeMusicBackendRef.current === 'zone' && Boolean(prevHwZone);
+      const wasPlaying = isMusicPlayingRef.current;
+      const curTrack = currentMusicTrackRef.current;
+      const curElapsed = Math.max(0, Math.floor(musicElapsedSecRef.current || 0));
+
+      setActiveAudioZoneId(nextZoneId);
+      if (prevHwZone && prevHwZone.id !== nextZoneId && prevWasZone) {
+        void sendAudioZoneTransport(prevHwZone.id, 'pause').catch(() => {});
+      }
+
+      if (nextZoneId === LOCAL_AUDIO_ZONE_ID) {
+        setActiveAudioSignalPath(
+          curTrack ? buildLocalDeviceSignalPath({ title: curTrack.title }) : null
+        );
+        if (wasPlaying && curTrack) {
+          handlePlayMusicTrack(curTrack);
+        } else if (activeMusicBackendRef.current === 'zone') {
+          activeMusicBackendRef.current = 'none';
+        }
+        return;
+      }
+
+      // Switching to a QNAP hardware zone (Sonos / Devialet): transfer active playback seamlessly!
+      if (wasPlaying && curTrack) {
+        stopYoutubeMusicTrack();
+        if (musicAudioRef.current) {
+          musicAudioRef.current.pause();
+          musicAudioRef.current.removeAttribute('src');
+        }
+        const seq = ++musicPlaybackSeqRef.current;
+        activeMusicBackendRef.current = 'zone';
+        void playTrackOnAudioZone(
+          nextZoneId,
+          {
+            id: curTrack.id,
+            title: curTrack.title,
+            artist: curTrack.artist || 'Filmio',
+            album: curTrack.album || 'Filmio Hi-Fi',
+            cover: curTrack.cover || curTrack.coverSmall,
+            durationSec: curTrack.durationSec || 200,
+            videoId: curTrack.videoId,
+            fullAudioUrl: curTrack.fullAudioUrl,
+          },
+          curElapsed
+        )
+          .then((res) => {
+            if (musicPlaybackSeqRef.current !== seq) return;
+            setActiveAudioSignalPath(res.signalPath);
+            setIsMusicPlaying(true);
+            if (res.durationSec > 0) {
+              musicDurationSecRef.current = res.durationSec;
+              setMusicDurationSec(res.durationSec);
+            }
+          })
+          .catch((err) => {
+            console.warn('[AudioZones] Zone transfer failed:', err);
+          });
+      }
+    },
+    [handlePlayMusicTrack]
+  );
+
+  // Keep timeline & auto-next synced while playing on an external QNAP Audio Zone (Sonos / Devialet)
+  useEffect(() => {
+    if (!isMusicPlaying || activeMusicBackendRef.current !== 'zone') return;
+    const hwZone = getActiveHardwareZone();
+    if (!hwZone) return;
+
+    const tick = window.setInterval(() => {
+      if (activeMusicBackendRef.current !== 'zone') return;
+      setMusicElapsedSec((prev) => {
+        const dur = musicDurationSecRef.current || 0;
+        const next = prev + 1;
+        musicElapsedSecRef.current = dur > 0 ? Math.min(dur, next) : next;
+        return musicElapsedSecRef.current;
+      });
+    }, 1000);
+
+    const syncZone = window.setInterval(() => {
+      if (activeMusicBackendRef.current !== 'zone') return;
+      const curHw = getActiveHardwareZone();
+      if (!curHw) return;
+      void pollAudioZoneState(curHw.id).then((live) => {
+        if (!live || activeMusicBackendRef.current !== 'zone') return;
+        if (live.signalPath) setActiveAudioSignalPath(live.signalPath);
+        if (typeof live.elapsedSec === 'number' && live.elapsedSec >= 0) {
+          musicElapsedSecRef.current = live.elapsedSec;
+          setMusicElapsedSec(live.elapsedSec);
+        }
+        if (typeof live.durationSec === 'number' && live.durationSec > 0) {
+          musicDurationSecRef.current = live.durationSec;
+          setMusicDurationSec(live.durationSec);
+        }
+        if (
+          live.transportState === 'STOPPED' &&
+          musicElapsedSecRef.current > 12 &&
+          musicDurationSecRef.current > 20 &&
+          musicElapsedSecRef.current >= musicDurationSecRef.current - 6
+        ) {
+          if (isMusicRepeatRef.current && currentMusicTrackRef.current) {
+            handlePlayMusicTrack(currentMusicTrackRef.current);
+          } else {
+            handleNextMusicTrackRef.current();
+          }
+        }
+      });
+    }, 4000);
+
+    return () => {
+      window.clearInterval(tick);
+      window.clearInterval(syncZone);
+    };
+  }, [isMusicPlaying, handlePlayMusicTrack]);
+
   const handleStopAndCloseMusic = useCallback(() => {
+    if (activeMusicBackendRef.current === 'zone') {
+      const hwZone = getActiveHardwareZone();
+      if (hwZone) {
+        void sendAudioZoneTransport(hwZone.id, 'stop').catch(() => {});
+      }
+    }
     activeMusicBackendRef.current = 'none';
     audioFallbackOnlyRef.current = false;
     stopYoutubeMusicTrack();
@@ -1414,6 +1636,14 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
           stopRadio();
           setIsTvRadioPlayerOpen(false);
           if (currentTvChannel) closeTvPlayer();
+          if (activeMusicBackendRef.current === 'zone') {
+            const hwZone = getActiveHardwareZone();
+            if (hwZone) {
+              void sendAudioZoneTransport(hwZone.id, 'play').catch(() => {});
+              setIsMusicPlaying(true);
+              return;
+            }
+          }
           if (activeMusicBackendRef.current === 'yt') {
             resumeYoutubeMusicTrack();
             setIsMusicPlaying(true);
@@ -1426,6 +1656,14 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
           }
         },
         onPause: () => {
+          if (activeMusicBackendRef.current === 'zone') {
+            const hwZone = getActiveHardwareZone();
+            if (hwZone) {
+              void sendAudioZoneTransport(hwZone.id, 'pause').catch(() => {});
+            }
+            setIsMusicPlaying(false);
+            return;
+          }
           if (activeMusicBackendRef.current === 'yt') {
             pauseYoutubeMusicTrack();
           } else {
@@ -20860,6 +21098,11 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                     onChangeVolume={handleChangeMusicVolume}
                     onToggleMute={handleToggleMusicMute}
                     onCloseMusic={handleStopAndCloseMusic}
+                    onSelectAudioZone={handleSelectAudioZone}
+                    activeAudioSignalPath={activeAudioSignalPath}
+                    onOpenHiFiStudio={() =>
+                      window.dispatchEvent(new CustomEvent('aether:open-hifi'))
+                    }
                   />
                 )}
 

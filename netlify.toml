@@ -190,6 +190,12 @@
     Referrer-Policy = "no-referrer"
 
 [[headers]]
+  for = "/hifi"
+  [headers.values]
+    Cache-Control = "no-cache, no-store, must-revalidate"
+    Referrer-Policy = "no-referrer"
+
+[[headers]]
   for = "/assets/*"
   [headers.values]
     Cache-Control = "public, max-age=31536000, immutable"

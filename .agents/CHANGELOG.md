@@ -6,6 +6,22 @@ Acest fișier ține evidența tuturor modificărilor făcute în proiect, indife
 
 ---
 
+### 2026-12-02 22:00 — Filmio Hi-Fi / Roon Core Faza 1 (Motor QNAP Audio Zones Sonos S2 + Devialet DOS2/UPnP, Multi-Room Grouping, Signal Path & Studio `/hifi`)
+- **Autor:** Antigravity
+- **Ce:**
+  1. **Protocol & Motor QNAP Audio Zones (`src/server/audioZonesProtocol.ts`, `src/server/audioZonesServer.ts`, `server/stream-server.ts`):**
+     - Implementat descoperire locală pe LAN (SSDP + ARP fallback + `ZoneGroupTopology#GetZoneGroupState`) pentru sistemele **Sonos S2** (`Living Room`: `Sonos Arc + 2× Five + Sub`, `192.168.2.17`; `Living Room 2`: `Sonos Port`, `192.168.2.19`) cu filtrare automată a sateliților `Invisible="1"`, plus auto-descoperire pregătită pentru **Devialet Phantom I 108 dB** (DOS2 IP Control `/ipcontrol/v1/...` + UPnP MediaRenderer 24-bit/192kHz + Night Mode + adăugare manuală IP validat strict RFC1918 anti-SSRF).
+     - Endpoint-uri native QNAP (`/api/audio-zones/list`, `/state`, `/play`, `/transport`, `/volume`, `/group`, `/devialet-settings`, `/manual`, `/stream/:id.:ext`) accesibile atât local pe LAN (`192.168.2.92:8769`), cât și de la distanță prin tunelul HTTPS Cloudflare, cu servire directă LAN Range-capable (M4A faststart din motorul Filmio, relay live Radio `x-rincon-mp3radio://`, și fișiere locale FLAC/WAV/MP3) + **Signal Path** audiofil onest (Bit-Perfect Lossless / Enhanced DSP / High Quality Direct).
+     - Control complet **Multi-Room Sonos**: grupare/degrupare camere (`x-rincon:` / `BecomeCoordinatorOfStandaloneGroup`), buton „Grupează toate”, volum individual per cameră și master volume pe grup (`GroupRenderingControl#SetGroupVolume`).
+  2. **Interfață combinată: Integrare în Filmio Music + Ecran dedicat `/hifi` (`src/services/audioZonesClient.ts`, `src/components/hifi/AudioZonesDrawer.tsx`, `src/views/HiFiRoonView.tsx`, `src/App.tsx`, `src/views/SmartTvLampaViewCore.tsx`, `src/components/tv/SmartTvMusicSpotifySection.tsx`, `netlify.toml`):**
+     - Adăugat ruta dedicată `/hifi` (Consolă Hi-Fi stil Roon cu copertă 1:1, scrubber acustic waveform, Signal Path, panou live Zone & Multi-Room, Coadă, Enciclopedie muzicală, căutare catalog & Radio Live direct pe Sonos/Devialet).
+     - Integrat butonul **Hi-Fi Zone & Signal Path** în header-ul și bara de player din **Filmio Music**, cu backend `'zone'` în `SmartTvLampaViewCore.tsx` și **Zone Transfer** lin (transferă automat redarea la poziția curentă când schimbi zona activă între dispozitivul local și Sonos/Devialet).
+  3. **Teste TDD & verificare live:** 5 teste unitare noi în [tests/audioZonesProtocol.test.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/tests/audioZonesProtocol.test.ts) (**53/53 PASS**), deploy live pe QNAP (`192.168.2.92:8769`, PID `11082`), verificare API Sonos live atât LAN cât și prin tunel HTTPS, verificare vizuală Playwright (`1920×1080`, `1180×820`, `390×844` + modal integrat din Music) și Audit Gatekeeper 6 faze **`🟢 VERDE`**.
+- **De ce:** Utilizatorul a cerut o experiență combinată tip Roon pe QNAP-ul propriu pentru sistemul său **Sonos Full System + Devialet Phantom 108 dB**, atât integrată în zona Music din Filmio, cât și ca ecran dedicat Hi-Fi (`/hifi`).
+- **Fișiere:** `src/server/audioZonesProtocol.ts`, `src/server/audioZonesServer.ts`, `server/stream-server.ts`, `src/services/audioZonesClient.ts`, `src/components/hifi/AudioZonesDrawer.tsx`, `src/views/HiFiRoonView.tsx`, `src/App.tsx`, `src/views/SmartTvLampaViewCore.tsx`, `src/components/tv/SmartTvMusicSpotifySection.tsx`, `netlify.toml`, `tests/audioZonesProtocol.test.ts`, `.agents/CHANGELOG.md`
+
+---
+
 ### 2026-12-02 18:17 — Fix Derulare (Jump-Back la Start + Flood Hold-Seek), Navigare Episoade Seriale (Grid Detalii & Sertar Player) + MSX CORS/HTTPS Lock
 - **Autor:** Antigravity
 - **Ce:**

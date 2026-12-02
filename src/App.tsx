@@ -16,6 +16,7 @@ import { CountriesView } from './views/CountriesView';
 import { FavoritesView } from './views/FavoritesView';
 import { SettingsView } from './views/SettingsView';
 import { SmartTvLampaView } from './views/SmartTvLampaViewCore';
+import { HiFiRoonView } from './views/HiFiRoonView';
 import {
   SMART_TV_UA_REGEX,
   MOBILE_PHONE_UA_REGEX,
@@ -78,6 +79,13 @@ export const App: React.FC = () => {
   useTheme();
   const { t } = useTranslation();
 
+  const [isHiFiMode, setIsHiFiMode] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    const params = new URLSearchParams(window.location.search);
+    const pathname = window.location.pathname.toLowerCase();
+    return pathname === '/hifi' || pathname.startsWith('/hifi/') || params.has('hifi');
+  });
+
   const [isSmartTvMode, setIsSmartTvMode] = useState<boolean>(() => {
     if (typeof window === 'undefined') return true;
     const params = new URLSearchParams(window.location.search);
@@ -124,8 +132,25 @@ export const App: React.FC = () => {
       setIsSmartTvMode(true);
     };
     window.addEventListener('aether:enter-smart-tv', handleEnterSmartTv);
-    return () =>
+    const handleOpenHiFi = () => {
+      try {
+        window.history.pushState({}, '', '/hifi');
+      } catch {
+        // ignore
+      }
+      setIsHiFiMode(true);
+    };
+    const handlePopState = () => {
+      const p = window.location.pathname.toLowerCase();
+      setIsHiFiMode(p === '/hifi' || p.startsWith('/hifi/'));
+    };
+    window.addEventListener('aether:open-hifi', handleOpenHiFi);
+    window.addEventListener('popstate', handlePopState);
+    return () => {
       window.removeEventListener('aether:enter-smart-tv', handleEnterSmartTv);
+      window.removeEventListener('aether:open-hifi', handleOpenHiFi);
+      window.removeEventListener('popstate', handlePopState);
+    };
   }, []);
 
   // Support deep-link URL query parameters (?tab=mediateca|tv|home|countries|favorites|settings & /tv)
@@ -277,6 +302,7 @@ export const App: React.FC = () => {
 
   // Dynamically update document title
   useEffect(() => {
+    if (isHiFiMode) return;
     if (isSmartTvMode) {
       document.title = 'Filmio';
       return;
@@ -287,7 +313,24 @@ export const App: React.FC = () => {
     } else {
       document.title = 'Filmio';
     }
-  }, [isSmartTvMode, activeTab, selectedCountry.localizedName, currentStation, playerStatus, t]);
+  }, [isHiFiMode, isSmartTvMode, activeTab, selectedCountry.localizedName, currentStation, playerStatus, t]);
+
+  if (isHiFiMode) {
+    return (
+      <TvErrorBoundary>
+        <HiFiRoonView
+          onBackToFilmio={() => {
+            try {
+              window.history.pushState({}, '', '/tv');
+            } catch {
+              // ignore
+            }
+            setIsHiFiMode(false);
+          }}
+        />
+      </TvErrorBoundary>
+    );
+  }
 
   if (isSmartTvMode) {
     return (

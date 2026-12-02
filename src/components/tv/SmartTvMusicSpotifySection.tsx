@@ -21,6 +21,7 @@ import {
   Shuffle,
   SkipBack,
   SkipForward,
+  Speaker,
   Trash2,
   Tv,
   User,
@@ -65,6 +66,16 @@ import {
   useOfflineMusicState,
 } from '../../services/offlineMusicService';
 import { toggleMusicPip } from '../player/MusicPipPlayer';
+import {
+  AudioZonesModal,
+  getSignalGradeColor,
+} from '../hifi/AudioZonesDrawer';
+import {
+  LOCAL_AUDIO_ZONE_ID,
+  type SignalPathSummary,
+  refreshAudioZones,
+  useAudioZones,
+} from '../../services/audioZonesClient';
 
 export type { SpotifyTrackItem, MusicAlbumDetailCard };
 export { FALLBACK_MUSIC_COVER, proxyMusicCover };
@@ -465,6 +476,9 @@ interface SmartTvMusicSpotifySectionProps {
   onChangeVolume: (nextVol: number) => void;
   onToggleMute: () => void;
   onCloseMusic?: () => void;
+  onSelectAudioZone?: (zoneId: string) => void;
+  activeAudioSignalPath?: SignalPathSummary | null;
+  onOpenHiFiStudio?: () => void;
 }
 
 export const SmartTvMusicSpotifySection: React.FC<
@@ -496,8 +510,22 @@ export const SmartTvMusicSpotifySection: React.FC<
   onChangeVolume,
   onToggleMute,
   onCloseMusic,
+  onSelectAudioZone,
+  activeAudioSignalPath,
+  onOpenHiFiStudio,
 }) => {
     const [dismissedWhenIdle, setDismissedWhenIdle] = useState(false);
+    const [isAudioZonesModalOpen, setIsAudioZonesModalOpen] = useState(false);
+    const audioZonesState = useAudioZones(true);
+    const activeHardwareZone =
+      audioZonesState.activeZoneId !== LOCAL_AUDIO_ZONE_ID
+        ? audioZonesState.zones.find(
+            (z) => z.id === audioZonesState.activeZoneId && z.online
+          ) || null
+        : null;
+    const activeZoneDotColor = getSignalGradeColor(
+      activeAudioSignalPath?.grade || activeHardwareZone?.signalPath?.grade
+    );
     const showBottomPlayerBar = Boolean(currentTrack) || !dismissedWhenIdle;
     const [viewMode, setViewMode] = useState<MusicViewMode>(() =>
       externalSearchRequest?.album
@@ -1624,6 +1652,38 @@ export const SmartTvMusicSpotifySection: React.FC<
                   {tr('Melodii îndrăgite', 'Liked Songs', 'Любимые треки')}
                 </span>
                 <span className="tabular-nums">{likedTracks.length}</span>
+              </button>
+
+              <button
+                type="button"
+                data-audio-zones-btn="true"
+                title={tr(
+                  'Zone Audio Sonos / Devialet & Hi-Fi Studio',
+                  'Sonos / Devialet Audio Zones & Hi-Fi Studio',
+                  'Аудио-зоны Sonos / Devialet и Hi-Fi'
+                )}
+                onClick={() => {
+                  void refreshAudioZones(false);
+                  setIsAudioZonesModalOpen(true);
+                }}
+                className={`h-9 sm:h-10 px-2.5 sm:px-3.5 rounded-full text-[13px] font-semibold inline-flex items-center justify-center gap-1.5 shrink-0 transition-colors cursor-pointer focus:outline-none border ${
+                  activeHardwareZone
+                    ? 'bg-[#19202A] text-[#D4A853] border-[#D4A853]/50 shadow'
+                    : 'bg-[#141926] hover:bg-[#1c2436] text-white border-white/10'
+                }`}
+                style={{ touchAction: 'manipulation' }}
+              >
+                <span
+                  className="w-2 h-2 rounded-full shrink-0"
+                  style={{
+                    backgroundColor: activeZoneDotColor,
+                    boxShadow: `0 0 8px ${activeZoneDotColor}`,
+                  }}
+                />
+                <Speaker className="w-4 h-4 shrink-0" />
+                <span className="hidden sm:inline max-w-[120px] truncate">
+                  {activeHardwareZone ? activeHardwareZone.name : 'Hi-Fi Zone'}
+                </span>
               </button>
             </div>
           </div>
@@ -3423,6 +3483,41 @@ export const SmartTvMusicSpotifySection: React.FC<
 
               <button
                 type="button"
+                data-player-zone-btn="true"
+                title={
+                  activeHardwareZone
+                    ? `${tr('Ieșire activă', 'Active Output', 'Выход')}: ${activeHardwareZone.name}`
+                    : tr(
+                        'Alege zonă Sonos / Devialet & Signal Path',
+                        'Choose Sonos / Devialet Zone & Signal Path',
+                        'Выбор зоны Sonos / Devialet'
+                      )
+                }
+                onClick={() => {
+                  void refreshAudioZones(false);
+                  setIsAudioZonesModalOpen(true);
+                }}
+                className={`h-8 px-2 rounded-full inline-flex items-center gap-1.5 transition-colors cursor-pointer focus:outline-none border ${
+                  activeHardwareZone
+                    ? 'text-[#D4A853] bg-[#D4A853]/15 border-[#D4A853]/40'
+                    : 'text-[#94a3b8] hover:text-white hover:bg-white/10 border-transparent'
+                }`}
+                style={{ touchAction: 'manipulation' }}
+              >
+                <span
+                  className="w-2 h-2 rounded-full shrink-0"
+                  style={{ backgroundColor: activeZoneDotColor }}
+                />
+                <Speaker className="w-4 h-4 shrink-0" />
+                {activeHardwareZone && (
+                  <span className="hidden 2xl:inline text-xs font-medium max-w-[96px] truncate">
+                    {activeHardwareZone.name}
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
                 data-music-pip-btn="true"
                 title={tr(
                   'MiniPlayer Picture-in-Picture (fereastră flotantă în afara paginii)',
@@ -3551,6 +3646,17 @@ export const SmartTvMusicSpotifySection: React.FC<
             void handleOpenAlbumCard(alb, art, albId, trk)
           }
           onToggleLike={onToggleLikeTrack}
+        />
+
+        <AudioZonesModal
+          isOpen={isAudioZonesModalOpen}
+          onClose={() => setIsAudioZonesModalOpen(false)}
+          onSelectZone={(zoneId) => {
+            onSelectAudioZone?.(zoneId);
+          }}
+          currentTrackTitle={currentTrack?.title}
+          currentSignalPath={activeAudioSignalPath}
+          onOpenHiFiStudio={onOpenHiFiStudio}
         />
       </div>
     );

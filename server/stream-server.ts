@@ -10,6 +10,7 @@ import {
   getHardwareAccelSummary,
 } from '../src/server/filelistServer.ts';
 import { handleYouTubeRequest } from '../src/server/youtubeServer.ts';
+import { handleAudioZonesRequest } from '../src/server/audioZonesServer.ts';
 import {
   getRequestPublicOrigin,
   invokeWebHandlerOnNodeHttp,
@@ -381,7 +382,7 @@ const handleRequest = async (
           fullEpisodeCache: process.env.FILMIO_FULL_EPISODE_CACHE === '1',
           hwAccel: getHardwareAccelSummary(),
           nativeTvProxy: true,
-          nativeRoutes: ['tv-proxy', 'tv-epg', 'tv-epg-archive', 'radio-meta', 'iedem-vod'],
+          nativeRoutes: ['tv-proxy', 'tv-epg', 'tv-epg-archive', 'radio-meta', 'iedem-vod', 'audio-zones'],
           hasLocalWebUi: fs.existsSync(path.join(DIST_DIR, 'index.html')),
           uptimeSec: Math.floor((Date.now() - startedAt) / 1000),
         })
@@ -406,6 +407,11 @@ const handleRequest = async (
 
     if (pathname.startsWith('/api/youtube')) {
       const handled = await handleYouTubeRequest(req, res);
+      if (handled) return;
+    }
+
+    if (pathname.startsWith('/api/audio-zones')) {
+      const handled = await handleAudioZonesRequest(req, res);
       if (handled) return;
     }
 
