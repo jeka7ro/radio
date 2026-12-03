@@ -713,7 +713,7 @@ async function fetchRegisteredCloudBridgeOrigin(force = false): Promise<string> 
   if (cloudBridgeFetchedOnce && !force) return cachedCloudBridgeOrigin;
   cloudBridgeFetchedOnce = true;
   const controller = new AbortController();
-  const timer = window.setTimeout(() => controller.abort(), 2200);
+  const timer = window.setTimeout(() => controller.abort(), 5500);
   try {
     const res = await fetch('/api/tv-bridge', {
       cache: 'no-store',
@@ -809,7 +809,7 @@ function probeLocalBridge(force = false): Promise<boolean> {
 
   const probeOne = async (origin: string): Promise<string> => {
     const controller = new AbortController();
-    const timer = window.setTimeout(() => controller.abort(), 2600);
+    const timer = window.setTimeout(() => controller.abort(), 5000);
     try {
       const r = await fetch(`${origin}/api/filelist/status`, {
         cache: 'no-store',
@@ -944,6 +944,11 @@ export function hasLocalLoopbackBridge(): boolean {
   if (typeof window === 'undefined' || isDirectLocalHost()) return false;
   if (localBridgeAvailable === null) void probeLocalBridge();
   return Boolean(localBridgeAvailable);
+}
+
+export function isRemoteCloudBridgeActive(): boolean {
+  if (typeof window === 'undefined' || isDirectLocalHost()) return false;
+  return Boolean(localBridgeAvailable === true && getFileListServerBase());
 }
 
 export function isFileListExclusiveRomanianTitle(

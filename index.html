@@ -80,6 +80,33 @@
           this.rect(x, y, w, h);
         };
       }
+      if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout !== 'function') {
+        AbortSignal.timeout = function (ms) {
+          if (typeof AbortController === 'function') {
+            var ctrl = new AbortController();
+            setTimeout(function () {
+              try { ctrl.abort(); } catch (e) {}
+            }, Math.max(0, Number(ms) || 0));
+            return ctrl.signal;
+          }
+          return undefined;
+        };
+      }
+      if (!String.prototype.matchAll) {
+        String.prototype.matchAll = function (re) {
+          var flags = re.flags || (re.global ? 'g' : '') + (re.ignoreCase ? 'i' : '') + (re.multiline ? 'm' : '');
+          if (flags.indexOf('g') === -1) flags += 'g';
+          var rx = new RegExp(re.source, flags);
+          var str = String(this);
+          var out = [];
+          var m;
+          while ((m = rx.exec(str)) !== null) {
+            out.push(m);
+            if (m[0] === '') rx.lastIndex++;
+          }
+          return out;
+        };
+      }
 
       try {
         var storedScheme = null;
@@ -332,6 +359,13 @@
         document.addEventListener('touchmove', function (e) {
           if (!e.touches || e.touches.length !== 1) return;
           var targetEl = e.target;
+          // Never intercept or cancel native 120Hz iPadOS/iOS inertial scrolling on Filmio Hi-Fi (/hifi)
+          if (
+            window.location.pathname.toLowerCase().indexOf('/hifi') === 0 ||
+            (targetEl && targetEl.closest && targetEl.closest('.apple-hifi-root'))
+          ) {
+            return;
+          }
           if (targetEl && targetEl.closest && (targetEl.closest('[role="slider"]') || targetEl.closest('input[type="range"]') || targetEl.closest('[data-vod-timeline-slider="true"]'))) {
             return;
           }
@@ -436,7 +470,39 @@
     <link rel="icon" type="image/svg+xml" href="/icons/favicon.svg" />
     <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
     <link rel="apple-touch-icon-precomposed" href="/apple-touch-icon.png" />
-    <link rel="manifest" href="/manifest.webmanifest" />
+    <link id="app-manifest-link" rel="manifest" href="/manifest.webmanifest" />
+    <script>
+      (function () {
+        try {
+          if (window.location.pathname.toLowerCase().indexOf('/hifi') === 0) {
+            var m = document.getElementById('app-manifest-link');
+            if (m) m.setAttribute('href', '/hifi-manifest.webmanifest');
+            document.title = 'Filmio Hi-Fi';
+            var metas = document.querySelectorAll('meta[name="apple-mobile-web-app-title"], meta[name="application-name"], meta[property="og:title"]');
+            for (var i = 0; i < metas.length; i++) metas[i].setAttribute('content', 'Filmio Hi-Fi');
+            var tc = document.querySelectorAll('meta[name="theme-color"]');
+            for (var j = 0; j < tc.length; j++) tc[j].setAttribute('content', '#090704');
+            var ati = document.querySelectorAll('link[rel="apple-touch-icon"], link[rel="apple-touch-icon-precomposed"]');
+            for (var k = 0; k < ati.length; k++) ati[k].setAttribute('href', '/icons/hifi-180.png');
+            var icons = document.querySelectorAll('link[rel="icon"], link[rel="shortcut icon"]');
+            for (var ic = 0; ic < icons.length; ic++) {
+              var sz = icons[ic].getAttribute('sizes') || '';
+              if (icons[ic].getAttribute('type') === 'image/svg+xml') {
+                icons[ic].setAttribute('href', '/icons/hifi-favicon.svg');
+              } else if (sz === '512x512') {
+                icons[ic].setAttribute('href', '/icons/hifi-512.png');
+              } else {
+                icons[ic].setAttribute('href', '/icons/hifi-192.png');
+              }
+            }
+            var ogImg = document.querySelector('meta[property="og:image"]');
+            if (ogImg) ogImg.setAttribute('content', '/icons/hifi-512.png');
+            var msTile = document.querySelector('meta[name="msapplication-TileImage"]');
+            if (msTile) msTile.setAttribute('content', '/icons/hifi-192.png');
+          }
+        } catch (err) {}
+      })();
+    </script>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link

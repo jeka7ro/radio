@@ -236,28 +236,39 @@ self.addEventListener('fetch', (event) => {
     request.mode === 'navigate' ||
     url.pathname === '/' ||
     url.pathname === '/tv' ||
+    url.pathname === '/hifi' ||
+    url.pathname === '/hifi/' ||
     url.pathname === '/index.html'
   ) {
+    const isHiFiNav = url.pathname.toLowerCase().startsWith('/hifi');
     event.respondWith(
       fetch(request, { cache: 'no-store' })
         .then((response) => {
           if (response && response.ok) {
-            const cloneForIndex = response.clone();
-            const cloneForRoot = response.clone();
+            const clonePrimary = response.clone();
+            const cloneSecondary = response.clone();
             caches.open(CACHE_NAME).then((cache) => {
-              cache.put('/index.html', cloneForIndex);
-              cache.put('/', cloneForRoot);
+              if (isHiFiNav) {
+                cache.put('/hifi', clonePrimary);
+                cache.put(request, cloneSecondary);
+              } else {
+                cache.put('/index.html', clonePrimary);
+                cache.put('/', cloneSecondary);
+              }
             });
           }
           return response;
         })
         .catch(async () => {
-          const cachedIndex =
-            (await caches.match('/index.html')) ||
-            (await caches.match('/')) ||
-            (await caches.match(request));
+          const cachedHtml = isHiFiNav
+            ? (await caches.match('/hifi')) ||
+              (await caches.match(request)) ||
+              (await caches.match('/index.html'))
+            : (await caches.match('/index.html')) ||
+              (await caches.match('/')) ||
+              (await caches.match(request));
           return (
-            cachedIndex ||
+            cachedHtml ||
             new Response('Offline', {
               status: 503,
               headers: { 'Content-Type': 'text/plain' },

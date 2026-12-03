@@ -224,7 +224,26 @@ export function mergeTwoProgressEntries(base, incoming) {
         ? secondaryCur
         : primaryCur;
 
-  const maxDuration = Math.max(primary?.duration || 0, secondary?.duration || 0);
+  const primaryDur = Number(primary?.duration) || 0;
+  const secondaryDur = Number(secondary?.duration) || 0;
+  const isSeriesEntry =
+    (mergedItem?.type || primary?.item?.type || secondary?.item?.type) === 'series';
+  const primaryEpKey =
+    isSeriesEntry && primary?.season && primary?.episode
+      ? `S${primary.season}E${primary.episode}`
+      : '';
+  const epOwnDuration =
+    primaryEpKey && mergedEpMap[primaryEpKey]
+      ? Number(mergedEpMap[primaryEpKey]?.duration) || 0
+      : 0;
+  const resolvedDuration =
+    epOwnDuration > 60
+      ? epOwnDuration
+      : sameEp
+        ? Math.max(primaryDur, secondaryDur)
+        : primaryDur > 0
+          ? primaryDur
+          : secondaryDur;
   const maxSeasons =
     Math.max(primary?.totalSeasons || 0, secondary?.totalSeasons || 0) ||
     primary?.totalSeasons ||
@@ -238,8 +257,8 @@ export function mergeTwoProgressEntries(base, incoming) {
     isWatched: strictlyNewer
       ? primary?.isWatched
       : primary?.isWatched ?? secondary?.isWatched,
-    ...(maxDuration > 0 || primary?.duration !== undefined || secondary?.duration !== undefined
-      ? { duration: maxDuration }
+    ...(resolvedDuration > 0 || primary?.duration !== undefined || secondary?.duration !== undefined
+      ? { duration: resolvedDuration }
       : {}),
     ...(primary?.totalEpisodesInSeason || secondary?.totalEpisodesInSeason
       ? {

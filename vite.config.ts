@@ -40,6 +40,41 @@ function tvStreamProxyPlugin(): Plugin {
           fs.writeFileSync(fullPath, patched, 'utf8');
         }
       }
+
+      // Emit dedicated static dist/hifi/index.html so Netlify & QNAP serve Filmio Hi-Fi manifest + Gold icons directly in initial HTML
+      const distIndexPath = path.resolve(process.cwd(), 'dist/index.html');
+      if (fs.existsSync(distIndexPath)) {
+        const baseHtml = fs.readFileSync(distIndexPath, 'utf8');
+        const hifiHtml = baseHtml
+          .replace('href="/manifest.webmanifest"', 'href="/hifi-manifest.webmanifest"')
+          .replace(/href="\/apple-touch-icon\.png"/g, 'href="/icons/hifi-180.png"')
+          .replace(/href="\/favicon\.ico"/g, 'href="/icons/hifi-192.png"')
+          .replace(/href="\/icons\/favicon-32x32\.png"/g, 'href="/icons/hifi-192.png"')
+          .replace(/href="\/icons\/favicon\.svg"/g, 'href="/icons/hifi-favicon.svg"')
+          .replace(/href="\/icons\/icon-192\.png"/g, 'href="/icons/hifi-192.png"')
+          .replace(/href="\/icons\/icon-512\.png"/g, 'href="/icons/hifi-512.png"')
+          .replace(/content="\/icons\/icon-512\.png"/g, 'content="/icons/hifi-512.png"')
+          .replace(/content="\/icons\/icon-192\.png"/g, 'content="/icons/hifi-192.png"')
+          .replace(/src="\/icons\/icon-192\.svg"/g, 'src="/icons/hifi-192.svg"')
+          .replace(/content="#080b12"/g, 'content="#090704"')
+          .replace(/content="Filmio"/g, 'content="Filmio Hi-Fi"')
+          .replace('<title>Filmio</title>', '<title>Filmio Hi-Fi</title>')
+          .replace(
+            'rgba(56, 189, 248, 0.45)',
+            'rgba(212, 175, 55, 0.45)'
+          )
+          .replace(
+            'Film<span style="color:#38bdf8;">io</span>',
+            'Film<span style="color:#f5c451;">io</span> Hi-Fi'
+          )
+          .replace(
+            'Se încarcă interfața Filmio TV...',
+            'Se încarcă Filmio Hi-Fi...'
+          );
+        const hifiDir = path.resolve(process.cwd(), 'dist/hifi');
+        if (!fs.existsSync(hifiDir)) fs.mkdirSync(hifiDir, { recursive: true });
+        fs.writeFileSync(path.join(hifiDir, 'index.html'), hifiHtml, 'utf8');
+      }
     },
     transformIndexHtml(html, ctx) {
       if (ctx.bundle) {

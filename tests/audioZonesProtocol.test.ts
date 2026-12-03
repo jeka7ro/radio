@@ -4,11 +4,14 @@ import {
   buildDidlLiteMetadata,
   buildSignalPath,
   buildSoapEnvelope,
+  computeZoneVolumeUpdate,
   extractSoapTagValue,
   formatHhMmSs,
   isValidPrivateLanIpv4,
   parseHhMmSs,
   parseSonosZoneGroupStateXml,
+  pickNextQueueTrack,
+  shouldAutoAdvanceZone,
 } from '../src/server/audioZonesProtocol.ts';
 
 test('isValidPrivateLanIpv4 allows only RFC1918 LAN IPv4 addresses and blocks SSRF targets', () => {
@@ -155,4 +158,109 @@ test('buildSignalPath reports honest grades: Bit-Perfect on Devialet 192kHz, Enh
   );
   assert.equal(m4aPath.grade, 'high_quality');
   assert.equal(m4aPath.headline, 'High Quality Direct');
+});
+
+test('shouldAutoAdvanceZone advances only on natural track EOF and never during pause, radio, or startup grace', () => {
+  const base = {
+    liveTransportState: 'STOPPED' as const,
+    isRadio: false,
+    pausedByUser: false,
+    advancing: false,
+    sawPlaying: true,
+    startedAt: 1000,
+    nowMs: 25_000,
+    lastElapsedSec: 210,
+    lastDurationSec: 214,
+    queueLength: 10,
+    consecutiveErrors: 0,
+  };
+
+  // Natural EOF -> MUST advance!
+  assert.equal(shouldAutoAdvanceZone(base), true);
+
+  // User clicked pause -> NEVER advance
+  assert.equal(shouldAutoAdvanceZone({ ...base, pausedByUser: true }), false);
+
+  // Sonos app clicked pause (PAUSED state) -> NEVER advance
+  assert.equal(shouldAutoAdvanceZone({ ...base, liveTransportState: 'PAUSED' }), false);
+
+  // Still playing or buffering -> NEVER advance
+  assert.equal(shouldAutoAdvanceZone({ ...base, liveTransportState: 'PLAYING' }), false);
+  assert.equal(shouldAutoAdvanceZone({ ...base, liveTransportState: 'TRANSITIONING' }), false);
+
+  // Within 6s startup grace -> NEVER advance prematurely
+  assert.equal(shouldAutoAdvanceZone({ ...base, nowMs: 4500 }), false);
+
+  // Live radio stream -> NEVER advance
+  assert.equal(shouldAutoAdvanceZone({ ...base, isRadio: true }), false);
+
+  // Too many consecutive errors -> stop safely (anti-loop)
+  assert.equal(shouldAutoAdvanceZone({ ...base, consecutiveErrors: 3 }), false);
+});
+
+test('pickNextQueueTrack advances sequentially, wraps around, respects repeat and shuffle without repeating current', () => {
+  const q = [
+    { id: 't1', title: 'Track 1', artist: 'Artist A' },
+    { id: 't2', title: 'Track 2', artist: 'Artist B' },
+    { id: 't3', title: 'Track 3', artist: 'Artist C' },
+  ];
+
+  // Sequential advance + wrap-around
+  assert.equal(pickNextQueueTrack(q, q[0])?.id, 't2');
+  assert.equal(pickNextQueueTrack(q, q[1])?.id, 't3');
+  assert.equal(pickNextQueueTrack(q, q[2])?.id, 't1');
+
+  // Repeat current track
+  assert.equal(pickNextQueueTrack(q, q[1], { repeat: true })?.id, 't2');
+
+  // Shuffle never picks the same track when queue > 1
+  const shuf = pickNextQueueTrack(q, q[1], { shuffle: true, randomFn: () => 0.1 });
+  assert.ok(shuf && shuf.id !== 't2');
+});
+
+test('computeZoneVolumeUpdate clamps 0..100, unmutes when raised above 0, and avoids false mute lock at 0', () => {
+  // Raising volume while muted MUST unmute so sliders never snap back to 0%
+  assert.deepEqual(computeZoneVolumeUpdate(25, true), {
+    volume: 25,
+    muted: false,
+    shouldUnmute: true,
+  });
+
+  // Raising volume when already unmuted keeps muted=false and skips redundant unmute
+  assert.deepEqual(computeZoneVolumeUpdate(42.6, false), {
+    volume: 43,
+    muted: false,
+    shouldUnmute: false,
+  });
+
+  // Dragging down to 0% when unmuted does NOT lock muted=true
+  assert.deepEqual(computeZoneVolumeUpdate(0, false), {
+    volume: 0,
+    muted: false,
+    shouldUnmute: false,
+  });
+
+  // Staying at 0% while muted preserves muted state
+  assert.deepEqual(computeZoneVolumeUpdate(0, true), {
+    volume: 0,
+    muted: true,
+    shouldUnmute: false,
+  });
+
+  // Clamping & NaN safety
+  assert.deepEqual(computeZoneVolumeUpdate(145, false), {
+    volume: 100,
+    muted: false,
+    shouldUnmute: false,
+  });
+  assert.deepEqual(computeZoneVolumeUpdate(-12, false), {
+    volume: 0,
+    muted: false,
+    shouldUnmute: false,
+  });
+  assert.deepEqual(computeZoneVolumeUpdate(Number.NaN, true), {
+    volume: 0,
+    muted: true,
+    shouldUnmute: false,
+  });
 });

@@ -499,6 +499,10 @@ function ensureTmpDir() {
   }
 }
 
+export function loadFileListSession(): FileListSession {
+  return loadSession();
+}
+
 function loadSession(): FileListSession {
   try {
     if (fs.existsSync(SESSION_FILE)) {

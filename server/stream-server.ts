@@ -11,6 +11,7 @@ import {
 } from '../src/server/filelistServer.ts';
 import { handleYouTubeRequest } from '../src/server/youtubeServer.ts';
 import { handleAudioZonesRequest } from '../src/server/audioZonesServer.ts';
+import { handleMusicLibraryRequest } from '../src/server/musicLibraryServer.ts';
 import {
   getRequestPublicOrigin,
   invokeWebHandlerOnNodeHttp,
@@ -287,14 +288,23 @@ function tryServeStaticApp(
   if (!filePath.startsWith(DIST_DIR)) return false;
 
   let isFallbackIndex = false;
+  const lowerPathname = pathname.toLowerCase();
+  const isHiFiRoute = lowerPathname === '/hifi' || lowerPathname.startsWith('/hifi/');
   if (!fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
-    // Only SPA-fallback for routes without a file extension (e.g. /, /tv, /radio)
+    // Only SPA-fallback for routes without a file extension (e.g. /, /tv, /radio, /hifi)
     if (path.extname(cleanRel)) return false;
-    filePath = path.join(DIST_DIR, 'index.html');
+    const hifiIndexPath = path.join(DIST_DIR, 'hifi', 'index.html');
+    if (isHiFiRoute && fs.existsSync(hifiIndexPath)) {
+      filePath = hifiIndexPath;
+    } else {
+      filePath = path.join(DIST_DIR, 'index.html');
+    }
     isFallbackIndex = true;
     if (!fs.existsSync(filePath)) return false;
   }
 
+  const isHiFiIndex =
+    isFallbackIndex && isHiFiRoute && path.basename(path.dirname(filePath)) !== 'hifi';
   const ext = path.extname(filePath).toLowerCase();
   const mime = MIME_BY_EXT[ext] || 'application/octet-stream';
   const stat = fs.statSync(filePath);
@@ -303,6 +313,27 @@ function tryServeStaticApp(
       ? 'public, max-age=31536000, immutable'
       : 'no-cache';
 
+  const readServedBuffer = (): Buffer => {
+    const raw = fs.readFileSync(filePath);
+    if (!isHiFiIndex) return raw;
+    const html = raw
+      .toString('utf8')
+      .replace('href="/manifest.webmanifest"', 'href="/hifi-manifest.webmanifest"')
+      .replace(/href="\/apple-touch-icon\.png"/g, 'href="/icons/hifi-180.png"')
+      .replace(/href="\/favicon\.ico"/g, 'href="/icons/hifi-192.png"')
+      .replace(/href="\/icons\/favicon-32x32\.png"/g, 'href="/icons/hifi-192.png"')
+      .replace(/href="\/icons\/favicon\.svg"/g, 'href="/icons/hifi-favicon.svg"')
+      .replace(/href="\/icons\/icon-192\.png"/g, 'href="/icons/hifi-192.png"')
+      .replace(/href="\/icons\/icon-512\.png"/g, 'href="/icons/hifi-512.png"')
+      .replace(/content="\/icons\/icon-512\.png"/g, 'content="/icons/hifi-512.png"')
+      .replace(/content="\/icons\/icon-192\.png"/g, 'content="/icons/hifi-192.png"')
+      .replace(/src="\/icons\/icon-192\.svg"/g, 'src="/icons/hifi-192.svg"')
+      .replace(/content="#080b12"/g, 'content="#090704"')
+      .replace(/content="Filmio"/g, 'content="Filmio Hi-Fi"')
+      .replace('<title>Filmio</title>', '<title>Filmio Hi-Fi</title>');
+    return Buffer.from(html, 'utf8');
+  };
+
   const acceptEncoding = String(req.headers['accept-encoding'] || '');
   const canGzip =
     COMPRESSIBLE_EXTS.has(ext) &&
@@ -310,14 +341,15 @@ function tryServeStaticApp(
     /\bgzip\b/i.test(acceptEncoding);
 
   if (canGzip) {
-    let cached = staticGzipCache.get(filePath);
+    const cacheKey = isHiFiIndex ? `${filePath}#hifi` : filePath;
+    let cached = staticGzipCache.get(cacheKey);
     if (!cached || cached.mtimeMs !== stat.mtimeMs) {
-      const raw = fs.readFileSync(filePath);
+      const raw = readServedBuffer();
       cached = {
         mtimeMs: stat.mtimeMs,
         gz: zlib.gzipSync(raw, { level: 6 }),
       };
-      staticGzipCache.set(filePath, cached);
+      staticGzipCache.set(cacheKey, cached);
     }
     res.writeHead(200, {
       'Content-Type': mime,
@@ -331,6 +363,21 @@ function tryServeStaticApp(
       return true;
     }
     res.end(cached.gz);
+    return true;
+  }
+
+  if (isHiFiIndex) {
+    const buf = readServedBuffer();
+    res.writeHead(200, {
+      'Content-Type': mime,
+      'Content-Length': String(buf.length),
+      'Cache-Control': cacheControl,
+    });
+    if (req.method === 'HEAD') {
+      res.end();
+      return true;
+    }
+    res.end(buf);
     return true;
   }
 
@@ -382,11 +429,18 @@ const handleRequest = async (
           fullEpisodeCache: process.env.FILMIO_FULL_EPISODE_CACHE === '1',
           hwAccel: getHardwareAccelSummary(),
           nativeTvProxy: true,
-          nativeRoutes: ['tv-proxy', 'tv-epg', 'tv-epg-archive', 'radio-meta', 'iedem-vod', 'audio-zones'],
+          nativeRoutes: ['tv-proxy', 'tv-epg', 'tv-epg-archive', 'radio-meta', 'iedem-vod', 'audio-zones', 'music-library'],
           hasLocalWebUi: fs.existsSync(path.join(DIST_DIR, 'index.html')),
           uptimeSec: Math.floor((Date.now() - startedAt) / 1000),
         })
       );
+      return;
+    }
+
+    if (pathname === '/api/tv-log') {
+      console.log(`[SMART-TV-LOG] ${rawUrl}`);
+      res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' });
+      res.end('ok');
       return;
     }
 
@@ -412,6 +466,11 @@ const handleRequest = async (
 
     if (pathname.startsWith('/api/audio-zones')) {
       const handled = await handleAudioZonesRequest(req, res);
+      if (handled) return;
+    }
+
+    if (pathname.startsWith('/api/music-library')) {
+      const handled = await handleMusicLibraryRequest(req, res);
       if (handled) return;
     }
 

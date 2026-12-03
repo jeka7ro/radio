@@ -100,8 +100,8 @@ export function evaluateInitialResumeSeek(
     return { kind: 'wait' };
   }
 
-  const cooldownMs = input.isHls ? 16000 : 2500;
-  if (input.nowMs - input.lastSeekAttemptMs >= cooldownMs) {
+  const cooldownMs = input.isHls ? 4000 : 2500;
+  if (input.lastSeekAttemptMs <= 0 || input.nowMs - input.lastSeekAttemptMs >= cooldownMs) {
     return { kind: 'seek', targetSec: clampedTarget };
   }
   return { kind: 'wait' };

@@ -594,9 +594,10 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
     setBufferedEndSec(0);
     setScrubPreviewSec(null);
     const safeStart = startAtSeconds || 0;
+    const nextOffset = isFileListStream ? safeStart : 0;
     startAtSecondsRef.current = safeStart;
-    streamOffsetRef.current = safeStart;
-    setStreamOffsetSec(safeStart);
+    streamOffsetRef.current = nextOffset;
+    setStreamOffsetSec(nextOffset);
     setCurrentTimeSec(safeStart);
     appliedStartRef.current = false;
     userHasSeekedRef.current = false;
@@ -1017,7 +1018,7 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
           ? Math.min(Math.floor(rawEffTime), Math.max(0, totalDur - 5))
           : Math.floor(rawEffTime);
       if (floorCur > 1) {
-        onTimeUpdateRef.current?.(floorCur, totalDur);
+        onTimeUpdateRef.current?.(floorCur, totalDur, true);
       }
     };
   }, []);
@@ -2392,6 +2393,7 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
             ))
         ) {
           video.onerror = null;
+          video.onloadedmetadata = null;
           video.removeAttribute('src');
           video.load();
           startHlsPlayback(fallbackHlsUrl);
@@ -2725,11 +2727,21 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
             }
           }
 
-          lastSeekAttemptMsRef.current = Date.now();
+          const resumeTarget =
+            !appliedStartRef.current && !userHasSeekedRef.current && startAtSecondsRef.current > 5
+              ? startAtSecondsRef.current
+              : -1;
+          // Keep lastSeekAttemptMsRef at 0 so loadedmetadata/playing can enforce video.currentTime immediately if VK HLS ignores startPosition
+          lastSeekAttemptMsRef.current = 0;
           lastHlsFragActivityMsRef.current = Date.now();
-          hls.startLoad(
-            startAtSecondsRef.current > 5 ? startAtSecondsRef.current : -1
-          );
+          hls.startLoad(resumeTarget);
+          if (resumeTarget > 5 && video.readyState >= 1) {
+            try {
+              video.currentTime = resumeTarget;
+            } catch {
+              // ignore until metadata loads
+            }
+          }
           lastTimeUpdateWallMsRef.current = Date.now();
           ensureAutoPlay(video);
           setStatus('playing');
@@ -4082,7 +4094,7 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
         setScrubPreviewSec(null);
         setIsSeekBuffering(false);
         hideFrozenFrame();
-        onTimeUpdate?.(Math.floor(nextSec), Math.floor(totalDur));
+        onTimeUpdate?.(Math.floor(nextSec), Math.floor(totalDur), true);
       } else {
         isSeekingFileListRef.current = true;
         lastTimeUpdateWallMsRef.current = Date.now();
@@ -4090,7 +4102,7 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
         setStreamOffsetSec(nextSec);
         setCurrentTimeSec(nextSec);
         setScrubPreviewSec(null);
-        onTimeUpdate?.(Math.floor(nextSec), Math.floor(totalDur));
+        onTimeUpdate?.(Math.floor(nextSec), Math.floor(totalDur), true);
 
         if (flSeekDebounceRef.current) {
           window.clearTimeout(flSeekDebounceRef.current);
@@ -4159,7 +4171,7 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
     setCurrentTimeSec(nextSec);
     setScrubPreviewSec(null);
     if (nextSec > 1 && Number.isFinite(totalDur)) {
-      onTimeUpdate?.(Math.floor(nextSec), Math.floor(totalDur));
+      onTimeUpdate?.(Math.floor(nextSec), Math.floor(totalDur), true);
     }
     const remSec = Math.max(0, totalDur - nextSec);
     const dir: 'fwd' | 'rew' =
@@ -4297,7 +4309,7 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
       setCurrentTimeSec(clampedTarget);
       setScrubPreviewSec(null);
       if (clampedTarget > 1 && Number.isFinite(totalDur)) {
-        onTimeUpdate?.(Math.floor(clampedTarget), Math.floor(totalDur));
+        onTimeUpdate?.(Math.floor(clampedTarget), Math.floor(totalDur), true);
       }
       return;
     }
@@ -6298,6 +6310,13 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
             ) {
               resumeOrRecoverPlayback(videoRef.current, false);
               return;
+            }
+            const endDur = Math.max(
+              effectiveDurationSec || 0,
+              Math.floor(currentTimeSec || 0)
+            );
+            if (endDur > 60 && (watchedTicksInEpisodeRef.current >= 4 || currentTimeSec >= 15)) {
+              onTimeUpdateRef.current?.(Math.floor(endDur), Math.floor(endDur), true);
             }
             if (
               onNextEpisode &&

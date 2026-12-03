@@ -115,14 +115,27 @@ html.ipad-pwa-standalone [data-vod-full-player="true"] {
   max-height: var(--ipad-pwa-app-height, 100dvh) !important;
 }
 
-html,
-body,
-#root {
+html {
   width: 100%;
   max-width: 100vw;
   overflow-x: hidden;
   overscroll-behavior: none;
   overscroll-behavior-y: none;
+  overscroll-behavior-x: none;
+  position: relative;
+  background-color: #080b12;
+  color-scheme: dark;
+}
+
+/* Keep body/#root out of nested scroll-container mode so Chromium mouse-wheel scrolling
+   always chains to the viewport (overflow-x: hidden + overscroll-behavior-y: none on body/#root
+   blocks wheel events on document-scrolled routes like /hifi). */
+body,
+#root {
+  width: 100%;
+  max-width: 100vw;
+  overflow-x: hidden;
+  overflow-x: clip;
   overscroll-behavior-x: none;
   position: relative;
   background-color: #080b12;
@@ -1614,4 +1627,116 @@ html.smart-tv-sub1080 [data-vod-card="true"] {
 [data-klubnichka-root="true"] [data-klub-card="true"] {
   max-width: none !important;
   width: 100% !important;
+}
+
+/* ==========================================================================
+   APPLE HIG 2026 — LIQUID GLASS & DARK MODE MATERIAL SYSTEM (Filmio Hi-Fi)
+   Two-layer discipline: Liquid Glass ONLY on floating functional chrome;
+   opaque Apple Dark Mode elevated surfaces (#000 -> #141418 -> #1C1C22) on content.
+   ========================================================================== */
+.apple-hifi-root {
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Inter", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  background-color: #000000;
+  color: rgba(255, 255, 255, 0.94);
+  touch-action: pan-y pinch-zoom;
+}
+
+.apple-hifi-root .overflow-x-auto {
+  touch-action: pan-x pan-y;
+  -webkit-overflow-scrolling: touch;
+}
+
+/* Unlock 100% native 120Hz ProMotion iPadOS / iOS Safari / Desktop scrolling on /hifi
+   (avoids html overflow-x: hidden scroll-container trap & smart-tv-mode fixed lock). */
+html.hifi-mode:not(.ios-pwa-standalone),
+html.hifi-mode:not(.ios-pwa-standalone) body,
+html.hifi-mode:not(.ios-pwa-standalone) #root {
+  position: relative !important;
+  height: auto !important;
+  overflow-x: clip !important;
+  overflow-y: visible !important;
+  overscroll-behavior-y: auto !important;
+  -webkit-overflow-scrolling: touch;
+}
+
+html.ios-pwa-standalone .apple-hifi-root {
+  height: 100%;
+  max-height: var(--ios-pwa-app-height, 100dvh);
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+.apple-liquid-glass {
+  background: rgba(28, 28, 34, 0.72);
+  -webkit-backdrop-filter: blur(28px) saturate(1.45);
+  backdrop-filter: blur(28px) saturate(1.45);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.16),
+    0 12px 36px rgba(0, 0, 0, 0.44);
+}
+
+.apple-liquid-glass-clear {
+  background: rgba(24, 24, 30, 0.44);
+  -webkit-backdrop-filter: blur(14px) saturate(1.35);
+  backdrop-filter: blur(14px) saturate(1.35);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.15);
+}
+
+.apple-surface-primary {
+  background-color: #141418;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.apple-surface-elevated {
+  background-color: #1C1C22;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.apple-scroll-edge-top {
+  background: linear-gradient(
+    to bottom,
+    rgba(0, 0, 0, 0.88) 0%,
+    rgba(0, 0, 0, 0.56) 58%,
+    rgba(0, 0, 0, 0) 100%
+  );
+}
+
+.apple-scroll-edge-bottom {
+  background: linear-gradient(
+    to top,
+    rgba(0, 0, 0, 0.94) 0%,
+    rgba(0, 0, 0, 0.62) 60%,
+    rgba(0, 0, 0, 0) 100%
+  );
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .apple-liquid-glass,
+  .apple-liquid-glass-clear {
+    background: #1C1C22;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    border-color: rgba(255, 255, 255, 0.18);
+  }
+}
+
+@media (prefers-contrast: more) {
+  .apple-liquid-glass,
+  .apple-liquid-glass-clear,
+  .apple-surface-primary,
+  .apple-surface-elevated {
+    border-color: rgba(255, 255, 255, 0.28);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .apple-hifi-root * {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
 }

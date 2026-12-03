@@ -395,3 +395,100 @@ export function buildSignalPath(
     stages,
   };
 }
+
+export interface AutoAdvanceCheckInput {
+  liveTransportState: AudioZoneInfo['transportState'];
+  isRadio?: boolean;
+  pausedByUser: boolean;
+  advancing: boolean;
+  sawPlaying: boolean;
+  startedAt: number;
+  nowMs: number;
+  lastElapsedSec: number;
+  lastDurationSec: number;
+  queueLength: number;
+  consecutiveErrors: number;
+}
+
+/**
+ * Determines whether QNAP Roon Core should automatically advance a hardware zone (Sonos / Devialet)
+ * to the next track in its queue. Prevents premature advances during startup buffering or user pauses.
+ */
+export function shouldAutoAdvanceZone(input: AutoAdvanceCheckInput): boolean {
+  if (input.isRadio) return false;
+  if (input.pausedByUser) return false;
+  if (input.advancing) return false;
+  if (input.queueLength <= 0) return false;
+  if (input.consecutiveErrors >= 3) return false;
+  if (input.liveTransportState !== 'STOPPED') return false;
+
+  const sinceStartMs = input.nowMs - input.startedAt;
+  if (sinceStartMs < 6000) return false;
+
+  // Natural EOF on Sonos S2: speaker was actively PLAYING and transitioned cleanly to STOPPED
+  if (input.sawPlaying) return true;
+
+  // Fallback: track duration already elapsed and speaker is now STOPPED
+  if (input.lastDurationSec > 10 && input.lastElapsedSec >= input.lastDurationSec - 8) {
+    return true;
+  }
+
+  return false;
+}
+
+/**
+ * Selects the next track in a coordinator's queue for continuous track-after-track playback.
+ * Supports Repeat-1, Shuffle (avoids immediate repeat when queue > 1), and sequential wrap-around.
+ */
+export function pickNextQueueTrack<T extends { id?: string; title: string; artist?: string }>(
+  queue: T[],
+  currentTrack: T | null | undefined,
+  options?: { repeat?: boolean; shuffle?: boolean; randomFn?: () => number }
+): T | null {
+  if (!Array.isArray(queue) || queue.length === 0) return null;
+
+  if (options?.repeat && currentTrack) {
+    return currentTrack;
+  }
+
+  const curIdx = currentTrack
+    ? queue.findIndex(
+        (t) =>
+          (t.id && currentTrack.id && t.id === currentTrack.id) ||
+          (t.title === currentTrack.title && (t.artist || '') === (currentTrack.artist || ''))
+      )
+    : -1;
+
+  if (options?.shuffle && queue.length > 1) {
+    const candidates =
+      curIdx >= 0 ? queue.filter((_, idx) => idx !== curIdx) : queue;
+    const rnd = options.randomFn ? options.randomFn() : Math.random();
+    const clamped = Math.max(0, Math.min(0.999999, rnd));
+    return candidates[Math.floor(clamped * candidates.length)] || candidates[0];
+  }
+
+  if (curIdx < 0) return queue[0];
+  return queue[(curIdx + 1) % queue.length] || queue[0];
+}
+
+export interface ZoneVolumeMutation {
+  volume: number;
+  muted: boolean;
+  shouldUnmute: boolean;
+}
+
+/**
+ * Computes the next volume & mute state for a hardware audio zone (Sonos / Devialet).
+ * Raising volume above 0 always unmutes a muted zone so sliders never snap back to 0%,
+ * while dragging down to 0% sets volume=0 without locking mute=true.
+ */
+export function computeZoneVolumeUpdate(
+  requestedVolume: number,
+  currentlyMuted: boolean
+): ZoneVolumeMutation {
+  const safe = Number.isFinite(requestedVolume) ? requestedVolume : 0;
+  const volume = Math.max(0, Math.min(100, Math.round(safe)));
+  const shouldUnmute = volume > 0 && currentlyMuted;
+  const muted = volume > 0 ? false : currentlyMuted;
+  return { volume, muted, shouldUnmute };
+}

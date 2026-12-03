@@ -300,6 +300,20 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('keydown', handleTvRemoteKeyDown);
   }, [setActiveTab, isSmartTvMode]);
 
+  // Ensure Hi-Fi mode (/hifi) gets native document scrolling on iPadOS/iOS/Desktop (never trapped by smart-tv-mode fixed body)
+  useEffect(() => {
+    const html = document.documentElement;
+    if (isHiFiMode) {
+      html.classList.add('hifi-mode');
+      html.classList.remove('smart-tv-mode');
+    } else {
+      html.classList.remove('hifi-mode');
+    }
+    return () => {
+      html.classList.remove('hifi-mode');
+    };
+  }, [isHiFiMode]);
+
   // Dynamically update document title
   useEffect(() => {
     if (isHiFiMode) return;

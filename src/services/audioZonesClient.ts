@@ -4,19 +4,22 @@ import {
   getFileListServerBase,
   isDirectLocalHost,
   isLocalBridgeProbePending,
+  retryProbeLocalBridge,
   waitForLocalBridgeProbe,
 } from './deviceContinuityService';
-import type {
-  AudioZoneInfo,
-  AudioZoneTrackSnapshot,
-  SignalPathGrade,
-  SignalPathSummary,
+import {
+  type AudioZoneInfo,
+  type AudioZoneTrackSnapshot,
+  type SignalPathGrade,
+  type SignalPathSummary,
+  computeZoneVolumeUpdate,
 } from '../server/audioZonesProtocol';
 
 export type { AudioZoneInfo, AudioZoneTrackSnapshot, SignalPathGrade, SignalPathSummary };
 
 export const LOCAL_AUDIO_ZONE_ID = 'local';
-const ACTIVE_ZONE_STORAGE_KEY = 'filmio_active_audio_zone_v1';
+const ACTIVE_ZONE_STORAGE_KEY = 'filmio_active_audio_zone_v2';
+const LEGACY_ACTIVE_ZONE_STORAGE_KEY = 'filmio_active_audio_zone_v1';
 
 export interface AudioZonesClientState {
   coreName: string;
@@ -31,6 +34,10 @@ export interface AudioZonesClientState {
 
 function readStoredZoneId(): string {
   try {
+    // Drop legacy v1 key that may have been auto-hijacked to Sonos on startup
+    if (localStorage.getItem(LEGACY_ACTIVE_ZONE_STORAGE_KEY)) {
+      localStorage.removeItem(LEGACY_ACTIVE_ZONE_STORAGE_KEY);
+    }
     const raw = localStorage.getItem(ACTIVE_ZONE_STORAGE_KEY);
     if (raw && raw.trim()) return raw.trim();
   } catch {
@@ -60,6 +67,50 @@ let state: AudioZonesClientState = {
 
 const listeners = new Set<() => void>();
 let inFlightListPromise: Promise<AudioZoneInfo[]> | null = null;
+
+interface LocalVolumeLock {
+  volume: number;
+  muted: boolean;
+  untilMs: number;
+}
+
+interface PendingVolumeCommand {
+  volume: number;
+  muted?: boolean;
+  group?: boolean;
+  resolvers: Array<() => void>;
+}
+
+const LOCAL_VOLUME_LOCK_MS = 2500;
+const VOLUME_DEBOUNCE_MS = 70;
+const localVolumeLockByZone = new Map<string, LocalVolumeLock>();
+const pendingVolumeByZone = new Map<string, PendingVolumeCommand>();
+const volumeTimerByZone = new Map<string, ReturnType<typeof setTimeout>>();
+const inFlightVolumeZones = new Set<string>();
+
+function mergeZonesPreservingLocalVolume(incoming: AudioZoneInfo[]): AudioZoneInfo[] {
+  if (localVolumeLockByZone.size === 0) return incoming;
+  const now = Date.now();
+  return incoming.map((z) => {
+    const lock = localVolumeLockByZone.get(z.id);
+    if (!lock) return z;
+    if (lock.untilMs <= now) {
+      localVolumeLockByZone.delete(z.id);
+      return z;
+    }
+    return { ...z, volume: lock.volume, muted: lock.muted };
+  });
+}
+
+function applyVolumeLockToZone(zone: AudioZoneInfo): AudioZoneInfo {
+  const lock = localVolumeLockByZone.get(zone.id);
+  if (!lock) return zone;
+  if (lock.untilMs <= Date.now()) {
+    localVolumeLockByZone.delete(zone.id);
+    return zone;
+  }
+  return { ...zone, volume: lock.volume, muted: lock.muted };
+}
 
 function emit(): void {
   for (const listener of listeners) {
@@ -96,10 +147,13 @@ export function setActiveAudioZoneId(zoneId: string): void {
   setState({ activeZoneId: clean, error: null });
 }
 
-async function resolveZonesEndpoint(path: string): Promise<string | null> {
+async function resolveZonesEndpoint(path: string, allowForceBridgeRetry = false): Promise<string | null> {
   if (typeof window === 'undefined') return null;
   if (!isDirectLocalHost() && !getFileListServerBase() && isLocalBridgeProbePending()) {
-    await waitForLocalBridgeProbe(2500);
+    await waitForLocalBridgeProbe(5500);
+  }
+  if (!isDirectLocalHost() && !getFileListServerBase() && allowForceBridgeRetry) {
+    await retryProbeLocalBridge();
   }
   if (!isDirectLocalHost() && !getFileListServerBase()) {
     return null;
@@ -113,8 +167,9 @@ export async function refreshAudioZones(force = false): Promise<AudioZoneInfo[]>
   const task = (async () => {
     setState({ isLoading: true, error: null });
     try {
-      const url = await resolveZonesEndpoint(
-        `/api/audio-zones/list${force ? '?refresh=1' : ''}`
+      let url = await resolveZonesEndpoint(
+        `/api/audio-zones/list${force ? '?refresh=1' : ''}`,
+        force
       );
       if (!url) {
         setState({
@@ -125,10 +180,25 @@ export async function refreshAudioZones(force = false): Promise<AudioZoneInfo[]>
         });
         return [];
       }
-      const res = await fetch(url, {
-        cache: 'no-store',
-        signal: AbortSignal.timeout(9000),
-      });
+      const reqTimeoutMs = force ? 16_000 : 9000;
+      let res: Response;
+      try {
+        res = await fetch(url, {
+          cache: 'no-store',
+          signal: AbortSignal.timeout(reqTimeoutMs),
+        });
+      } catch (firstErr) {
+        // Self-heal if Cloudflare Quick Tunnel rotated while tab stayed open
+        if (!isDirectLocalHost() && (await retryProbeLocalBridge())) {
+          url = buildFileListApiUrl(`/api/audio-zones/list${force ? '?refresh=1' : ''}`);
+          res = await fetch(url, {
+            cache: 'no-store',
+            signal: AbortSignal.timeout(reqTimeoutMs),
+          });
+        } else {
+          throw firstErr;
+        }
+      }
       if (!res.ok) {
         throw new Error(`HTTP ${res.status}`);
       }
@@ -143,7 +213,7 @@ export async function refreshAudioZones(force = false): Promise<AudioZoneInfo[]>
         throw new Error(data.error || 'Răspuns invalid de la QNAP Audio Core');
       }
 
-      const zones = data.zones;
+      const zones = mergeZonesPreservingLocalVolume(data.zones);
       let nextActiveId = state.activeZoneId;
       if (
         nextActiveId !== LOCAL_AUDIO_ZONE_ID &&
@@ -188,7 +258,9 @@ export async function refreshAudioZones(force = false): Promise<AudioZoneInfo[]>
   }
 }
 
-export async function pollAudioZoneState(zoneId: string): Promise<AudioZoneInfo | null> {
+export async function pollAudioZoneState(
+  zoneId: string
+): Promise<(AudioZoneInfo & { queue?: AudioZoneTrackSnapshot[] }) | null> {
   if (!zoneId || zoneId === LOCAL_AUDIO_ZONE_ID) return null;
   const url = await resolveZonesEndpoint(
     `/api/audio-zones/state?zoneId=${encodeURIComponent(zoneId)}`
@@ -205,12 +277,22 @@ export async function pollAudioZoneState(zoneId: string): Promise<AudioZoneInfo 
       zone?: AudioZoneInfo;
       coordinator?: AudioZoneInfo;
       zones?: AudioZoneInfo[];
+      queue?: AudioZoneTrackSnapshot[];
     };
     if (!data.ok) return null;
     if (Array.isArray(data.zones)) {
-      setState({ zones: data.zones, coreAvailable: true, lastUpdatedAt: Date.now() });
+      setState({
+        zones: mergeZonesPreservingLocalVolume(data.zones),
+        coreAvailable: true,
+        lastUpdatedAt: Date.now(),
+      });
     }
-    return data.coordinator || data.zone || null;
+    const target = data.coordinator || data.zone || null;
+    if (!target) return null;
+    return {
+      ...applyVolumeLockToZone(target),
+      queue: Array.isArray(data.queue) ? data.queue : undefined,
+    };
   } catch {
     return null;
   }
@@ -244,7 +326,9 @@ async function postAudioZoneApi<T>(
 export async function playTrackOnAudioZone(
   zoneId: string,
   track: AudioZoneTrackSnapshot,
-  startSec = 0
+  startSec = 0,
+  queue?: AudioZoneTrackSnapshot[],
+  mode?: { shuffle?: boolean; repeat?: boolean }
 ): Promise<{
   zone: AudioZoneInfo;
   sessionId: string;
@@ -258,8 +342,15 @@ export async function playTrackOnAudioZone(
     durationSec: number;
   }>(
     '/api/audio-zones/play',
-    { zoneId, track, startSec },
-    25_000
+    {
+      zoneId,
+      track,
+      startSec,
+      ...(Array.isArray(queue) && queue.length > 0 ? { queue: queue.slice(0, 150) } : {}),
+      ...(typeof mode?.shuffle === 'boolean' ? { shuffle: mode.shuffle } : {}),
+      ...(typeof mode?.repeat === 'boolean' ? { repeat: mode.repeat } : {}),
+    },
+    35_000
   );
   if (res.zone) {
     const nextZones = state.zones.map((z) =>
@@ -279,6 +370,22 @@ export async function playTrackOnAudioZone(
   return res;
 }
 
+export async function setAudioZoneQueueMode(
+  zoneId: string,
+  mode: { shuffle?: boolean; repeat?: boolean }
+): Promise<void> {
+  await postAudioZoneApi(
+    '/api/audio-zones/transport',
+    {
+      zoneId,
+      action: 'mode',
+      ...(typeof mode.shuffle === 'boolean' ? { shuffle: mode.shuffle } : {}),
+      ...(typeof mode.repeat === 'boolean' ? { repeat: mode.repeat } : {}),
+    },
+    6000
+  );
+}
+
 export async function sendAudioZoneTransport(
   zoneId: string,
   action: 'play' | 'pause' | 'stop' | 'seek',
@@ -287,7 +394,7 @@ export async function sendAudioZoneTransport(
   const res = await postAudioZoneApi<{ zone?: AudioZoneInfo }>(
     '/api/audio-zones/transport',
     { zoneId, action, ...(typeof positionSec === 'number' ? { positionSec } : {}) },
-    8000
+    14_000
   );
   if (res.zone) {
     const updated = res.zone;
@@ -300,23 +407,113 @@ export async function sendAudioZoneTransport(
   return null;
 }
 
-export async function setAudioZoneVolume(
+async function flushPendingVolumeCommand(zoneId: string): Promise<void> {
+  if (inFlightVolumeZones.has(zoneId)) return;
+  const cmd = pendingVolumeByZone.get(zoneId);
+  if (!cmd) return;
+  pendingVolumeByZone.delete(zoneId);
+  inFlightVolumeZones.add(zoneId);
+
+  try {
+    await postAudioZoneApi(
+      '/api/audio-zones/volume',
+      {
+        zoneId,
+        volume: cmd.volume,
+        ...(typeof cmd.muted === 'boolean' ? { muted: cmd.muted } : {}),
+        ...(cmd.group ? { group: true } : {}),
+      },
+      6000
+    );
+    if (!pendingVolumeByZone.has(zoneId)) {
+      const existing = localVolumeLockByZone.get(zoneId);
+      if (existing) {
+        localVolumeLockByZone.set(zoneId, {
+          ...existing,
+          untilMs: Date.now() + 1400,
+        });
+      }
+    }
+  } catch (err) {
+    if (!pendingVolumeByZone.has(zoneId)) {
+      localVolumeLockByZone.delete(zoneId);
+    }
+    console.warn('[AudioZones] Volume update failed:', err);
+  } finally {
+    inFlightVolumeZones.delete(zoneId);
+    for (const resolve of cmd.resolvers) {
+      try {
+        resolve();
+      } catch {
+        // ignore
+      }
+    }
+    if (pendingVolumeByZone.has(zoneId)) {
+      void flushPendingVolumeCommand(zoneId);
+    }
+  }
+}
+
+export function setAudioZoneVolume(
   zoneId: string,
   volume: number,
   options?: { group?: boolean }
 ): Promise<void> {
-  const clamped = Math.max(0, Math.min(100, Math.round(volume)));
+  const curZone = state.zones.find((z) => z.id === zoneId);
+  const mutation = computeZoneVolumeUpdate(volume, Boolean(curZone?.muted));
+
+  // Lock optimistic volume briefly so concurrent 3.5s polls cannot snap the slider back mid-drag
+  localVolumeLockByZone.set(zoneId, {
+    volume: mutation.volume,
+    muted: mutation.muted,
+    untilMs: Date.now() + LOCAL_VOLUME_LOCK_MS,
+  });
+
   // Optimistic local UI update for crisp tactile slider feel
   setState({
     zones: state.zones.map((z) =>
-      z.id === zoneId ? { ...z, volume: clamped, muted: clamped === 0 ? true : z.muted } : z
+      z.id === zoneId ? { ...z, volume: mutation.volume, muted: mutation.muted } : z
     ),
   });
-  await postAudioZoneApi(
-    '/api/audio-zones/volume',
-    { zoneId, volume: clamped, ...(options?.group ? { group: true } : {}) },
-    5000
-  );
+
+  return new Promise<void>((resolve) => {
+    const existing = pendingVolumeByZone.get(zoneId);
+    const nextMuted: boolean | undefined = mutation.shouldUnmute
+      ? false
+      : existing?.muted === false && mutation.volume > 0
+        ? false
+        : undefined;
+
+    if (existing) {
+      existing.volume = mutation.volume;
+      existing.muted = nextMuted;
+      existing.group = Boolean(options?.group);
+      existing.resolvers.push(resolve);
+    } else {
+      pendingVolumeByZone.set(zoneId, {
+        volume: mutation.volume,
+        muted: nextMuted,
+        group: Boolean(options?.group),
+        resolvers: [resolve],
+      });
+    }
+
+    if (inFlightVolumeZones.has(zoneId)) {
+      return;
+    }
+
+    const existingTimer = volumeTimerByZone.get(zoneId);
+    if (existingTimer) {
+      clearTimeout(existingTimer);
+    }
+    volumeTimerByZone.set(
+      zoneId,
+      setTimeout(() => {
+        volumeTimerByZone.delete(zoneId);
+        void flushPendingVolumeCommand(zoneId);
+      }, VOLUME_DEBOUNCE_MS)
+    );
+  });
 }
 
 export async function setAudioZoneMute(
@@ -324,14 +521,25 @@ export async function setAudioZoneMute(
   muted: boolean,
   options?: { group?: boolean }
 ): Promise<void> {
+  const curZone = state.zones.find((z) => z.id === zoneId);
+  localVolumeLockByZone.set(zoneId, {
+    volume: curZone?.volume ?? 0,
+    muted,
+    untilMs: Date.now() + LOCAL_VOLUME_LOCK_MS,
+  });
   setState({
     zones: state.zones.map((z) => (z.id === zoneId ? { ...z, muted } : z)),
   });
-  await postAudioZoneApi(
-    '/api/audio-zones/volume',
-    { zoneId, muted, ...(options?.group ? { group: true } : {}) },
-    5000
-  );
+  try {
+    await postAudioZoneApi(
+      '/api/audio-zones/volume',
+      { zoneId, muted, ...(options?.group ? { group: true } : {}) },
+      6000
+    );
+  } catch (err) {
+    localVolumeLockByZone.delete(zoneId);
+    console.warn('[AudioZones] Mute update failed:', err);
+  }
 }
 
 export async function groupAudioZones(payload: {
@@ -384,30 +592,78 @@ export function buildLocalDeviceSignalPath(track?: {
   isRadio?: boolean;
   codec?: string;
   sampleRateHz?: number;
+  bitDepth?: number;
   bitrateKbps?: number;
+  sourceLabel?: string;
+  isRemoteArc?: boolean;
+  arcTranscoded320?: boolean;
 } | null): SignalPathSummary {
   const isRadio = Boolean(track?.isRadio);
-  const codec = track?.codec || (isRadio ? 'MP3/AAC' : 'AAC-LC');
+  const isRemoteArc = Boolean(track?.isRemoteArc);
+  const arcTranscoded320 = Boolean(track?.arcTranscoded320);
+  const codec = String(track?.codec || (isRadio ? 'MP3/AAC' : 'AAC-LC')).toUpperCase();
+  const isSourceLossless = !isRadio && /\b(FLAC|ALAC|WAV|PCM|AIFF|DSD)\b/.test(codec);
+  const isLossless = isSourceLossless && !arcTranscoded320;
+  const sr = track?.sampleRateHz || 44100;
+  const bits = track?.bitDepth || 16;
+  const khz = sr % 1000 === 0 ? `${sr / 1000} kHz` : `${(sr / 1000).toFixed(1)} kHz`;
+  const grade: SignalPathGrade = isLossless ? 'lossless' : 'high_quality';
+
+  const stages: SignalPathSummary['stages'] = [
+    {
+      label: 'Sursă audio',
+      detail: isRadio
+        ? `Radio Live · ${codec}`
+        : isSourceLossless
+          ? `${codec} ${khz} ${bits}-bit · ${track?.sourceLabel || 'QNAP FLAC Library'}`
+          : `${codec} ${khz} · ${track?.sourceLabel || 'Filmio M4A Core'}`,
+      kind: 'source',
+      grade: isSourceLossless ? 'lossless' : 'high_quality',
+    },
+  ];
+
+  if (arcTranscoded320) {
+    stages.push({
+      label: 'ARC DSP (QNAP)',
+      detail: 'Conversie 320 kbps MP3 pentru 4G/5G & Safari',
+      kind: 'dsp',
+      grade: 'high_quality',
+    });
+  }
+
+  if (isRemoteArc && !isRadio) {
+    stages.push({
+      label: 'Tunel securizat',
+      detail: 'QNAP Core → Roon ARC HTTPS Remote',
+      kind: 'transport',
+      grade,
+    });
+  }
+
+  stages.push({
+    label: 'Ieșire audio',
+    detail: 'Acest dispozitiv (Audio Engine)',
+    kind: 'output',
+    grade,
+  });
+
   return {
-    grade: 'high_quality',
-    headline: 'High Quality Local',
-    formatBadge: isRadio ? `LIVE · ${codec}` : `${codec} 44.1 kHz`,
-    stages: [
-      {
-        label: 'Sursă audio',
-        detail: isRadio
-          ? `Radio Live · ${codec}`
-          : `${codec} 44.1 kHz · Filmio M4A Core`,
-        kind: 'source',
-        grade: 'high_quality',
-      },
-      {
-        label: 'Ieșire audio',
-        detail: 'Acest dispozitiv (Browser Audio)',
-        kind: 'output',
-        grade: 'high_quality',
-      },
-    ],
+    grade,
+    headline: isRemoteArc
+      ? isLossless
+        ? 'Lossless ARC'
+        : 'High Quality ARC'
+      : isLossless
+        ? 'Lossless Local'
+        : 'High Quality Local',
+    formatBadge: isRadio
+      ? `LIVE · ${codec}`
+      : arcTranscoded320
+        ? 'ARC 320k'
+        : isLossless
+          ? `${codec} ${bits}/${Math.round(sr / 1000)}`
+          : `${codec} ${khz}`,
+    stages,
   };
 }
 
@@ -421,8 +677,16 @@ export function useAudioZones(autoDiscover = true): AudioZonesClientState {
     if (autoDiscover && Date.now() - state.lastUpdatedAt > 20_000 && !inFlightListPromise) {
       void refreshAudioZones(false);
     }
+    const onBridgeChanged = (ev: Event) => {
+      const available = Boolean((ev as CustomEvent<boolean>).detail);
+      if (available && autoDiscover) {
+        void refreshAudioZones(true);
+      }
+    };
+    window.addEventListener('aether:local-bridge-changed', onBridgeChanged);
     return () => {
       listeners.delete(onUpdate);
+      window.removeEventListener('aether:local-bridge-changed', onBridgeChanged);
     };
   }, [autoDiscover]);
 

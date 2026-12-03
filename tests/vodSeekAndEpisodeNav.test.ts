@@ -181,6 +181,58 @@ test('evaluateInitialResumeSeek NEVER jumps back to startAtSeconds after user se
     }),
     { kind: 'none' }
   );
+
+  // HLS resume seek (e.g. VK HLS fallback) triggers immediately when lastSeekAttemptMs=0 instead of playing 16s from 0:00
+  assert.deepEqual(
+    evaluateInitialResumeSeek({
+      isFileListStream: false,
+      appliedStart: false,
+      userHasSeeked: false,
+      targetStartSec: 3225,
+      currentTimeSec: 0,
+      durationSec: 6336,
+      isSeeking: false,
+      readyState: 1,
+      lastSeekAttemptMs: 0,
+      nowMs: 1200,
+      isHls: true,
+    }),
+    { kind: 'seek', targetSec: 3225 }
+  );
+
+  // HLS retry cooldown (4000ms) is respected after a real seek attempt, then retries after >= 4000ms
+  assert.deepEqual(
+    evaluateInitialResumeSeek({
+      isFileListStream: false,
+      appliedStart: false,
+      userHasSeeked: false,
+      targetStartSec: 3225,
+      currentTimeSec: 2,
+      durationSec: 6336,
+      isSeeking: false,
+      readyState: 2,
+      lastSeekAttemptMs: 10000,
+      nowMs: 13000,
+      isHls: true,
+    }),
+    { kind: 'wait' }
+  );
+  assert.deepEqual(
+    evaluateInitialResumeSeek({
+      isFileListStream: false,
+      appliedStart: false,
+      userHasSeeked: false,
+      targetStartSec: 3225,
+      currentTimeSec: 4,
+      durationSec: 6336,
+      isSeeking: false,
+      readyState: 2,
+      lastSeekAttemptMs: 10000,
+      nowMs: 14000,
+      isHls: true,
+    }),
+    { kind: 'seek', targetSec: 3225 }
+  );
 });
 
 test('buildFileListSeekUrl never duplicates start= or audio= and never leaves malformed ?& / &&', () => {

@@ -228,3 +228,41 @@ test('dedupeAndMergeSavedLists preserves first-seen order and removes duplicate 
     ['tt1', 'tt2', 'tt3']
   );
 });
+
+test('mergeTwoProgressEntries preserves per-episode duration on series switch and self-heals poisoned duration', () => {
+  const olderLongEp = {
+    item: { id: 'tt27998787', type: 'series', name: 'Кстати' },
+    season: 1,
+    episode: 118,
+    currentTime: 4,
+    duration: 6787,
+    updatedAt: 10_000,
+    episodeProgressMap: {
+      S1E118: { currentTime: 4, duration: 6787, isWatched: true, updatedAt: 10_000 },
+    },
+  };
+  const newerShorterEp = {
+    item: { id: 'tt27998787', type: 'series', name: 'Кстати' },
+    season: 1,
+    episode: 113,
+    currentTime: 5464,
+    duration: 5859,
+    updatedAt: 20_000,
+    episodeProgressMap: {
+      S1E113: { currentTime: 5464, duration: 5859, isWatched: true, updatedAt: 20_000 },
+    },
+  };
+
+  const merged = mergeTwoProgressEntries(olderLongEp, newerShorterEp);
+  assert.equal(merged.episode, 113);
+  assert.equal(merged.currentTime, 5464);
+  assert.equal(merged.duration, 5859);
+
+  // Self-heal already-poisoned cloud entry where top-level duration=6787 disagrees with S1E113 duration=5859
+  const poisonedCloud = {
+    ...newerShorterEp,
+    duration: 6787,
+  };
+  const healed = mergeTwoProgressEntries(poisonedCloud, poisonedCloud);
+  assert.equal(healed.duration, 5859);
+});

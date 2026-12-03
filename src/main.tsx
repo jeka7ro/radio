@@ -43,13 +43,17 @@ if ('serviceWorker' in navigator) {
     document.documentElement.classList.contains('smart-tv-mode') ||
     SMART_TV_UA_REGEX.test(uaStr) ||
     isFramedWebView;
+  const isHiFiHttpsPwa =
+    window.location.protocol === 'https:' &&
+    window.location.pathname.toLowerCase().startsWith('/hifi');
   const isLocalDev =
     devHost === 'localhost' ||
     devHost === '127.0.0.1' ||
     window.location.port === '8769' ||
-    devHost.endsWith('.lhr.life') ||
-    devHost.endsWith('.trycloudflare.com') ||
-    devHost.endsWith('.serveousercontent.com');
+    (!isHiFiHttpsPwa &&
+      (devHost.endsWith('.lhr.life') ||
+        devHost.endsWith('.trycloudflare.com') ||
+        devHost.endsWith('.serveousercontent.com')));
   if (isLocalDev || isSmartTvOrMsx) {
     navigator.serviceWorker
       .getRegistrations()
@@ -71,7 +75,7 @@ if ('serviceWorker' in navigator) {
     }
   } else {
     let lastSwUpdateCheckAt = Date.now();
-    window.addEventListener('load', () => {
+    const registerAppSw = () => {
       navigator.serviceWorker
         .register('/sw.js', { updateViaCache: 'none' })
         .then((reg) => {
@@ -88,7 +92,12 @@ if ('serviceWorker' in navigator) {
         .catch(() => {
           // Service worker registration is progressive enhancement
         });
-    });
+    };
+    if (document.readyState === 'complete') {
+      registerAppSw();
+    } else {
+      window.addEventListener('load', registerAppSw, { once: true });
+    }
   }
 }
 

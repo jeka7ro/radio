@@ -1,10 +1,10 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
-  Activity,
   Check,
   Laptop,
   Link2,
   Loader2,
+  Minus,
   Moon,
   Plus,
   RefreshCw,
@@ -30,9 +30,22 @@ import {
 } from '../../services/audioZonesClient';
 
 export function getSignalGradeColor(grade?: SignalPathGrade): string {
-  if (grade === 'lossless') return '#A78BFA';
-  if (grade === 'enhanced') return '#38BDF8';
+  if (grade === 'lossless') return '#D4A853';
+  if (grade === 'enhanced') return '#E8C476';
   return '#34D399';
+}
+
+function formatCleanZoneSubtitle(zone: AudioZoneInfo, isGrouped: boolean): string {
+  const raw = (zone.subtitle || '').trim();
+  const cleanName = (zone.name || '').trim().toLowerCase();
+  const parts = raw
+    .split('·')
+    .map((p) => p.trim())
+    .filter((p) => p && p.toLowerCase() !== cleanName);
+  const base =
+    parts.join(' · ') ||
+    (zone.kind === 'devialet' ? 'Hi-Res 24-bit / 192 kHz' : zone.model || 'Difuzor rețea');
+  return isGrouped ? `${base} · Grup (${zone.groupMemberIds.length})` : base;
 }
 
 interface SignalPathCardProps {
@@ -47,11 +60,11 @@ export const SignalPathCard: React.FC<SignalPathCardProps> = ({
   const accent = getSignalGradeColor(signalPath.grade);
   return (
     <div
-      className={`rounded-2xl border border-white/10 bg-[#11151B]/95 ${
-        compact ? 'p-3.5' : 'p-4'
+      className={`rounded-[22px] bg-[#16161C]/90 border border-white/[0.08] ${
+        compact ? 'p-4' : 'p-5'
       }`}
     >
-      <div className="flex items-center justify-between gap-3 mb-3">
+      <div className="flex items-center justify-between gap-3 mb-4">
         <div className="flex items-center gap-2.5 min-w-0">
           <span
             className="w-2.5 h-2.5 rounded-full shrink-0"
@@ -60,30 +73,30 @@ export const SignalPathCard: React.FC<SignalPathCardProps> = ({
               boxShadow: `0 0 12px ${accent}`,
             }}
           />
-          <span className="text-sm font-semibold text-[#ECEEF2] truncate">
+          <span className="text-[15px] font-semibold tracking-[-0.01em] text-white/95 truncate">
             {signalPath.headline}
           </span>
         </div>
-        <span className="text-xs font-medium text-[#8B95A5] tabular-nums shrink-0 px-2 py-0.5 rounded-md bg-white/[0.05] border border-white/[0.08]">
+        <span className="text-[12px] font-semibold text-white/75 tabular-nums shrink-0 px-2.5 py-1 rounded-full bg-white/[0.07]">
           {signalPath.formatBadge}
         </span>
       </div>
 
-      <div className="relative pl-4 space-y-2.5">
-        <div className="absolute left-[5px] top-2 bottom-2 w-px bg-white/15" />
+      <div className="relative pl-4 space-y-3.5">
+        <div className="absolute left-[5px] top-2 bottom-2 w-px bg-white/[0.12]" />
         {signalPath.stages.map((stage, idx) => {
           const dotColor = getSignalGradeColor(stage.grade);
           return (
             <div key={`${stage.kind}_${idx}`} className="relative flex items-start gap-3">
               <span
-                className="absolute -left-[15px] top-1.5 w-2 h-2 rounded-full border border-[#090B0E]"
+                className="absolute -left-[15px] top-1.5 w-2 h-2 rounded-full ring-2 ring-[#16161C]"
                 style={{ backgroundColor: dotColor }}
               />
               <div className="min-w-0 flex-1">
-                <div className="text-[11px] font-medium text-[#8B95A5] leading-tight">
+                <div className="text-[12px] font-medium text-white/55 leading-tight">
                   {stage.label}
                 </div>
-                <div className="text-xs font-medium text-[#ECEEF2] leading-snug break-words">
+                <div className="text-[14px] font-medium text-white/92 leading-snug break-words mt-0.5">
                   {stage.detail}
                 </div>
               </div>
@@ -110,13 +123,34 @@ export const AudioZonesListPanel: React.FC<AudioZonesListPanelProps> = ({
   showSignalPath = true,
   compact = false,
 }) => {
-  const { zones, activeZoneId, isLoading, error, coreAvailable, lanIp, coreName } =
-    useAudioZones(true);
+  const { zones, activeZoneId, isLoading, error, lanIp } = useAudioZones(true);
   const [busyActionId, setBusyActionId] = useState<string | null>(null);
   const [showAddIp, setShowAddIp] = useState(false);
   const [manualIp, setManualIp] = useState('');
   const [manualName, setManualName] = useState('Devialet 108 dB');
   const [manualError, setManualError] = useState<string | null>(null);
+  const [scanNotice, setScanNotice] = useState<string | null>(null);
+
+  const handleFullScan = async () => {
+    const subnetHint = lanIp ? `${lanIp.split('.').slice(0, 3).join('.')}.x` : 'LAN';
+    setScanNotice(`Se scanează rețeaua ${subnetHint} pentru Sonos și Devialet…`);
+    try {
+      const found = await refreshAudioZones(true);
+      const online = found.filter((z) => z.online);
+      const hasDevialet = online.some((z) => z.kind === 'devialet');
+      if (online.length === 0) {
+        setScanNotice(`Nicio boxă găsită pe ${subnetHint}. Verifică Wi-Fi-ul boxelor.`);
+      } else if (hasDevialet) {
+        setScanNotice(`Găsite ${online.length} boxe (${online.map((z) => z.name).join(', ')}).`);
+      } else {
+        setScanNotice(
+          `Găsite ${online.length} boxe (${online.map((z) => z.name).join(', ')}). Dacă Devialet nu apare, verifică să fie pornită pe Wi-Fi ${subnetHint}.`
+        );
+      }
+    } catch {
+      setScanNotice('Scanarea rețelei a eșuat.');
+    }
+  };
 
   const onlineSonosZones = zones.filter((z) => z.kind === 'sonos' && z.online);
   const activeHardware = zones.find((z) => z.id === activeZoneId) || null;
@@ -150,7 +184,7 @@ export const AudioZonesListPanel: React.FC<AudioZonesListPanelProps> = ({
     setManualError(null);
     const cleanIp = manualIp.trim();
     if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(cleanIp)) {
-      setManualError('Introduceți un IP local valid (ex. 192.168.2.50).');
+      setManualError('Introduceți un IP local valid (ex. 192.168.2.96).');
       return;
     }
     setBusyActionId('manual');
@@ -163,159 +197,161 @@ export const AudioZonesListPanel: React.FC<AudioZonesListPanelProps> = ({
       setManualIp('');
       setShowAddIp(false);
     } catch (err) {
-      setManualError(err instanceof Error ? err.message : 'Eroare salvare IP');
+      setManualError(err instanceof Error ? err.message : 'Eroare la salvarea adresei IP.');
     } finally {
       setBusyActionId(null);
     }
   };
 
-  const renderZoneCard = (zone: AudioZoneInfo) => {
+  const renderZoneRow = (zone: AudioZoneInfo) => {
     const isSelected = activeZoneId === zone.id;
     const isGrouped = zone.groupMemberIds.length > 1;
     const groupHost =
       onlineSonosZones.find((z) => z.id === activeZoneId) || onlineSonosZones[0];
     const isJoinedToHost =
       Boolean(groupHost) && zone.coordinatorId === groupHost.coordinatorId;
+    const cleanSubtitle = formatCleanZoneSubtitle(zone, isGrouped);
 
     return (
       <div
         key={zone.id}
-        className={`rounded-2xl border transition-colors ${
-          isSelected
-            ? 'border-[#D4A853]/70 bg-[#19202A]'
-            : 'border-white/[0.08] bg-[#11151B] hover:border-white/20'
-        } ${compact ? 'p-3' : 'p-3.5'}`}
+        className={`transition-colors ${
+          isSelected ? 'bg-[#D4A853]/[0.07]' : 'hover:bg-white/[0.025]'
+        }`}
       >
-        <div className="flex items-start justify-between gap-2.5">
+        <div
+          className={`flex items-center justify-between gap-3 ${
+            compact ? 'px-3.5 py-3' : 'px-4 py-3.5'
+          }`}
+        >
           <button
             type="button"
             disabled={!zone.online}
             onClick={() => onSelectZone(zone.id)}
-            className={`flex-1 min-w-0 text-left flex items-start gap-3 min-h-[44px] focus:outline-none ${
-              zone.online ? 'cursor-pointer' : 'cursor-not-allowed opacity-60'
+            className={`flex-1 min-w-0 text-left flex items-center gap-3.5 min-h-[44px] rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D4A853]/70 ${
+              zone.online ? 'cursor-pointer' : 'cursor-not-allowed opacity-50'
             }`}
             style={{ touchAction: 'manipulation' }}
           >
             <div
-              className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 border ${
+              className={`w-10 h-10 rounded-full flex items-center justify-center shrink-0 transition-colors ${
                 isSelected
-                  ? 'bg-[#D4A853]/20 border-[#D4A853]/60 text-[#D4A853]'
-                  : zone.kind === 'devialet'
-                    ? 'bg-violet-500/15 border-violet-400/30 text-violet-300'
-                    : 'bg-white/[0.05] border-white/10 text-[#ECEEF2]'
+                  ? 'bg-[#D4A853] text-black shadow-[0_0_20px_rgba(212,168,83,0.32)]'
+                  : 'bg-white/[0.08] text-white/80'
               }`}
             >
-              <Speaker className="w-4 h-4" />
+              <Speaker className="w-[18px] h-[18px]" />
             </div>
 
             <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-2 flex-wrap">
-                <span className="text-sm font-semibold text-[#ECEEF2] truncate">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="text-[15px] font-semibold tracking-[-0.01em] text-white/95 truncate">
                   {zone.name}
                 </span>
-                {zone.kind === 'devialet' && (
-                  <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-violet-500/20 text-violet-200 border border-violet-400/30">
-                    24/192
-                  </span>
-                )}
-                {isSelected && (
-                  <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#D4A853]">
-                    <Check className="w-3 h-3" /> Activ
+                {zone.online && zone.transportState === 'PLAYING' && (
+                  <span className="inline-flex items-center gap-1 text-[12px] font-medium text-[#34D399] shrink-0">
+                    <span className="w-1.5 h-1.5 rounded-full bg-[#34D399]" />
+                    Redă
                   </span>
                 )}
                 {!zone.online && (
-                  <span className="text-[11px] text-[#8B95A5]">Standby</span>
-                )}
-                {zone.online && zone.transportState === 'PLAYING' && (
-                  <span className="inline-flex items-center gap-1 text-[11px] text-[#34D399]">
-                    <Activity className="w-3 h-3" /> Redă
-                  </span>
+                  <span className="text-[12px] font-medium text-white/45 shrink-0">Standby</span>
                 )}
               </div>
-              <div className="text-xs text-[#8B95A5] truncate mt-0.5">
-                {zone.subtitle}
-                {isGrouped ? ` · Grup (${zone.groupMemberIds.length})` : ''}
+              <div className="text-[13px] text-white/58 truncate mt-0.5 leading-snug">
+                {cleanSubtitle}
               </div>
             </div>
           </button>
 
-          {/* Sonos multi-room join/ungroup controls */}
-          {zone.kind === 'sonos' && zone.online && onlineSonosZones.length >= 2 && (
-            <div className="shrink-0 flex items-center gap-1">
-              {isGrouped && !zone.isCoordinator ? (
-                <button
-                  type="button"
-                  disabled={busyActionId !== null}
-                  onClick={() =>
-                    void handleGroupAction(`ungroup_${zone.id}`, {
-                      action: 'ungroup',
-                      memberId: zone.id,
-                    })
-                  }
-                  className="min-h-[36px] px-2.5 rounded-lg text-xs font-medium bg-white/[0.06] hover:bg-white/[0.12] text-[#ECEEF2] border border-white/10 inline-flex items-center gap-1.5 cursor-pointer"
-                  style={{ touchAction: 'manipulation' }}
-                  title="Separă camera din grup"
-                >
-                  {busyActionId === `ungroup_${zone.id}` ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
-                    <Unlink2 className="w-3.5 h-3.5" />
-                  )}
-                  Separă
-                </button>
-              ) : !isJoinedToHost && groupHost && groupHost.id !== zone.id ? (
-                <button
-                  type="button"
-                  disabled={busyActionId !== null}
-                  onClick={() =>
-                    void handleGroupAction(`join_${zone.id}`, {
-                      action: 'join',
-                      coordinatorId: groupHost.coordinatorId,
-                      memberId: zone.id,
-                    })
-                  }
-                  className="min-h-[36px] px-2.5 rounded-lg text-xs font-medium bg-[#D4A853]/15 hover:bg-[#D4A853]/25 text-[#D4A853] border border-[#D4A853]/35 inline-flex items-center gap-1.5 cursor-pointer"
-                  style={{ touchAction: 'manipulation' }}
-                  title={`Grupează cu ${groupHost.name}`}
-                >
-                  {busyActionId === `join_${zone.id}` ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
-                    <Link2 className="w-3.5 h-3.5" />
-                  )}
-                  Grupează
-                </button>
-              ) : null}
-            </div>
-          )}
+          {/* Trailing row accessories (Apple HIG: capsule controls + active checkmark) */}
+          <div className="shrink-0 flex items-center gap-2">
+            {zone.kind === 'sonos' && zone.online && onlineSonosZones.length >= 2 && (
+              <>
+                {isGrouped && !zone.isCoordinator ? (
+                  <button
+                    type="button"
+                    disabled={busyActionId !== null}
+                    onClick={() =>
+                      void handleGroupAction(`ungroup_${zone.id}`, {
+                        action: 'ungroup',
+                        memberId: zone.id,
+                      })
+                    }
+                    className="min-h-[34px] px-3 rounded-full text-[12px] font-medium bg-white/[0.08] hover:bg-white/[0.15] text-white/90 inline-flex items-center gap-1.5 cursor-pointer transition-all active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D4A853]/70"
+                    style={{ touchAction: 'manipulation' }}
+                    title="Separă camera din grup"
+                  >
+                    {busyActionId === `ungroup_${zone.id}` ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Unlink2 className="w-3.5 h-3.5" />
+                    )}
+                    <span>Separă</span>
+                  </button>
+                ) : !isJoinedToHost && groupHost && groupHost.id !== zone.id ? (
+                  <button
+                    type="button"
+                    disabled={busyActionId !== null}
+                    onClick={() =>
+                      void handleGroupAction(`join_${zone.id}`, {
+                        action: 'join',
+                        coordinatorId: groupHost.coordinatorId,
+                        memberId: zone.id,
+                      })
+                    }
+                    className="min-h-[34px] px-3 rounded-full text-[12px] font-medium bg-white/[0.08] hover:bg-white/[0.15] text-white/90 inline-flex items-center gap-1.5 cursor-pointer transition-all active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D4A853]/70"
+                    style={{ touchAction: 'manipulation' }}
+                    title={`Grupează cu ${groupHost.name}`}
+                  >
+                    {busyActionId === `join_${zone.id}` ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Link2 className="w-3.5 h-3.5" />
+                    )}
+                    <span>Grupează</span>
+                  </button>
+                ) : null}
+              </>
+            )}
 
-          {/* Devialet Night Mode toggle */}
-          {zone.kind === 'devialet' && zone.online && zone.supportsNightMode && (
-            <button
-              type="button"
-              onClick={() => void setDevialetNightMode(zone.id, !zone.nightMode)}
-              className={`min-h-[36px] px-2.5 rounded-lg text-xs font-medium border inline-flex items-center gap-1.5 cursor-pointer ${
-                zone.nightMode
-                  ? 'bg-[#D4A853]/20 text-[#D4A853] border-[#D4A853]/40'
-                  : 'bg-white/[0.05] text-[#8B95A5] border-white/10 hover:text-white'
-              }`}
-              style={{ touchAction: 'manipulation' }}
-              title="Devialet Night Mode"
-            >
-              <Moon className="w-3.5 h-3.5" />
-              Night
-            </button>
-          )}
+            {zone.kind === 'devialet' && zone.online && zone.supportsNightMode && (
+              <button
+                type="button"
+                aria-pressed={Boolean(zone.nightMode)}
+                onClick={() => void setDevialetNightMode(zone.id, !zone.nightMode)}
+                className={`min-h-[34px] px-3 rounded-full text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer transition-all active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D4A853]/70 ${
+                  zone.nightMode
+                    ? 'bg-[#D4A853]/20 text-[#E8C476]'
+                    : 'bg-white/[0.08] text-white/75 hover:bg-white/[0.14] hover:text-white'
+                }`}
+                style={{ touchAction: 'manipulation' }}
+                title="Devialet Night Mode"
+              >
+                <Moon className="w-3.5 h-3.5" />
+                <span>Night</span>
+              </button>
+            )}
+
+            {isSelected && (
+              <span
+                aria-label="Dispozitiv activ"
+                className="w-6 h-6 rounded-full inline-flex items-center justify-center text-[#D4A853]"
+              >
+                <Check className="w-[18px] h-[18px]" strokeWidth={2.5} />
+              </span>
+            )}
+          </div>
         </div>
 
-        {/* Precision Volume Slider */}
+        {/* Inline Precision Volume Strip (Apple Control Center inspired, tactile steppers + slider) */}
         {zone.online && (
-          <div className="mt-2.5 pt-2.5 border-t border-white/[0.06] flex items-center gap-2.5">
+          <div className={`${compact ? 'px-3.5 pb-3' : 'px-4 pb-3.5'} pt-0.5 flex items-center gap-2`}>
             <button
               type="button"
-              aria-label={zone.muted ? 'Dezactivează mute' : 'Mute'}
-              onClick={() => void setAudioZoneMute(zone.id, !zone.muted)}
-              className="w-9 h-9 rounded-lg hover:bg-white/10 inline-flex items-center justify-center text-[#8B95A5] hover:text-white shrink-0 cursor-pointer"
+              aria-label={zone.muted ? `Activează sunetul ${zone.name}` : `Mute ${zone.name}`}
+              onClick={() => void setAudioZoneMute(zone.id, !zone.muted).catch(() => {})}
+              className="w-9 h-9 rounded-full hover:bg-white/[0.08] inline-flex items-center justify-center text-white/60 hover:text-white shrink-0 cursor-pointer transition-colors active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D4A853]/70"
               style={{ touchAction: 'manipulation' }}
             >
               {zone.muted || zone.volume === 0 ? (
@@ -323,6 +359,21 @@ export const AudioZonesListPanel: React.FC<AudioZonesListPanelProps> = ({
               ) : (
                 <Volume2 className="w-4 h-4" />
               )}
+            </button>
+
+            <button
+              type="button"
+              aria-label={`Scade volum ${zone.name}`}
+              onClick={() =>
+                void setAudioZoneVolume(
+                  zone.id,
+                  Math.max(0, (zone.muted ? 0 : zone.volume) - 5)
+                ).catch(() => {})
+              }
+              className="w-8 h-8 rounded-full bg-white/[0.07] hover:bg-white/[0.14] inline-flex items-center justify-center text-white/85 shrink-0 cursor-pointer transition-all active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D4A853]/70"
+              style={{ touchAction: 'manipulation' }}
+            >
+              <Minus className="w-3.5 h-3.5" />
             </button>
 
             <input
@@ -333,12 +384,33 @@ export const AudioZonesListPanel: React.FC<AudioZonesListPanelProps> = ({
               aria-label={`Volum ${zone.name}`}
               onChange={(e) => {
                 const next = Number(e.target.value);
-                void setAudioZoneVolume(zone.id, next);
+                void setAudioZoneVolume(zone.id, next).catch(() => {});
               }}
-              className="flex-1 min-w-0 h-1.5 accent-[#D4A853] cursor-pointer"
+              onKeyDown={(e) => {
+                if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+                  e.stopPropagation();
+                }
+              }}
+              className="flex-1 min-w-0 h-8 accent-[#D4A853] cursor-pointer"
+              style={{ touchAction: 'none' }}
             />
 
-            <span className="w-9 text-right text-xs font-medium text-[#ECEEF2] tabular-nums shrink-0">
+            <button
+              type="button"
+              aria-label={`Crește volum ${zone.name}`}
+              onClick={() =>
+                void setAudioZoneVolume(
+                  zone.id,
+                  Math.min(100, (zone.muted ? 0 : zone.volume) + 5)
+                ).catch(() => {})
+              }
+              className="w-8 h-8 rounded-full bg-white/[0.07] hover:bg-white/[0.14] inline-flex items-center justify-center text-white/85 shrink-0 cursor-pointer transition-all active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D4A853]/70"
+              style={{ touchAction: 'manipulation' }}
+            >
+              <Plus className="w-3.5 h-3.5" />
+            </button>
+
+            <span className="w-10 text-right text-[13px] font-semibold text-white/80 tabular-nums shrink-0">
               {zone.muted ? 0 : zone.volume}%
             </span>
           </div>
@@ -348,161 +420,198 @@ export const AudioZonesListPanel: React.FC<AudioZonesListPanelProps> = ({
   };
 
   return (
-    <div className="space-y-3">
-      {/* Core Header + Rescan + Group All */}
-      <div className="flex items-center justify-between gap-2 flex-wrap">
-        <div className="min-w-0">
-          <div className="text-xs font-medium text-[#8B95A5] truncate">
-            {coreAvailable
-              ? `${coreName}${lanIp ? ` · ${lanIp}` : ''}`
-              : 'QNAP Audio Core offline'}
-          </div>
-        </div>
-        <div className="flex items-center gap-1.5">
-          {canGroupAllSonos && (
-            <button
-              type="button"
-              disabled={busyActionId !== null}
-              onClick={() =>
-                void handleGroupAction('group_all', {
-                  action: 'group_all',
-                  coordinatorId:
-                    onlineSonosZones.find((z) => z.id === activeZoneId)?.coordinatorId ||
-                    onlineSonosZones[0].coordinatorId,
-                })
-              }
-              className="min-h-[36px] px-2.5 rounded-lg text-xs font-medium bg-[#D4A853]/15 hover:bg-[#D4A853]/25 text-[#D4A853] border border-[#D4A853]/35 inline-flex items-center gap-1.5 cursor-pointer"
-              style={{ touchAction: 'manipulation' }}
-            >
-              {busyActionId === 'group_all' ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <Link2 className="w-3.5 h-3.5" />
-              )}
-              Grupează toate
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={() => void refreshAudioZones(true)}
-            disabled={isLoading}
-            className="min-h-[36px] px-2.5 rounded-lg text-xs font-medium bg-white/[0.06] hover:bg-white/[0.12] text-[#ECEEF2] border border-white/10 inline-flex items-center gap-1.5 cursor-pointer"
-            style={{ touchAction: 'manipulation' }}
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? 'animate-spin' : ''}`} />
-            Scanează
-          </button>
-        </div>
-      </div>
-
-      {error && (
-        <div className="text-xs text-amber-300 bg-amber-500/10 border border-amber-400/25 rounded-xl px-3 py-2">
-          {error}
-        </div>
-      )}
-
-      {/* Local Browser Device Option */}
-      <button
-        type="button"
-        onClick={() => onSelectZone(LOCAL_AUDIO_ZONE_ID)}
-        className={`w-full rounded-2xl border text-left transition-colors flex items-center gap-3 min-h-[56px] cursor-pointer focus:outline-none ${
-          activeZoneId === LOCAL_AUDIO_ZONE_ID
-            ? 'border-[#D4A853]/70 bg-[#19202A]'
-            : 'border-white/[0.08] bg-[#11151B] hover:border-white/20'
-        } ${compact ? 'p-3' : 'p-3.5'}`}
-        style={{ touchAction: 'manipulation' }}
-      >
-        <div
-          className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 border ${
-            activeZoneId === LOCAL_AUDIO_ZONE_ID
-              ? 'bg-[#D4A853]/20 border-[#D4A853]/60 text-[#D4A853]'
-              : 'bg-white/[0.05] border-white/10 text-[#ECEEF2]'
-          }`}
-        >
-          <Laptop className="w-4 h-4" />
-        </div>
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-2">
-            <span className="text-sm font-semibold text-[#ECEEF2]">Acest dispozitiv</span>
-            {activeZoneId === LOCAL_AUDIO_ZONE_ID && (
-              <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#D4A853]">
-                <Check className="w-3 h-3" /> Activ
-              </span>
-            )}
-          </div>
-          <div className="text-xs text-[#8B95A5]">
-            Redare locală pe telefon, iPad, Mac sau TV
-          </div>
-        </div>
-      </button>
-
-      {/* Discovered Hardware Zones (Sonos + Devialet) */}
-      <div className="space-y-2.5">
-        {zones.map((zone) => renderZoneCard(zone))}
-      </div>
-
-      {/* Add Manual Speaker IP (e.g. Devialet Phantom 108 dB) */}
-      <div className="pt-1">
-        {!showAddIp ? (
-          <button
-            type="button"
-            onClick={() => setShowAddIp(true)}
-            className="min-h-[38px] px-3 rounded-xl text-xs font-medium text-[#8B95A5] hover:text-[#ECEEF2] bg-white/[0.03] hover:bg-white/[0.07] border border-dashed border-white/15 inline-flex items-center gap-1.5 cursor-pointer"
-            style={{ touchAction: 'manipulation' }}
-          >
-            <Plus className="w-3.5 h-3.5" />
-            Adaugă boxă după IP (ex. Devialet 108 dB)
-          </button>
-        ) : (
-          <form
-            onSubmit={handleSaveManualIp}
-            className="rounded-2xl border border-white/15 bg-[#11151B] p-3 space-y-2.5"
-          >
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-[#ECEEF2]">
-                Adaugă Devialet / boxă LAN
-              </span>
+    <div className="space-y-5">
+      {/* SECTION 1: APPLE INSET GROUPED AUDIO OUTPUT LIST */}
+      <section className="space-y-2.5">
+        <div className="flex items-center justify-between gap-2 flex-wrap px-1">
+          <h3 className="text-[12px] font-semibold uppercase tracking-[0.06em] text-white/50">
+            Difuzoare și dispozitive
+          </h3>
+          <div className="flex items-center gap-1.5">
+            {canGroupAllSonos && (
               <button
                 type="button"
-                onClick={() => setShowAddIp(false)}
-                className="w-7 h-7 rounded-lg hover:bg-white/10 inline-flex items-center justify-center text-[#8B95A5] cursor-pointer"
+                disabled={busyActionId !== null}
+                onClick={() =>
+                  void handleGroupAction('group_all', {
+                    action: 'group_all',
+                    coordinatorId:
+                      onlineSonosZones.find((z) => z.id === activeZoneId)?.coordinatorId ||
+                      onlineSonosZones[0].coordinatorId,
+                  })
+                }
+                className="min-h-[34px] px-3 rounded-full text-[12px] font-medium bg-white/[0.08] hover:bg-white/[0.14] text-white/90 inline-flex items-center gap-1.5 cursor-pointer transition-all active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D4A853]/70"
+                style={{ touchAction: 'manipulation' }}
               >
-                <X className="w-3.5 h-3.5" />
+                {busyActionId === 'group_all' ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Link2 className="w-3.5 h-3.5" />
+                )}
+                <span>Grupează toate</span>
               </button>
-            </div>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              <input
-                type="text"
-                value={manualName}
-                onChange={(e) => setManualName(e.target.value)}
-                placeholder="Nume (ex. Devialet 108 dB)"
-                className="w-full min-h-[44px] px-3 rounded-xl bg-[#090B0E] border border-white/15 text-base text-[#ECEEF2] placeholder:text-[#8B95A5]/60 focus:outline-none focus:border-[#D4A853]"
-              />
-              <input
-                type="text"
-                inputMode="decimal"
-                value={manualIp}
-                onChange={(e) => setManualIp(e.target.value)}
-                placeholder="IP LAN (ex. 192.168.2.50)"
-                className="w-full min-h-[44px] px-3 rounded-xl bg-[#090B0E] border border-white/15 text-base text-[#ECEEF2] placeholder:text-[#8B95A5]/60 focus:outline-none focus:border-[#D4A853]"
-              />
-            </div>
-            {manualError && <div className="text-xs text-rose-400">{manualError}</div>}
+            )}
             <button
-              type="submit"
-              disabled={busyActionId === 'manual'}
-              className="min-h-[44px] px-4 rounded-xl bg-[#D4A853] text-[#090B0E] text-sm font-semibold cursor-pointer inline-flex items-center gap-2"
+              type="button"
+              onClick={() => void handleFullScan()}
+              disabled={isLoading}
+              className="min-h-[34px] px-3 rounded-full text-[12px] font-medium bg-white/[0.08] hover:bg-white/[0.14] text-white/90 disabled:opacity-60 inline-flex items-center gap-1.5 cursor-pointer transition-all active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D4A853]/70"
               style={{ touchAction: 'manipulation' }}
             >
-              {busyActionId === 'manual' && <Loader2 className="w-4 h-4 animate-spin" />}
-              Salvează și scanează
+              <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? 'animate-spin text-[#D4A853]' : ''}`} />
+              <span>{isLoading ? 'Scanez…' : 'Scanează rețeaua'}</span>
             </button>
-          </form>
-        )}
-      </div>
+          </div>
+        </div>
 
-      {/* Signal Path schematic */}
-      {showSignalPath && <SignalPathCard signalPath={effectiveSignalPath} compact={compact} />}
+        {scanNotice && (
+          <div
+            role="status"
+            className="text-[13px] text-[#E8C476] bg-[#D4A853]/[0.1] rounded-2xl px-4 py-2.5 leading-snug"
+          >
+            {scanNotice}
+          </div>
+        )}
+
+        {error && (
+          <div
+            role="alert"
+            className="text-[13px] text-amber-300 bg-amber-500/12 rounded-2xl px-4 py-2.5 leading-snug"
+          >
+            {error}
+          </div>
+        )}
+
+        {/* Unified Apple Inset Grouped Container (zero stacked boxes) */}
+        <div
+          data-apple-grouped-zones="true"
+          className="rounded-[22px] bg-[#16161C]/90 border border-white/[0.08] divide-y divide-white/[0.07] overflow-hidden"
+        >
+          {/* Row 1: Local Device */}
+          <button
+            type="button"
+            onClick={() => onSelectZone(LOCAL_AUDIO_ZONE_ID)}
+            className={`w-full text-left flex items-center justify-between gap-3 min-h-[64px] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#D4A853]/70 ${
+              activeZoneId === LOCAL_AUDIO_ZONE_ID
+                ? 'bg-[#D4A853]/[0.07]'
+                : 'hover:bg-white/[0.03]'
+            } ${compact ? 'px-3.5 py-3' : 'px-4 py-3.5'}`}
+            style={{ touchAction: 'manipulation' }}
+          >
+            <div className="flex items-center gap-3.5 min-w-0 flex-1">
+              <div
+                className={`w-10 h-10 rounded-full flex items-center justify-center shrink-0 transition-colors ${
+                  activeZoneId === LOCAL_AUDIO_ZONE_ID
+                    ? 'bg-[#D4A853] text-black shadow-[0_0_20px_rgba(212,168,83,0.32)]'
+                    : 'bg-white/[0.08] text-white/80'
+                }`}
+              >
+                <Laptop className="w-[18px] h-[18px]" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="text-[15px] font-semibold tracking-[-0.01em] text-white/95 truncate">
+                  Acest dispozitiv
+                </div>
+                <div className="text-[13px] text-white/58 truncate mt-0.5">Redare locală</div>
+              </div>
+            </div>
+            {activeZoneId === LOCAL_AUDIO_ZONE_ID && (
+              <span
+                aria-label="Dispozitiv activ"
+                className="w-6 h-6 rounded-full inline-flex items-center justify-center text-[#D4A853] shrink-0"
+              >
+                <Check className="w-[18px] h-[18px]" strokeWidth={2.5} />
+              </span>
+            )}
+          </button>
+
+          {/* Discovered Hardware Speakers (Devialet + Sonos) */}
+          {zones.map((zone) => renderZoneRow(zone))}
+
+          {/* Progressive Disclosure Row: Add Speaker by IP… (Apple HIG list action row) */}
+          {!showAddIp ? (
+            <button
+              type="button"
+              onClick={() => setShowAddIp(true)}
+              className="w-full min-h-[52px] px-4 py-3 flex items-center gap-3.5 text-left hover:bg-white/[0.03] transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#D4A853]/70"
+              style={{ touchAction: 'manipulation' }}
+            >
+              <span className="w-8 h-8 rounded-full bg-[#D4A853]/15 text-[#D4A853] inline-flex items-center justify-center shrink-0">
+                <Plus className="w-4 h-4" />
+              </span>
+              <span className="text-[14px] font-medium text-[#E8C476]">
+                Adaugă boxă după IP…
+              </span>
+            </button>
+          ) : (
+            <form onSubmit={handleSaveManualIp} className="p-4 space-y-3 bg-white/[0.02]">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[14px] font-semibold text-white/92">
+                  Adaugă boxă manual
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowAddIp(false)}
+                  aria-label="Anulează adăugarea IP"
+                  className="w-8 h-8 rounded-full bg-white/[0.07] hover:bg-white/[0.14] inline-flex items-center justify-center text-white/70 hover:text-white cursor-pointer"
+                  style={{ touchAction: 'manipulation' }}
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <input
+                  type="text"
+                  value={manualName}
+                  onChange={(e) => setManualName(e.target.value)}
+                  placeholder="Nume boxă"
+                  aria-label="Nume boxă"
+                  className="w-full min-h-[44px] px-3.5 rounded-2xl bg-black/40 border border-white/[0.12] text-[16px] text-white/95 placeholder:text-white/40 focus:outline-none focus:border-[#D4A853]"
+                />
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  value={manualIp}
+                  onChange={(e) => setManualIp(e.target.value)}
+                  placeholder="ex. 192.168.2.96"
+                  aria-label="Adresă IP boxă"
+                  className="w-full min-h-[44px] px-3.5 rounded-2xl bg-black/40 border border-white/[0.12] text-[16px] text-white/95 placeholder:text-white/40 focus:outline-none focus:border-[#D4A853]"
+                />
+              </div>
+              {manualError && <div className="text-[13px] text-rose-400">{manualError}</div>}
+              <div className="flex items-center gap-2">
+                <button
+                  type="submit"
+                  disabled={busyActionId === 'manual'}
+                  className="min-h-[44px] px-5 rounded-full bg-[#D4A853] hover:brightness-110 text-black text-[14px] font-semibold cursor-pointer inline-flex items-center gap-2 transition-all active:scale-95"
+                  style={{ touchAction: 'manipulation' }}
+                >
+                  {busyActionId === 'manual' && <Loader2 className="w-4 h-4 animate-spin" />}
+                  <span>Salvează</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowAddIp(false)}
+                  className="min-h-[44px] px-4 rounded-full bg-white/[0.08] hover:bg-white/[0.14] text-white/85 text-[14px] font-medium cursor-pointer transition-all active:scale-95"
+                  style={{ touchAction: 'manipulation' }}
+                >
+                  Anulează
+                </button>
+              </div>
+            </form>
+          )}
+        </div>
+      </section>
+
+      {/* SECTION 2: SIGNAL PATH (Apple Inset Grouped Section) */}
+      {showSignalPath && (
+        <section className="space-y-2.5">
+          <h3 className="text-[12px] font-semibold uppercase tracking-[0.06em] text-white/50 px-1">
+            Cale semnal
+          </h3>
+          <SignalPathCard signalPath={effectiveSignalPath} compact={compact} />
+        </section>
+      )}
     </div>
   );
 };
@@ -524,63 +633,100 @@ export const AudioZonesModal: React.FC<AudioZonesModalProps> = ({
   currentSignalPath,
   onOpenHiFiStudio,
 }) => {
+  const { coreAvailable, lanIp, isLoading } = useAudioZones(isOpen);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, onClose]);
+
   if (!isOpen) return null;
 
   return (
     <div
-      className="fixed inset-0 z-[120] flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm p-0 sm:p-4"
+      className="fixed inset-0 z-[120] flex items-end sm:items-center justify-center bg-black/65 backdrop-blur-sm p-0 sm:p-5 apple-hifi-root"
+      style={{ backgroundColor: 'rgba(0, 0, 0, 0.65)' }}
       onClick={onClose}
     >
       <div
         role="dialog"
         aria-modal="true"
-        aria-label="Zone Audio & Signal Path"
+        aria-label="Ieșire audio"
+        data-audio-zones-modal="true"
         onClick={(e) => e.stopPropagation()}
-        className="w-full sm:max-w-lg max-h-[88dvh] overflow-y-auto rounded-t-3xl sm:rounded-3xl border border-white/15 bg-[#090B0E] text-[#ECEEF2] shadow-2xl p-4 sm:p-5 space-y-4"
+        className="w-full sm:max-w-[460px] max-h-[88dvh] overflow-y-auto rounded-t-[32px] sm:rounded-[32px] apple-liquid-glass text-white/95 shadow-[0_32px_80px_rgba(0,0,0,0.75)]"
       >
-        <div className="flex items-center justify-between gap-3 pb-2 border-b border-white/10">
-          <div>
-            <h2 className="text-lg font-semibold text-[#ECEEF2] tracking-tight">
-              Zone Audio & Signal Path
-            </h2>
-            <p className="text-xs text-[#8B95A5]">
-              Sonos multi-room, Devialet Hi-Res și redare locală
-            </p>
+        {/* Apple HIG 2026 Sheet Header: Grabber (mobile) + Clean Title + Circular Close */}
+        <div className="sticky top-0 z-10 px-5 pt-2.5 pb-4 bg-[#1C1C22]/85 backdrop-blur-2xl border-b border-white/[0.08]">
+          <div className="sm:hidden flex justify-center pb-2.5">
+            <span className="w-9 h-[5px] rounded-full bg-white/30" aria-hidden="true" />
           </div>
-          <div className="flex items-center gap-2">
-            {onOpenHiFiStudio && (
+          <div className="flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <h2 className="text-[20px] font-semibold tracking-[-0.02em] text-white/95 leading-tight">
+                Ieșire audio
+              </h2>
+              <div className="mt-0.5 flex items-center gap-1.5 text-[13px] text-white/55">
+                <span
+                  className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                    coreAvailable
+                      ? 'bg-[#34D399]'
+                      : isLoading
+                        ? 'bg-[#D4A853] animate-pulse'
+                        : 'bg-white/30'
+                  }`}
+                />
+                <span className="truncate tabular-nums">
+                  {coreAvailable
+                    ? `QNAP Core${lanIp ? ` · ${lanIp}` : ''}`
+                    : isLoading
+                      ? 'Se conectează la QNAP Core…'
+                      : 'QNAP Audio Core offline'}
+                </span>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              {onOpenHiFiStudio && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenHiFiStudio();
+                  }}
+                  className="min-h-[38px] px-4 rounded-full text-[13px] font-semibold bg-[#D4A853] hover:brightness-110 text-black cursor-pointer transition-all active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D4A853]"
+                  style={{ touchAction: 'manipulation' }}
+                >
+                  Deschide Hi-Fi
+                </button>
+              )}
               <button
                 type="button"
-                onClick={() => {
-                  onClose();
-                  onOpenHiFiStudio();
-                }}
-                className="min-h-[40px] px-3 rounded-xl text-xs font-semibold bg-[#D4A853]/15 hover:bg-[#D4A853]/25 text-[#D4A853] border border-[#D4A853]/40 cursor-pointer"
+                onClick={onClose}
+                aria-label="Închide"
+                className="w-10 h-10 rounded-full bg-white/[0.1] hover:bg-white/[0.16] inline-flex items-center justify-center text-white/85 hover:text-white cursor-pointer transition-all active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D4A853]/70"
                 style={{ touchAction: 'manipulation' }}
               >
-                Deschide Hi-Fi
+                <X className="w-[18px] h-[18px]" />
               </button>
-            )}
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="Închide"
-              className="w-10 h-10 rounded-full hover:bg-white/10 inline-flex items-center justify-center text-[#8B95A5] hover:text-white cursor-pointer"
-              style={{ touchAction: 'manipulation' }}
-            >
-              <X className="w-5 h-5" />
-            </button>
+            </div>
           </div>
         </div>
 
-        <AudioZonesListPanel
-          onSelectZone={(id) => {
-            onSelectZone(id);
-          }}
-          currentTrackTitle={currentTrackTitle}
-          currentSignalPath={currentSignalPath}
-          showSignalPath
-        />
+        <div className="p-4 sm:p-5 pb-[calc(1.5rem+env(safe-area-inset-bottom,0px))]">
+          <AudioZonesListPanel
+            onSelectZone={(id) => {
+              onSelectZone(id);
+            }}
+            currentTrackTitle={currentTrackTitle}
+            currentSignalPath={currentSignalPath}
+            showSignalPath
+          />
+        </div>
       </div>
     </div>
   );

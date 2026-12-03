@@ -20,7 +20,11 @@ import {
   isValidPrivateLanIpv4,
   parseHhMmSs,
   parseSonosZoneGroupStateXml,
+  pickNextQueueTrack,
+  shouldAutoAdvanceZone,
 } from './audioZonesProtocol.ts';
+import { getLocalLibraryTrackById } from './musicLibraryServer.ts';
+import { needsHardwareZoneFlacResample } from './musicLibraryHelpers.ts';
 
 export type { AudioZoneInfo, AudioZoneTrackSnapshot };
 
@@ -81,16 +85,48 @@ const deviceModelCache = new Map<
   }
 >();
 
+interface ActiveCoordinatorSession {
+  sessionId: string;
+  track: AudioZoneTrackSnapshot;
+  signalPath: SignalPathSummary;
+  startedAt: number;
+  sawPlaying: boolean;
+  lastElapsedSec: number;
+  lastDurationSec: number;
+  pausedByUser: boolean;
+  shuffle: boolean;
+  repeat: boolean;
+  advancing: boolean;
+  consecutiveErrors: number;
+  prewarmedNextKey?: string;
+}
+
 const streamSessions = new Map<string, ActiveAudioStreamSession>();
-const activeTrackByCoordinatorId = new Map<
-  string,
-  {
-    sessionId: string;
-    track: AudioZoneTrackSnapshot;
-    signalPath: SignalPathSummary;
-    startedAt: number;
-  }
->();
+const activeTrackByCoordinatorId = new Map<string, ActiveCoordinatorSession>();
+const activeQueueByCoordinatorId = new Map<string, AudioZoneTrackSnapshot[]>();
+const activeQueueModeByCoordinatorId = new Map<string, { shuffle: boolean; repeat: boolean }>();
+let autoAdvanceTimer: ReturnType<typeof setInterval> | null = null;
+let autoAdvanceTickBusy = false;
+
+function sanitizeTrackSnapshot(raw: Record<string, unknown>): AudioZoneTrackSnapshot {
+  return {
+    id: typeof raw.id === 'string' ? raw.id : undefined,
+    title: String(raw.title || 'Filmio Track'),
+    artist: String(raw.artist || 'Filmio'),
+    album: String(raw.album || 'Filmio Hi-Fi'),
+    cover: typeof raw.cover === 'string' ? raw.cover : undefined,
+    durationSec: Math.max(0, Number(raw.durationSec || 0) || 0),
+    isRadio: Boolean(raw.isRadio),
+    videoId: typeof raw.videoId === 'string' ? raw.videoId : undefined,
+    fullAudioUrl: typeof raw.fullAudioUrl === 'string' ? raw.fullAudioUrl : undefined,
+    streamUrl: typeof raw.streamUrl === 'string' ? raw.streamUrl : undefined,
+    codec: typeof raw.codec === 'string' ? raw.codec : undefined,
+    sampleRateHz: Number(raw.sampleRateHz || 0) || undefined,
+    bitDepth: Number(raw.bitDepth || 0) || undefined,
+    bitrateKbps: Number(raw.bitrateKbps || 0) || undefined,
+    sourceLabel: typeof raw.sourceLabel === 'string' ? raw.sourceLabel : undefined,
+  };
+}
 
 let cachedZones: AudioZoneInfo[] = [];
 let lastDiscoveryAt = 0;
@@ -468,14 +504,17 @@ interface DevialetSystemProbe {
   playingState: AudioZoneInfo['transportState'];
 }
 
-async function probeDevialetDos2(ip: string): Promise<DevialetSystemProbe | null> {
+async function probeDevialetDos2(
+  ip: string,
+  quickTimeoutMs = 950
+): Promise<DevialetSystemProbe | null> {
   if (!isValidPrivateLanIpv4(ip)) return null;
   try {
     const sysRes = await httpRequestText({
       ip,
       port: 80,
       path: '/ipcontrol/v1/systems/current',
-      timeoutMs: 950,
+      timeoutMs: quickTimeoutMs,
     });
     if (sysRes.status !== 200 || !sysRes.body.trim().startsWith('{')) return null;
     const sys = JSON.parse(sysRes.body) as Record<string, unknown>;
@@ -571,20 +610,88 @@ async function hydrateZoneLiveState(zone: AudioZoneInfo): Promise<AudioZoneInfo>
   if (!zone.online) return zone;
 
   if (zone.kind === 'devialet') {
-    const probed = await probeDevialetDos2(zone.ip);
-    if (probed) {
-      zone.volume = probed.volume;
-      zone.muted = probed.muted;
-      zone.nightMode = probed.nightMode;
-      zone.transportState = probed.playingState;
+    let upnpTransportState: AudioZoneInfo['transportState'] | null = null;
+    let gotPositionInfo = false;
+    let relTimeSec = 0;
+    let trackDurSec = 0;
+
+    await Promise.all([
+      probeDevialetDos2(zone.ip).then((probed) => {
+        if (probed) {
+          zone.volume = probed.volume;
+          zone.muted = probed.muted;
+          zone.nightMode = probed.nightMode;
+          zone.transportState = probed.playingState;
+        }
+      }),
+      zone.avTransportPath
+        ? sendSoapAction({
+            ip: zone.ip,
+            port: zone.port,
+            controlPath: zone.avTransportPath,
+            serviceUrn: AV_TRANSPORT_URN,
+            action: 'GetPositionInfo',
+            args: { InstanceID: 0 },
+            timeoutMs: 1800,
+          })
+            .then((xml) => {
+              gotPositionInfo = true;
+              relTimeSec = parseHhMmSs(extractSoapTagValue(xml, 'RelTime'));
+              trackDurSec = parseHhMmSs(extractSoapTagValue(xml, 'TrackDuration'));
+            })
+            .catch(() => {})
+        : Promise.resolve(),
+      zone.avTransportPath
+        ? sendSoapAction({
+            ip: zone.ip,
+            port: zone.port,
+            controlPath: zone.avTransportPath,
+            serviceUrn: AV_TRANSPORT_URN,
+            action: 'GetTransportInfo',
+            args: { InstanceID: 0 },
+            timeoutMs: 1800,
+          })
+            .then((xml) => {
+              const raw = extractSoapTagValue(xml, 'CurrentTransportState').toUpperCase();
+              if (raw === 'PLAYING') upnpTransportState = 'PLAYING';
+              else if (raw === 'PAUSED_PLAYBACK' || raw === 'PAUSED') upnpTransportState = 'PAUSED';
+              else if (raw === 'TRANSITIONING') upnpTransportState = 'TRANSITIONING';
+              else if (raw === 'STOPPED') upnpTransportState = 'STOPPED';
+            })
+            .catch(() => {})
+        : Promise.resolve(),
+    ]);
+
+    if (upnpTransportState) {
+      zone.transportState = upnpTransportState;
     }
+    if (gotPositionInfo) {
+      zone.elapsedSec = relTimeSec;
+      if (trackDurSec > 0) {
+        zone.durationSec = trackDurSec;
+      }
+    }
+
     const active = activeTrackByCoordinatorId.get(zone.coordinatorId);
     if (active) {
       zone.currentTrack = active.track;
       zone.signalPath = active.signalPath;
+      if (zone.durationSec > 0) {
+        active.track.durationSec = zone.durationSec;
+      } else if (active.track.durationSec > 0) {
+        zone.durationSec = active.track.durationSec;
+      }
+      if (zone.transportState === 'PLAYING') {
+        active.sawPlaying = true;
+        active.consecutiveErrors = 0;
+        if (zone.elapsedSec > 0) active.lastElapsedSec = zone.elapsedSec;
+        if (zone.durationSec > 0) active.lastDurationSec = zone.durationSec;
+      }
     }
     return zone;
   }
+
+  let sonosDidlTrack: AudioZoneTrackSnapshot | null = null;
 
   // Sonos & UPnP MediaRenderer live state
   await Promise.all([
@@ -649,6 +756,27 @@ async function hydrateZoneLiveState(zone: AudioZoneInfo): Promise<AudioZoneInfo>
             const dur = parseHhMmSs(extractSoapTagValue(xml, 'TrackDuration'));
             zone.elapsedSec = rel;
             if (dur > 0) zone.durationSec = dur;
+            const trackMetaXml = extractSoapTagValue(xml, 'TrackMetaData');
+            if (trackMetaXml && trackMetaXml !== 'NOT_IMPLEMENTED') {
+              const title = extractSoapTagValue(trackMetaXml, 'dc:title');
+              const artist = extractSoapTagValue(trackMetaXml, 'dc:creator');
+              const album = extractSoapTagValue(trackMetaXml, 'upnp:album');
+              let cover = extractSoapTagValue(trackMetaXml, 'upnp:albumArtURI');
+              if (cover && cover.startsWith('/')) {
+                cover = `http://${zone.ip}:${zone.port}${cover}`;
+              }
+              if (title && !/^x-sonos/i.test(title)) {
+                sonosDidlTrack = {
+                  id: `sonos_${zone.id}_${title.slice(0, 32)}`,
+                  title,
+                  artist: artist || 'Sonos',
+                  album: album || '',
+                  cover: cover || undefined,
+                  durationSec: dur > 0 ? dur : 0,
+                  sourceLabel: 'Sonos Live',
+                };
+              }
+            }
           })
           .catch(() => {})
       : Promise.resolve(),
@@ -661,6 +789,14 @@ async function hydrateZoneLiveState(zone: AudioZoneInfo): Promise<AudioZoneInfo>
     if (zone.durationSec === 0 && active.track.durationSec > 0) {
       zone.durationSec = active.track.durationSec;
     }
+    if (zone.transportState === 'PLAYING') {
+      active.sawPlaying = true;
+      active.consecutiveErrors = 0;
+      if (zone.elapsedSec > 0) active.lastElapsedSec = zone.elapsedSec;
+      if (zone.durationSec > 0) active.lastDurationSec = zone.durationSec;
+    }
+  } else if (sonosDidlTrack && (zone.transportState === 'PLAYING' || zone.transportState === 'PAUSED')) {
+    zone.currentTrack = sonosDidlTrack;
   }
 
   return zone;
@@ -676,6 +812,32 @@ function summarizeSatellites(models: string[]): string {
   return Array.from(counts.entries())
     .map(([name, count]) => (count > 1 ? `${count}× ${name}` : name))
     .join(' + ');
+}
+
+async function scanLanSubnetForDevialet(
+  lanIp: string,
+  skipIps: Set<string>
+): Promise<DevialetSystemProbe[]> {
+  if (!isValidPrivateLanIpv4(lanIp)) return [];
+  const parts = lanIp.split('.');
+  if (parts.length !== 4) return [];
+  const prefix = `${parts[0]}.${parts[1]}.${parts[2]}.`;
+  const targets: string[] = [];
+  for (let host = 2; host <= 254; host++) {
+    const candidate = `${prefix}${host}`;
+    if (candidate === lanIp || skipIps.has(candidate)) continue;
+    targets.push(candidate);
+  }
+  const found: DevialetSystemProbe[] = [];
+  const BATCH_SIZE = 48;
+  for (let i = 0; i < targets.length; i += BATCH_SIZE) {
+    const slice = targets.slice(i, i + BATCH_SIZE);
+    const batch = await Promise.all(slice.map((ip) => probeDevialetDos2(ip, 550)));
+    for (const dev of batch) {
+      if (dev) found.push(dev);
+    }
+  }
+  return found;
 }
 
 export async function discoverAudioZones(forceRefresh = false): Promise<AudioZoneInfo[]> {
@@ -837,12 +999,28 @@ export async function discoverAudioZones(forceRefresh = false): Promise<AudioZon
 
     const devialetProbes = await Promise.all(
       Array.from(devialetCandidateIps)
-        .slice(0, 28)
+        .slice(0, 32)
         .map((ip) => probeDevialetDos2(ip))
     );
 
+    const probedByIp = new Map<string, DevialetSystemProbe>();
     for (const dev of devialetProbes) {
-      if (!dev) continue;
+      if (dev) probedByIp.set(dev.ip, dev);
+    }
+
+    // On explicit user Scan (forceRefresh=true), sweep the entire local /24 subnet (~2.8s)
+    // so newly powered-on Devialet speakers not yet in ARP or behind multicast-filtering Wi-Fi are found automatically!
+    if (forceRefresh) {
+      const alreadyChecked = new Set<string>([...seenIps, ...devialetCandidateIps]);
+      const subnetHits = await scanLanSubnetForDevialet(getLanIpv4Address(), alreadyChecked);
+      for (const dev of subnetHits) {
+        if (!probedByIp.has(dev.ip)) {
+          probedByIp.set(dev.ip, dev);
+        }
+      }
+    }
+
+    for (const dev of probedByIp.values()) {
       seenIps.add(dev.ip);
       const ssdpMatch = upnpRendererByIp.get(dev.ip);
       const upnpMeta = ssdpMatch
@@ -1008,7 +1186,93 @@ async function playTrackOnHardwareZone(params: {
   let detectedBitrateKbps = params.track.bitrateKbps || (params.track.isRadio ? 128 : 256);
   let sourceLabel = params.track.sourceLabel || (params.track.isRadio ? 'Radio Live' : 'Filmio M4A Core');
 
-  if (params.track.isRadio && params.track.streamUrl) {
+  let lanDirectOverrideUrl: string | null = null;
+  const libMatch =
+    typeof params.track.streamUrl === 'string'
+      ? /^\/api\/music-library\/stream\/(trk_[a-f0-9]+)\.[a-z0-9]+$/i.exec(
+          params.track.streamUrl.split('?')[0]
+        )
+      : null;
+  const torrentStreamMatch =
+    typeof params.track.streamUrl === 'string'
+      ? /^\/api\/music-library\/torrents\/stream\/(-?\d+)\/(\d+)\.([a-z0-9]+)$/i.exec(
+          params.track.streamUrl.split('?')[0]
+        )
+      : null;
+
+  if (libMatch) {
+    const foundLib = await getLocalLibraryTrackById(libMatch[1]);
+    if (!foundLib) {
+      throw new Error('Fișierul FLAC/audio din biblioteca QNAP nu a fost găsit.');
+    }
+    const lt = foundLib.track;
+    localFilePath = foundLib.fullPath;
+    mode = 'local-file';
+    actualDurationSec = lt.durationSec || actualDurationSec;
+    detectedCodec = lt.codec || 'FLAC';
+    detectedSampleRateHz = lt.sampleRateHz || 44100;
+    detectedBitDepth = lt.bitDepth || 16;
+    detectedBitrateKbps = lt.bitrateKbps || 1000;
+    sourceLabel = 'QNAP FLAC Library';
+
+    const resampleForZone = needsHardwareZoneFlacResample({
+      codec: detectedCodec,
+      sampleRateHz: detectedSampleRateHz,
+      bitDepth: detectedBitDepth,
+      maxSampleRateHz: targetCoord.maxSampleRateHz,
+      maxBitDepth: targetCoord.maxBitDepth,
+    });
+    const cleanExt = lt.ext.replace(/^\./, '').toLowerCase();
+    if (resampleForZone) {
+      ext = 'flac';
+      mimeType = 'audio/flac';
+      lanDirectOverrideUrl = `http://${lanIp}:${localPort}/api/music-library/stream/${lt.id}.flac?targetRate=${targetCoord.maxSampleRateHz}&targetBits=${targetCoord.maxBitDepth}`;
+    } else {
+      ext = cleanExt === 'flac' ? 'flac' : cleanExt === 'wav' ? 'wav' : cleanExt === 'mp3' ? 'mp3' : 'm4a';
+      mimeType =
+        ext === 'flac'
+          ? 'audio/flac'
+          : ext === 'wav'
+            ? 'audio/wav'
+            : ext === 'mp3'
+              ? 'audio/mpeg'
+              : 'audio/mp4';
+      lanDirectOverrideUrl = `http://${lanIp}:${localPort}/api/music-library/stream/${lt.id}.${ext}`;
+    }
+  } else if (torrentStreamMatch) {
+    const [, tId, fIdx, rawExt] = torrentStreamMatch;
+    const cleanExt = rawExt.toLowerCase();
+    mode = 'local-file';
+    detectedCodec = params.track.codec || (cleanExt === 'flac' ? 'FLAC' : cleanExt.toUpperCase());
+    detectedSampleRateHz = params.track.sampleRateHz || 44100;
+    detectedBitDepth = params.track.bitDepth || 16;
+    detectedBitrateKbps = params.track.bitrateKbps || (detectedBitDepth >= 24 ? 2400 : 1000);
+    sourceLabel = Number(tId) < 0 ? 'Hi-Res FLAC Stream' : 'FileList FLAC Stream';
+
+    const resampleForZone = needsHardwareZoneFlacResample({
+      codec: detectedCodec,
+      sampleRateHz: detectedSampleRateHz,
+      bitDepth: detectedBitDepth,
+      maxSampleRateHz: targetCoord.maxSampleRateHz,
+      maxBitDepth: targetCoord.maxBitDepth,
+    });
+    if (resampleForZone) {
+      ext = 'flac';
+      mimeType = 'audio/flac';
+      lanDirectOverrideUrl = `http://${lanIp}:${localPort}/api/music-library/torrents/stream/${tId}/${fIdx}.flac?targetRate=${targetCoord.maxSampleRateHz}&targetBits=${targetCoord.maxBitDepth}`;
+    } else {
+      ext = cleanExt === 'flac' ? 'flac' : cleanExt === 'wav' ? 'wav' : cleanExt === 'mp3' ? 'mp3' : 'm4a';
+      mimeType =
+        ext === 'flac'
+          ? 'audio/flac'
+          : ext === 'wav'
+            ? 'audio/wav'
+            : ext === 'mp3'
+              ? 'audio/mpeg'
+              : 'audio/mp4';
+      lanDirectOverrideUrl = `http://${lanIp}:${localPort}/api/music-library/torrents/stream/${tId}/${fIdx}.${ext}`;
+    }
+  } else if (params.track.isRadio && params.track.streamUrl) {
     if (!isAllowedRemoteRadioUrl(params.track.streamUrl)) {
       throw new Error('Adresa stream-ului radio nu este permisă.');
     }
@@ -1066,7 +1330,7 @@ async function playTrackOnHardwareZone(params: {
           durationSec?: number;
           bytes?: number;
         };
-        if (warmJson.durationSec && warmJson.durationSec > 0) {
+        if (warmJson.ok && warmJson.durationSec && warmJson.durationSec > 0) {
           actualDurationSec = Math.round(warmJson.durationSec);
           if (warmJson.bytes && warmJson.bytes > 0) {
             detectedBitrateKbps = Math.max(
@@ -1074,6 +1338,13 @@ async function playTrackOnHardwareZone(params: {
               Math.round((warmJson.bytes * 8) / warmJson.durationSec / 1000)
             );
           }
+          console.log(
+            `[AudioZones] Prewarmed clean M4A (${warmJson.bytes || 0} B, ${actualDurationSec}s) for "${params.track.title}"`
+          );
+        } else if (!warmJson.ok) {
+          console.warn(
+            `[AudioZones] Prewarm returned ok=false for "${params.track.title}" — Sonos may see fallback stream`
+          );
         }
       }
     } catch (err) {
@@ -1132,7 +1403,9 @@ async function playTrackOnHardwareZone(params: {
     createdAt: Date.now(),
   });
 
-  const lanStreamHttpUrl = `http://${lanIp}:${localPort}/api/audio-zones/stream/${sessionId}.${ext}`;
+  const lanStreamHttpUrl =
+    lanDirectOverrideUrl ||
+    `http://${lanIp}:${localPort}/api/audio-zones/stream/${sessionId}.${ext}`;
   const speakerUri =
     params.track.isRadio && targetCoord.kind === 'sonos'
       ? `x-rincon-mp3radio://${lanIp}:${localPort}/api/audio-zones/stream/${sessionId}.${ext}`
@@ -1160,7 +1433,7 @@ async function playTrackOnHardwareZone(params: {
       CurrentURI: speakerUri,
       CurrentURIMetaData: didl,
     },
-    timeoutMs: 4500,
+    timeoutMs: 12_000,
   });
 
   await sendSoapAction({
@@ -1173,8 +1446,12 @@ async function playTrackOnHardwareZone(params: {
       InstanceID: 0,
       Speed: 1,
     },
-    timeoutMs: 4500,
+    timeoutMs: 12_000,
   });
+
+  console.log(
+    `[AudioZones] Playing "${normalizedTrack.title}" -> ${targetCoord.name} (${targetCoord.ip}) via ${speakerUri}`
+  );
 
   // Optional seek for seamless Zone Transfer mid-track
   const startSec = Math.max(0, Math.floor(Number(params.startSec || 0)));
@@ -1196,12 +1473,25 @@ async function playTrackOnHardwareZone(params: {
     }, 650).unref();
   }
 
+  const queueMode = activeQueueModeByCoordinatorId.get(targetCoord.id) || {
+    shuffle: false,
+    repeat: false,
+  };
   activeTrackByCoordinatorId.set(targetCoord.id, {
     sessionId,
     track: normalizedTrack,
     signalPath,
     startedAt: Date.now(),
+    sawPlaying: false,
+    lastElapsedSec: startSec,
+    lastDurationSec: actualDurationSec,
+    pausedByUser: false,
+    shuffle: queueMode.shuffle,
+    repeat: queueMode.repeat,
+    advancing: false,
+    consecutiveErrors: 0,
   });
+  ensureAutoAdvanceTimerStarted();
 
   targetCoord.transportState = 'PLAYING';
   targetCoord.currentTrack = normalizedTrack;
@@ -1215,6 +1505,142 @@ async function playTrackOnHardwareZone(params: {
     signalPath,
     durationSec: actualDurationSec,
   };
+}
+
+function buildTrackPrefetchPath(track: AudioZoneTrackSnapshot): string | null {
+  if (track.isRadio) return null;
+  if (track.streamUrl && track.streamUrl.startsWith('/api/music-library/')) return null;
+  if (track.fullAudioUrl && track.fullAudioUrl.startsWith('/api/youtube/audio')) {
+    return `${track.fullAudioUrl}${track.fullAudioUrl.includes('?') ? '&' : '?'}prefetch=1`;
+  }
+  const qs = new URLSearchParams();
+  if (track.videoId && /^[a-zA-Z0-9_-]{11}$/.test(track.videoId)) {
+    qs.set('v', track.videoId);
+  }
+  qs.set('q', `${track.artist || ''} - ${track.title || ''} Official Audio`.trim());
+  if (track.durationSec && track.durationSec > 0) {
+    qs.set('dur', String(Math.round(track.durationSec)));
+  }
+  qs.set('prefetch', '1');
+  return `/api/youtube/audio?${qs.toString()}`;
+}
+
+function stopAutoAdvanceTimerIfIdle(): void {
+  if (!autoAdvanceTimer) return;
+  let hasActive = false;
+  for (const sess of activeTrackByCoordinatorId.values()) {
+    if (!sess.pausedByUser && !sess.track.isRadio) {
+      hasActive = true;
+      break;
+    }
+  }
+  if (!hasActive) {
+    clearInterval(autoAdvanceTimer);
+    autoAdvanceTimer = null;
+  }
+}
+
+async function tickAutoAdvanceZones(): Promise<void> {
+  if (autoAdvanceTickBusy) return;
+  autoAdvanceTickBusy = true;
+  try {
+    const entries = Array.from(activeTrackByCoordinatorId.entries());
+    for (const [coordId, active] of entries) {
+      if (active.pausedByUser || active.advancing || active.track.isRadio) continue;
+      const queue = activeQueueByCoordinatorId.get(coordId) || [];
+      if (queue.length === 0) continue;
+      const coord = cachedZones.find((z) => z.id === coordId && z.online);
+      if (!coord) continue;
+
+      await hydrateZoneLiveState(coord);
+
+      // Guard if user switched track manually while poll was in flight
+      if (activeTrackByCoordinatorId.get(coordId) !== active) continue;
+
+      // Near-gapless pre-warm: 25s before EOF, warm the next M4A track on QNAP so transition is <1s
+      if (
+        coord.transportState === 'PLAYING' &&
+        active.lastDurationSec > 20 &&
+        active.lastDurationSec - active.lastElapsedSec <= 25
+      ) {
+        const upcoming = pickNextQueueTrack(queue, active.track, {
+          repeat: active.repeat,
+          shuffle: active.shuffle,
+        });
+        const upcomingKey = upcoming ? upcoming.id || `${upcoming.artist}:${upcoming.title}` : '';
+        if (upcoming && upcomingKey && active.prewarmedNextKey !== upcomingKey) {
+          active.prewarmedNextKey = upcomingKey;
+          const prefetchPath = buildTrackPrefetchPath(upcoming);
+          if (prefetchPath) {
+            const localPort = getLocalServerPort();
+            void fetch(`http://127.0.0.1:${localPort}${prefetchPath}`, {
+              signal: AbortSignal.timeout(15_000),
+            }).catch(() => {});
+          }
+        }
+      }
+
+      const readyToAdvance = shouldAutoAdvanceZone({
+        liveTransportState: coord.transportState,
+        isRadio: active.track.isRadio,
+        pausedByUser: active.pausedByUser,
+        advancing: active.advancing,
+        sawPlaying: active.sawPlaying,
+        startedAt: active.startedAt,
+        nowMs: Date.now(),
+        lastElapsedSec: active.lastElapsedSec,
+        lastDurationSec: active.lastDurationSec,
+        queueLength: queue.length,
+        consecutiveErrors: active.consecutiveErrors,
+      });
+
+      if (!readyToAdvance) continue;
+
+      const nextTrack = pickNextQueueTrack(queue, active.track, {
+        repeat: active.repeat,
+        shuffle: active.shuffle,
+      });
+      if (!nextTrack) continue;
+
+      active.advancing = true;
+      console.log(
+        `[AudioZones] Auto-advancing ${coord.name}: "${active.track.title}" -> "${nextTrack.title}"`
+      );
+      try {
+        await playTrackOnHardwareZone({
+          zoneId: coordId,
+          track: nextTrack,
+          startSec: 0,
+        });
+      } catch (err) {
+        console.warn(
+          `[AudioZones] Auto-advance failed for "${nextTrack.title}":`,
+          err instanceof Error ? err.message : String(err)
+        );
+        const curStill = activeTrackByCoordinatorId.get(coordId);
+        if (curStill === active) {
+          active.advancing = false;
+          active.consecutiveErrors += 1;
+          active.track = nextTrack;
+          active.startedAt = Date.now();
+          active.sawPlaying = true;
+        }
+      }
+    }
+    stopAutoAdvanceTimerIfIdle();
+  } finally {
+    autoAdvanceTickBusy = false;
+  }
+}
+
+function ensureAutoAdvanceTimerStarted(): void {
+  if (autoAdvanceTimer) return;
+  autoAdvanceTimer = setInterval(() => {
+    void tickAutoAdvanceZones();
+  }, 2500);
+  if (typeof autoAdvanceTimer.unref === 'function') {
+    autoAdvanceTimer.unref();
+  }
 }
 
 async function handleZoneStreamServing(
@@ -1237,11 +1663,20 @@ async function handleZoneStreamServing(
       fwdHeaders.Range = req.headers.range.trim();
     }
 
-    const upstream = await fetch(targetUrl, {
-      method: req.method === 'HEAD' ? 'HEAD' : 'GET',
-      headers: fwdHeaders,
-      signal: AbortSignal.timeout(25_000),
-    });
+    const headerAbort = new AbortController();
+    const headerTimer = setTimeout(() => headerAbort.abort(), 25_000);
+    req.on('close', () => headerAbort.abort());
+
+    let upstream: globalThis.Response;
+    try {
+      upstream = await fetch(targetUrl, {
+        method: req.method === 'HEAD' ? 'HEAD' : 'GET',
+        headers: fwdHeaders,
+        signal: headerAbort.signal,
+      });
+    } finally {
+      clearTimeout(headerTimer);
+    }
 
     const outHeaders: Record<string, string> = {
       'Content-Type': session.mimeType,
@@ -1255,6 +1690,9 @@ async function handleZoneStreamServing(
     if (cr) outHeaders['Content-Range'] = cr;
 
     res.writeHead(upstream.status, outHeaders);
+    console.log(
+      `[AudioZones] Stream ${req.method} ${sessionId}.${session.ext} -> HTTP ${upstream.status} (${cl || 'chunked'} B, range=${req.headers.range || 'full'}) from ${req.socket.remoteAddress || '?'}`
+    );
     if (req.method === 'HEAD' || !upstream.body) {
       res.end();
       return true;
@@ -1430,6 +1868,7 @@ export async function handleAudioZonesRequest(
           zone: target,
           coordinator: coord,
           zones: cachedZones,
+          queue: activeQueueByCoordinatorId.get(coord.id) || [],
         });
         return true;
       }
@@ -1447,26 +1886,37 @@ export async function handleAudioZonesRequest(
         sendJson(res, 400, { ok: false, error: 'Missing zoneId or track' });
         return true;
       }
-      const track: AudioZoneTrackSnapshot = {
-        id: typeof rawTrack.id === 'string' ? rawTrack.id : undefined,
-        title: String(rawTrack.title || 'Filmio Track'),
-        artist: String(rawTrack.artist || 'Filmio'),
-        album: String(rawTrack.album || 'Filmio Hi-Fi'),
-        cover: typeof rawTrack.cover === 'string' ? rawTrack.cover : undefined,
-        durationSec: Math.max(0, Number(rawTrack.durationSec || 0) || 0),
-        isRadio: Boolean(rawTrack.isRadio),
-        videoId: typeof rawTrack.videoId === 'string' ? rawTrack.videoId : undefined,
-        fullAudioUrl:
-          typeof rawTrack.fullAudioUrl === 'string' ? rawTrack.fullAudioUrl : undefined,
-        streamUrl: typeof rawTrack.streamUrl === 'string' ? rawTrack.streamUrl : undefined,
-        codec: typeof rawTrack.codec === 'string' ? rawTrack.codec : undefined,
-        sampleRateHz: Number(rawTrack.sampleRateHz || 0) || undefined,
-        bitDepth: Number(rawTrack.bitDepth || 0) || undefined,
-        bitrateKbps: Number(rawTrack.bitrateKbps || 0) || undefined,
-        sourceLabel: typeof rawTrack.sourceLabel === 'string' ? rawTrack.sourceLabel : undefined,
-      };
+      const track = sanitizeTrackSnapshot(rawTrack);
       const startSec = Math.max(0, Number(body.startSec || 0) || 0);
+      const cleanQueue = Array.isArray(body.queue)
+        ? body.queue
+            .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object' && (item as Record<string, unknown>).title))
+            .slice(0, 150)
+            .map(sanitizeTrackSnapshot)
+        : [];
       const result = await playTrackOnHardwareZone({ zoneId, track, startSec });
+      const coordId = result.zone.coordinatorId || result.zone.id;
+      if (typeof body.shuffle === 'boolean' || typeof body.repeat === 'boolean') {
+        const prevMode = activeQueueModeByCoordinatorId.get(coordId) || {
+          shuffle: false,
+          repeat: false,
+        };
+        const nextMode = {
+          shuffle: typeof body.shuffle === 'boolean' ? body.shuffle : prevMode.shuffle,
+          repeat: typeof body.repeat === 'boolean' ? body.repeat : prevMode.repeat,
+        };
+        activeQueueModeByCoordinatorId.set(coordId, nextMode);
+        const curSess = activeTrackByCoordinatorId.get(coordId);
+        if (curSess) {
+          curSess.shuffle = nextMode.shuffle;
+          curSess.repeat = nextMode.repeat;
+        }
+      }
+      if (cleanQueue.length > 0) {
+        activeQueueByCoordinatorId.set(coordId, cleanQueue);
+      } else if (!activeQueueByCoordinatorId.get(coordId)?.length) {
+        activeQueueByCoordinatorId.set(coordId, [track]);
+      }
       sendJson(res, 200, { ok: true, ...result });
       return true;
     }
@@ -1478,7 +1928,25 @@ export async function handleAudioZonesRequest(
       const action = String(body.action || '').trim().toLowerCase();
       const zone = await resolveZoneOrCoordinator(zoneId, true);
 
-      if (zone.kind === 'devialet' && (action === 'play' || action === 'pause')) {
+      const coordId = zone.coordinatorId || zone.id;
+      if (action === 'mode') {
+        const prevMode = activeQueueModeByCoordinatorId.get(coordId) || {
+          shuffle: false,
+          repeat: false,
+        };
+        const nextMode = {
+          shuffle: typeof body.shuffle === 'boolean' ? body.shuffle : prevMode.shuffle,
+          repeat: typeof body.repeat === 'boolean' ? body.repeat : prevMode.repeat,
+        };
+        activeQueueModeByCoordinatorId.set(coordId, nextMode);
+        const curSess = activeTrackByCoordinatorId.get(coordId);
+        if (curSess) {
+          curSess.shuffle = nextMode.shuffle;
+          curSess.repeat = nextMode.repeat;
+        }
+        sendJson(res, 200, { ok: true, zone, mode: nextMode });
+        return true;
+      } else if (zone.kind === 'devialet' && (action === 'play' || action === 'pause')) {
         await httpRequestText({
           ip: zone.ip,
           port: 80,
@@ -1487,6 +1955,11 @@ export async function handleAudioZonesRequest(
           headers: { 'Content-Type': 'application/json' },
           body: '{}',
         });
+        const curSess = activeTrackByCoordinatorId.get(coordId);
+        if (curSess) {
+          curSess.pausedByUser = action === 'pause';
+          if (action === 'play') ensureAutoAdvanceTimerStarted();
+        }
       } else if (action === 'play') {
         await sendSoapAction({
           ip: zone.ip,
@@ -1495,26 +1968,51 @@ export async function handleAudioZonesRequest(
           serviceUrn: AV_TRANSPORT_URN,
           action: 'Play',
           args: { InstanceID: 0, Speed: 1 },
+          timeoutMs: 10_000,
         });
+        const curSess = activeTrackByCoordinatorId.get(coordId);
+        if (curSess) {
+          curSess.pausedByUser = false;
+          ensureAutoAdvanceTimerStarted();
+        }
       } else if (action === 'pause') {
-        await sendSoapAction({
-          ip: zone.ip,
-          port: zone.port,
-          controlPath: zone.avTransportPath,
-          serviceUrn: AV_TRANSPORT_URN,
-          action: 'Pause',
-          args: { InstanceID: 0 },
-        });
+        const curSess = activeTrackByCoordinatorId.get(coordId);
+        if (curSess) {
+          curSess.pausedByUser = true;
+        }
+        try {
+          await sendSoapAction({
+            ip: zone.ip,
+            port: zone.port,
+            controlPath: zone.avTransportPath,
+            serviceUrn: AV_TRANSPORT_URN,
+            action: 'Pause',
+            args: { InstanceID: 0 },
+            timeoutMs: 8000,
+          });
+        } catch (err) {
+          // Sonos returns UPnP 701 ("Transition not available") when already STOPPED/PAUSED — treat as idempotent OK
+          if (!(err instanceof Error && /code=701\b/i.test(err.message))) {
+            throw err;
+          }
+        }
       } else if (action === 'stop') {
-        await sendSoapAction({
-          ip: zone.ip,
-          port: zone.port,
-          controlPath: zone.avTransportPath,
-          serviceUrn: AV_TRANSPORT_URN,
-          action: 'Stop',
-          args: { InstanceID: 0 },
-        });
-        activeTrackByCoordinatorId.delete(zone.id);
+        activeTrackByCoordinatorId.delete(coordId);
+        try {
+          await sendSoapAction({
+            ip: zone.ip,
+            port: zone.port,
+            controlPath: zone.avTransportPath,
+            serviceUrn: AV_TRANSPORT_URN,
+            action: 'Stop',
+            args: { InstanceID: 0 },
+            timeoutMs: 8000,
+          });
+        } catch (err) {
+          if (!(err instanceof Error && /code=701\b/i.test(err.message))) {
+            throw err;
+          }
+        }
       } else if (action === 'seek') {
         const positionSec = Math.max(0, Number(body.positionSec || 0) || 0);
         await sendSoapAction({
@@ -1524,6 +2022,7 @@ export async function handleAudioZonesRequest(
           serviceUrn: AV_TRANSPORT_URN,
           action: 'Seek',
           args: { InstanceID: 0, Unit: 'REL_TIME', Target: formatHhMmSs(positionSec) },
+          timeoutMs: 8000,
         });
         zone.elapsedSec = Math.floor(positionSec);
       } else {
@@ -1546,6 +2045,36 @@ export async function handleAudioZonesRequest(
       const hasVol = typeof body.volume === 'number' && Number.isFinite(body.volume);
       const hasMute = typeof body.muted === 'boolean';
       const targetVol = hasVol ? Math.max(0, Math.min(100, Math.round(body.volume as number))) : null;
+      const effectiveMuted: boolean | null = hasMute
+        ? Boolean(body.muted)
+        : targetVol !== null && targetVol > 0 && zone.muted
+          ? false
+          : null;
+
+      const applySingleUpnpVolume = async () => {
+        if (targetVol !== null) {
+          await sendSoapAction({
+            ip: zone.ip,
+            port: zone.port,
+            controlPath: zone.renderingControlPath,
+            serviceUrn: RENDERING_CONTROL_URN,
+            action: 'SetVolume',
+            args: { InstanceID: 0, Channel: 'Master', DesiredVolume: targetVol },
+          });
+          zone.volume = targetVol;
+        }
+        if (effectiveMuted !== null) {
+          await sendSoapAction({
+            ip: zone.ip,
+            port: zone.port,
+            controlPath: zone.renderingControlPath,
+            serviceUrn: RENDERING_CONTROL_URN,
+            action: 'SetMute',
+            args: { InstanceID: 0, Channel: 'Master', DesiredMute: effectiveMuted ? 1 : 0 },
+          });
+          zone.muted = effectiveMuted;
+        }
+      };
 
       if (zone.kind === 'devialet') {
         if (targetVol !== null) {
@@ -1559,63 +2088,47 @@ export async function handleAudioZonesRequest(
           });
           zone.volume = targetVol;
         }
-        if (hasMute) {
+        if (effectiveMuted !== null) {
           await httpRequestText({
             ip: zone.ip,
             port: 80,
-            path: `/ipcontrol/v1/groups/current/sources/current/playback/${body.muted ? 'mute' : 'unmute'}`,
+            path: `/ipcontrol/v1/groups/current/sources/current/playback/${effectiveMuted ? 'mute' : 'unmute'}`,
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: '{}',
           });
-          zone.muted = Boolean(body.muted);
+          zone.muted = effectiveMuted;
         }
       } else if (isGroupVolume && zone.kind === 'sonos' && zone.groupMemberIds.length > 1) {
-        if (targetVol !== null) {
-          await sendSoapAction({
-            ip: zone.ip,
-            port: zone.port,
-            controlPath: '/MediaRenderer/GroupRenderingControl/Control',
-            serviceUrn: GROUP_RENDERING_URN,
-            action: 'SetGroupVolume',
-            args: { InstanceID: 0, DesiredVolume: targetVol },
-          });
-          zone.volume = targetVol;
-        }
-        if (hasMute) {
-          await sendSoapAction({
-            ip: zone.ip,
-            port: zone.port,
-            controlPath: '/MediaRenderer/GroupRenderingControl/Control',
-            serviceUrn: GROUP_RENDERING_URN,
-            action: 'SetGroupMute',
-            args: { InstanceID: 0, DesiredMute: body.muted ? 1 : 0 },
-          });
-          zone.muted = Boolean(body.muted);
+        try {
+          if (targetVol !== null) {
+            await sendSoapAction({
+              ip: zone.ip,
+              port: zone.port,
+              controlPath: '/MediaRenderer/GroupRenderingControl/Control',
+              serviceUrn: GROUP_RENDERING_URN,
+              action: 'SetGroupVolume',
+              args: { InstanceID: 0, DesiredVolume: targetVol },
+            });
+            zone.volume = targetVol;
+          }
+          if (effectiveMuted !== null) {
+            await sendSoapAction({
+              ip: zone.ip,
+              port: zone.port,
+              controlPath: '/MediaRenderer/GroupRenderingControl/Control',
+              serviceUrn: GROUP_RENDERING_URN,
+              action: 'SetGroupMute',
+              args: { InstanceID: 0, DesiredMute: effectiveMuted ? 1 : 0 },
+            });
+            zone.muted = effectiveMuted;
+          }
+        } catch {
+          // If group topology changed between polls, fall back to direct RenderingControl on the target zone
+          await applySingleUpnpVolume();
         }
       } else {
-        if (targetVol !== null) {
-          await sendSoapAction({
-            ip: zone.ip,
-            port: zone.port,
-            controlPath: zone.renderingControlPath,
-            serviceUrn: RENDERING_CONTROL_URN,
-            action: 'SetVolume',
-            args: { InstanceID: 0, Channel: 'Master', DesiredVolume: targetVol },
-          });
-          zone.volume = targetVol;
-        }
-        if (hasMute) {
-          await sendSoapAction({
-            ip: zone.ip,
-            port: zone.port,
-            controlPath: zone.renderingControlPath,
-            serviceUrn: RENDERING_CONTROL_URN,
-            action: 'SetMute',
-            args: { InstanceID: 0, Channel: 'Master', DesiredMute: body.muted ? 1 : 0 },
-          });
-          zone.muted = Boolean(body.muted);
-        }
+        await applySingleUpnpVolume();
       }
 
       sendJson(res, 200, { ok: true, zone });

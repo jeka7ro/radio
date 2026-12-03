@@ -1425,7 +1425,7 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
     setMusicVolume(clamped);
     setIsMusicMuted(clamped === 0);
     const hwZone = getActiveHardwareZone();
-    if (hwZone && activeMusicBackendRef.current === 'zone') {
+    if (hwZone) {
       void setAudioZoneVolume(hwZone.id, Math.round(clamped * 100), {
         group: hwZone.groupMemberIds.length > 1,
       }).catch(() => {});
@@ -1438,15 +1438,17 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
   }, []);
 
   const handleToggleMusicMute = useCallback(() => {
+    const hwZone = getActiveHardwareZone();
+    if (hwZone) {
+      const next = !hwZone.muted;
+      setIsMusicMuted(next);
+      void setAudioZoneMute(hwZone.id, next, {
+        group: hwZone.groupMemberIds.length > 1,
+      }).catch(() => {});
+      return;
+    }
     setIsMusicMuted((prev) => {
       const next = !prev;
-      const hwZone = getActiveHardwareZone();
-      if (hwZone && activeMusicBackendRef.current === 'zone') {
-        void setAudioZoneMute(hwZone.id, next, {
-          group: hwZone.groupMemberIds.length > 1,
-        }).catch(() => {});
-        return next;
-      }
       setYoutubeMusicVolume(musicVolume, next);
       if (musicAudioRef.current) {
         musicAudioRef.current.volume = next ? 0 : musicVolume;
@@ -1464,6 +1466,11 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
       const curElapsed = Math.max(0, Math.floor(musicElapsedSecRef.current || 0));
 
       setActiveAudioZoneId(nextZoneId);
+      const nextHwZone = getActiveHardwareZone();
+      if (nextHwZone) {
+        setMusicVolume(Math.max(0, Math.min(1, nextHwZone.volume / 100)));
+        setIsMusicMuted(Boolean(nextHwZone.muted));
+      }
       if (prevHwZone && prevHwZone.id !== nextZoneId && prevWasZone) {
         void sendAudioZoneTransport(prevHwZone.id, 'pause').catch(() => {});
       }
@@ -1542,6 +1549,12 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
       if (!curHw) return;
       void pollAudioZoneState(curHw.id).then((live) => {
         if (!live || activeMusicBackendRef.current !== 'zone') return;
+        if (typeof live.volume === 'number' && Number.isFinite(live.volume)) {
+          setMusicVolume(Math.max(0, Math.min(1, live.volume / 100)));
+        }
+        if (typeof live.muted === 'boolean') {
+          setIsMusicMuted(live.muted);
+        }
         if (live.signalPath) setActiveAudioSignalPath(live.signalPath);
         if (typeof live.elapsedSec === 'number' && live.elapsedSec >= 0) {
           musicElapsedSecRef.current = live.elapsedSec;
@@ -2540,7 +2553,28 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
     watchProgressMap
   );
   useEffect(() => {
-    watchProgressMapRef.current = watchProgressMap;
+    // Never overwrite a newer in-flight playback entry in watchProgressMapRef with stale React state
+    const curRef = watchProgressMapRef.current || {};
+    let needsMerge = false;
+    for (const [k, rv] of Object.entries(curRef)) {
+      const sv = watchProgressMap[k];
+      if (!sv || (rv?.updatedAt || 0) > (sv?.updatedAt || 0)) {
+        needsMerge = true;
+        break;
+      }
+    }
+    if (!needsMerge) {
+      watchProgressMapRef.current = watchProgressMap;
+      return;
+    }
+    const merged: Record<string, VodWatchProgressEntry> = { ...watchProgressMap };
+    for (const [k, rv] of Object.entries(curRef)) {
+      const sv = merged[k];
+      if (!sv || (rv?.updatedAt || 0) > (sv?.updatedAt || 0)) {
+        merged[k] = rv;
+      }
+    }
+    watchProgressMapRef.current = merged;
   }, [watchProgressMap]);
   const [savedVodItems, setSavedVodItems] = useState<CinemetaItem[]>(() =>
     loadSavedVodItems(loadActiveProfileId())
@@ -2549,6 +2583,14 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
   savedVodItemsRef.current = savedVodItems;
   const handleFocusVodItemRef = useRef<(item: CinemetaItem, isHeroBannerPreload?: boolean) => void>(() => { });
   const lastFocusedVodItemRef = useRef<CinemetaItem | null>(null);
+  const lastPlaybackTimeRef = useRef<{
+    vodId?: string;
+    season?: number;
+    episode?: number;
+    cur: number;
+    dur: number;
+  } | null>(null);
+  const flushPlaybackOnCloseRef = useRef<() => void>(() => {});
 
   const activeProfileIdRef = useRef<string>(activeProfileId);
   activeProfileIdRef.current = activeProfileId;
@@ -2894,6 +2936,10 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
   );
   const [selectedSeason, setSelectedSeason] = useState<number>(1);
   const [selectedEpisode, setSelectedEpisode] = useState<number>(1);
+  const selectedSeasonRef = useRef<number>(selectedSeason);
+  selectedSeasonRef.current = selectedSeason;
+  const selectedEpisodeRef = useRef<number>(selectedEpisode);
+  selectedEpisodeRef.current = selectedEpisode;
   const [resumeStartSeconds, setResumeStartSeconds] = useState<number>(0);
   const [pendingResumePromptSec, setPendingResumePromptSec] = useState<
     number | null
@@ -4648,6 +4694,7 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
           hideVodOsd();
           return;
         }
+        flushPlaybackOnCloseRef.current();
         setIsPlayingVod(false);
         setIsInfoSheetOpen(false);
         setIsFallbackSourcePickerOpen(false);
@@ -4996,6 +5043,10 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
           e.stopPropagation();
           const epNum = Number(focusedEpisode.getAttribute('data-episode-num')) || selectedEpisode;
           const sNum = Number(focusedEpisode.getAttribute('data-season-num')) || selectedSeason;
+          if (isPlayingVodRef.current) {
+            flushPlaybackOnCloseRef.current();
+          }
+          lastPlaybackTimeRef.current = null;
           userSelectedFlTorrentIdRef.current = null;
           setSelectedSeason(sNum);
           setSelectedEpisode(epNum);
@@ -5179,8 +5230,12 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
       }
 
       // If user is typing inside <input>, allow escaping with Up/Down or Left/Right at text boundaries
+      // (Never blur <input type="range"> on Left/Right so Sonos volume sliders work cleanly with TV remotes!)
       if (isInputFocused) {
         const inp = document.activeElement as HTMLInputElement | null;
+        if (inp?.type === 'range' && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+          return;
+        }
         const val = String(inp?.value || '');
         if (e.key === 'ArrowLeft' && val.length > 0 && (inp?.selectionStart ?? 0) > 0) {
           return;
@@ -6040,6 +6095,19 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
         wakeVodOsd();
       }
 
+      // Let focused range sliders (e.g. Sonos volume) handle ArrowLeft/ArrowRight natively
+      if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+        const activeSliderEl = document.activeElement as HTMLElement | null;
+        if (
+          activeSliderEl &&
+          ((activeSliderEl.tagName === 'INPUT' &&
+            (activeSliderEl as HTMLInputElement).type === 'range') ||
+            activeSliderEl.getAttribute('role') === 'slider')
+        ) {
+          return;
+        }
+      }
+
       // Lampa 2D Spatial D-Pad Navigation for TV Remote Arrows across Catalog, Drawers, Portaled Modals & VOD Player
       if (
         e.key === 'ArrowRight' ||
@@ -6048,6 +6116,7 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
         e.key === 'ArrowUp'
       ) {
         const portaledOverlayRoot =
+          document.querySelector<HTMLElement>('[data-audio-zones-modal="true"]') ||
           document.querySelector<HTMLElement>('[data-weather-modal="true"]') ||
           (isSubFinderOpen ? document.querySelector<HTMLElement>('[data-sub-finder-modal="true"]') : null) ||
           (isDownloadModalOpen ? document.querySelector<HTMLElement>('[data-download-modal="true"]') : null) ||
@@ -8391,6 +8460,10 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
       setIsDirectStreamLoading(true);
       setResolvedDirectStream(null);
       setResolvedFileListStream(null);
+      if (isPlayingVodRef.current) {
+        flushPlaybackOnCloseRef.current();
+      }
+      lastPlaybackTimeRef.current = null;
       setActiveVodItem(normalizedItem);
       setIsSidebarOpen(false);
       setIsPlayingVod(autoPlayImmediately);
@@ -8723,6 +8796,10 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
         if (playerStatus === 'playing' || playerStatus === 'loading') {
           stopRadio();
         }
+        if (isPlayingVodRef.current) {
+          flushPlaybackOnCloseRef.current();
+        }
+        lastPlaybackTimeRef.current = null;
         userSelectedFlTorrentIdRef.current = null;
         const targetSeason = typeof seasonNum === 'number' ? seasonNum : selectedSeason;
         setSelectedSeason(targetSeason);
@@ -12206,8 +12283,6 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
     selectedSeason,
   ]);
 
-  const lastPlaybackTimeRef = useRef<{ cur: number; dur: number } | null>(null);
-
   const updateWatchProgress = useCallback(
     (
       item: CinemetaItem,
@@ -12368,15 +12443,21 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
       const cleanMap = deduplicateProgressMap(next);
       watchProgressMapRef.current = cleanMap;
       const isStillPlaying = typeof forcePlayingState === 'boolean' ? forcePlayingState : isPlayingVodRef.current;
+      const episodeChanged = Boolean(
+        existing &&
+          mergedItem.type === 'series' &&
+          (existing.season !== season || existing.episode !== episode)
+      );
       saveWatchProgressMap(cleanMap, activeProfileId, {
-        immediateCloud: Boolean(immediateCloud) || !isStillPlaying,
+        immediateCloud: Boolean(immediateCloud) || !isStillPlaying || episodeChanged,
         changedKey: canonicalKey,
       });
       if (
         !isStillPlaying ||
         !isPlayingVodRef.current ||
         isEpisodesDrawerOpenRef.current ||
-        !existing?.isPlayingNow
+        !existing?.isPlayingNow ||
+        episodeChanged
       ) {
         setWatchProgressMap(cleanMap);
       }
@@ -12394,20 +12475,31 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
   );
 
   const flushPlaybackOnClose = useCallback(() => {
-    if (activeVodItem && lastPlaybackTimeRef.current) {
-      const { cur, dur } = lastPlaybackTimeRef.current;
-      if (cur > 1) {
-        updateWatchProgress(
-          activeVodItem,
-          selectedSeason,
-          selectedEpisode,
-          cur,
-          dur,
-          false // forcePlayingState = false
-        );
+    const snap = lastPlaybackTimeRef.current;
+    if (activeVodItem && snap && snap.cur > 1) {
+      if (snap.vodId && snap.vodId !== activeVodItem.id) {
+        return;
       }
+      const flushSeason =
+        typeof snap.season === 'number' && snap.season > 0
+          ? snap.season
+          : selectedSeasonRef.current;
+      const flushEpisode =
+        typeof snap.episode === 'number' && snap.episode > 0
+          ? snap.episode
+          : selectedEpisodeRef.current;
+      updateWatchProgress(
+        activeVodItem,
+        flushSeason,
+        flushEpisode,
+        snap.cur,
+        snap.dur,
+        false, // forcePlayingState = false
+        true // immediateCloud = true
+      );
     }
-  }, [activeVodItem, selectedSeason, selectedEpisode, updateWatchProgress]);
+  }, [activeVodItem, updateWatchProgress]);
+  flushPlaybackOnCloseRef.current = flushPlaybackOnClose;
 
   const handleCloseVodPlayerBack = useCallback(() => {
     const now = Date.now();
@@ -12439,6 +12531,7 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
     isMobileChromeHiddenRef.current = false;
     scrollDeltaAccumRef.current = 0;
     lastMainScrollTopRef.current = 0;
+    flushPlaybackOnClose();
     setIsMobileChromeHidden(false);
     setIsPlayingVod(false);
     setIsInfoSheetOpen(false);
@@ -12509,17 +12602,61 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
         }
         next[k] = v;
       }
-      const effCurTime =
-        lastPlaybackTimeRef.current?.cur && lastPlaybackTimeRef.current.cur > 1
-          ? Math.max(cur.currentTime || 0, lastPlaybackTimeRef.current.cur)
-          : cur.currentTime;
+      const liveSeason = selectedSeasonRef.current;
+      const liveEpisode = selectedEpisodeRef.current;
+      const liveEpKey = `S${liveSeason}E${liveEpisode}`;
+      const snap = lastPlaybackTimeRef.current;
+      const snapMatchesCurrent = Boolean(
+        snap &&
+          snap.cur > 1 &&
+          (!snap.vodId || snap.vodId === activeVodItem.id) &&
+          (activeVodItem.type !== 'series' ||
+            (snap.season === liveSeason && snap.episode === liveEpisode))
+      );
+      const curMatchesLiveEp =
+        activeVodItem.type !== 'series' ||
+        (cur.season === liveSeason && cur.episode === liveEpisode);
+      const existingLiveEp = cur.episodeProgressMap?.[liveEpKey];
+      const effCurTime = snapMatchesCurrent
+        ? Math.floor(snap!.cur)
+        : curMatchesLiveEp
+          ? cur.currentTime
+          : existingLiveEp?.currentTime || 0;
+      const effDur =
+        snapMatchesCurrent && snap!.dur > 60
+          ? Math.floor(snap!.dur)
+          : existingLiveEp?.duration && existingLiveEp.duration > 60
+            ? existingLiveEp.duration
+            : cur.duration || estimatedDur;
+      const nowMs = Date.now();
+      const nextEpMap: Record<string, EpisodeProgress> = {
+        ...(cur.episodeProgressMap || {}),
+      };
+      if (effCurTime > 1) {
+        const isDoneNow = effDur > 60 && effCurTime >= effDur * 0.85;
+        const nextEpWatched = isDoneNow
+          ? true
+          : effCurTime >= 15
+            ? false
+            : existingLiveEp?.isWatched;
+        nextEpMap[liveEpKey] = {
+          currentTime: effCurTime,
+          duration: effDur,
+          updatedAt: nowMs,
+          ...(typeof nextEpWatched === 'boolean' ? { isWatched: nextEpWatched } : {}),
+        };
+      }
       next[activeId] = {
         ...cur,
+        season: liveSeason,
+        episode: liveEpisode,
         currentTime: effCurTime,
+        duration: effDur,
+        episodeProgressMap: nextEpMap,
         deviceName: curDevName,
         deviceId: curDevId,
         isPlayingNow: playing,
-        updatedAt: Date.now(),
+        updatedAt: nowMs,
       };
       const cleanNext = deduplicateProgressMap(next);
       watchProgressMapRef.current = cleanNext;
@@ -12702,7 +12839,11 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
         Object.keys(local).length > 0 &&
         lastSyncedProgressHashRef.current[currentProf] !== bodyStr;
       const servedByLocalNode =
-        typeof window !== 'undefined' && window.location.port === '8769';
+        typeof window !== 'undefined' &&
+        (window.location.port === '8769' ||
+          /\.(lhr\.life|trycloudflare\.com|serveousercontent\.com)$/i.test(
+            window.location.hostname
+          ));
       const freshSuffix = force || fromVisibility ? '&fresh=1' : '';
       fetch(`/api/tv-progress?profileId=${cleanProf}${freshSuffix}`, {
         ...(progressDirty
@@ -14061,7 +14202,9 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
           .then((meta) => {
             if (!meta?.posterUrl) return;
             setWatchProgressMap((prev) => {
-              const cur = prev[id];
+              const latestRef = watchProgressMapRef.current;
+              const baseMap = latestRef && Object.keys(latestRef).length > 0 ? latestRef : prev;
+              const cur = baseMap[id];
               if (!cur) return prev;
               if (
                 cur.item.poster === meta.posterUrl &&
@@ -14070,7 +14213,7 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                 return prev;
               }
               const next: Record<string, VodWatchProgressEntry> = {
-                ...prev,
+                ...baseMap,
                 [id]: {
                   ...cur,
                   item: {
@@ -14084,7 +14227,8 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                   },
                 },
               };
-              saveWatchProgressMap(next, activeProfileId);
+              watchProgressMapRef.current = next;
+              saveWatchProgressMap(next, activeProfileId, { skipCloud: true });
               return next;
             });
           })
@@ -14112,10 +14256,12 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                 .then((d) => {
                   const meta = d?.meta;
                   setWatchProgressMap((prev) => {
-                    const cur = prev[id];
+                    const latestRef = watchProgressMapRef.current;
+                    const baseMap = latestRef && Object.keys(latestRef).length > 0 ? latestRef : prev;
+                    const cur = baseMap[id];
                     if (!cur) return prev;
                     const next: Record<string, VodWatchProgressEntry> = {
-                      ...prev,
+                      ...baseMap,
                       [id]: {
                         ...cur,
                         item: {
@@ -14133,7 +14279,8 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                         },
                       },
                     };
-                    saveWatchProgressMap(next, activeProfileId);
+                    watchProgressMapRef.current = next;
+                    saveWatchProgressMap(next, activeProfileId, { skipCloud: true });
                     return next;
                   });
                 });
@@ -14172,7 +14319,9 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                 : 5400;
 
             setWatchProgressMap((prev) => {
-              const cur = prev[id];
+              const latestRef = watchProgressMapRef.current;
+              const baseMap = latestRef && Object.keys(latestRef).length > 0 ? latestRef : prev;
+              const cur = baseMap[id];
               if (!cur) return prev;
               const isRuEntry =
                 isRussianVodItem(cur.item) ||
@@ -14202,7 +14351,7 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                 : meta.background || healedItem.background;
               healedItem.imdbRating = meta.imdbRating || healedItem.imdbRating;
               const next: Record<string, VodWatchProgressEntry> = {
-                ...prev,
+                ...baseMap,
                 [id]: {
                   ...cur,
                   item: healedItem,
@@ -14217,7 +14366,8 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                         : cur.duration,
                 },
               };
-              saveWatchProgressMap(next, activeProfileId);
+              watchProgressMapRef.current = next;
+              saveWatchProgressMap(next, activeProfileId, { skipCloud: true });
               return next;
             });
           })
@@ -14240,12 +14390,19 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
       );
     }
     if (entry.currentTime <= 5) return null;
+    const isSeries = entry.item.type === 'series';
+    const epOwnDur =
+      isSeries && entry.season && entry.episode
+        ? entry.episodeProgressMap?.[`S${entry.season}E${entry.episode}`]?.duration || 0
+        : 0;
     const rawDur =
-      entry.duration && entry.duration > 60
-        ? entry.duration
-        : entry.item.type === 'series'
-          ? 2700
-          : 5400;
+      epOwnDur > 60
+        ? epOwnDur
+        : entry.duration && entry.duration > 60
+          ? entry.duration
+          : isSeries
+            ? 2700
+            : 5400;
     const totalDur =
       entry.currentTime >= rawDur
         ? Math.ceil((entry.currentTime + 600) / 900) * 900
@@ -14254,7 +14411,6 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
       100,
       Math.max(4, Math.round((entry.currentTime / totalDur) * 100))
     );
-    const isSeries = entry.item.type === 'series';
 
     return (
       <div className="absolute inset-x-0 bottom-0 z-10 pt-10 pb-2 px-2.5 bg-gradient-to-t from-black/95 via-black/75 to-transparent flex flex-col gap-1.5">
@@ -16670,15 +16826,29 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                             setActiveSubCues([]);
                           }}
                           onTimeUpdate={(cur, dur, flushNow) => {
-                            lastPlaybackTimeRef.current = { cur, dur };
+                            lastPlaybackTimeRef.current = {
+                              vodId: activeVodItem.id,
+                              season: selectedSeason,
+                              episode: selectedEpisode,
+                              cur,
+                              dur,
+                            };
                             const prevEntry = findWatchProgressEntry(
                               watchProgressMapRef.current,
                               activeVodItem
                             );
                             const prevCur = prevEntry?.currentTime || 0;
+                            const epChanged =
+                              activeVodItem.type === 'series' &&
+                              Boolean(
+                                !prevEntry ||
+                                  prevEntry.season !== selectedSeason ||
+                                  prevEntry.episode !== selectedEpisode
+                              );
                             if (
                               cur > 1 &&
                               (flushNow ||
+                                epChanged ||
                                 !prevEntry?.isPlayingNow ||
                                 Math.abs(cur - prevCur) >= 4)
                             ) {
@@ -16689,7 +16859,7 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                                 cur,
                                 dur,
                                 undefined,
-                                Boolean(flushNow)
+                                Boolean(flushNow || epChanged)
                               );
                             }
 
@@ -17049,15 +17219,29 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                             setActiveSubCues([]);
                           }}
                           onTimeUpdate={(cur, dur, flushNow) => {
-                            lastPlaybackTimeRef.current = { cur, dur };
+                            lastPlaybackTimeRef.current = {
+                              vodId: activeVodItem.id,
+                              season: selectedSeason,
+                              episode: selectedEpisode,
+                              cur,
+                              dur,
+                            };
                             const prevEntry = findWatchProgressEntry(
                               watchProgressMapRef.current,
                               activeVodItem
                             );
                             const prevCur = prevEntry?.currentTime || 0;
+                            const epChanged =
+                              activeVodItem.type === 'series' &&
+                              Boolean(
+                                !prevEntry ||
+                                  prevEntry.season !== selectedSeason ||
+                                  prevEntry.episode !== selectedEpisode
+                              );
                             if (
                               cur > 1 &&
                               (flushNow ||
+                                epChanged ||
                                 !prevEntry?.isPlayingNow ||
                                 Math.abs(cur - prevCur) >= 4)
                             ) {
@@ -17068,7 +17252,7 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                                 cur,
                                 dur,
                                 undefined,
-                                Boolean(flushNow)
+                                Boolean(flushNow || epChanged)
                               );
                             }
 

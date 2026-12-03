@@ -1726,7 +1726,7 @@ export function loadWatchProgressMap(
   }
 }
 
-const CLOUD_PROGRESS_MIN_INTERVAL_MS = 60_000;
+const CLOUD_PROGRESS_MIN_INTERVAL_MS = 25_000;
 const KEEPALIVE_SAFE_BYTE_LIMIT = 56_000;
 const lastCloudProgressPayloadByProf = new Map<string, string>();
 const lastCloudProgressSentAtByProf = new Map<string, number>();
@@ -1748,29 +1748,83 @@ function getUtf8ByteLength(str: string): number {
   return str.length * 2;
 }
 
+function requeueFailedCloudProgress(
+  cleanProf: string,
+  failedPayload: string,
+  deltaObj?: Record<string, VodWatchProgressEntry>
+): void {
+  if (lastCloudProgressPayloadByProf.get(cleanProf) === failedPayload) {
+    lastCloudProgressPayloadByProf.delete(cleanProf);
+  }
+  if (deltaObj && Object.keys(deltaObj).length > 0) {
+    const existing = pendingCloudProgressDeltaByProf.get(cleanProf) || {};
+    pendingCloudProgressDeltaByProf.set(cleanProf, {
+      ...deltaObj,
+      ...existing,
+    });
+  }
+}
+
 function dispatchCloudProgressPost(
   cleanProf: string,
   payload: string,
-  preferKeepalive = false
+  isUnloading = false,
+  deltaObj?: Record<string, VodWatchProgressEntry>
 ): void {
   if (lastCloudProgressPayloadByProf.get(cleanProf) === payload) return;
   lastCloudProgressPayloadByProf.set(cleanProf, payload);
   lastCloudProgressSentAtByProf.set(cleanProf, Date.now());
   pendingCloudProgressDeltaByProf.delete(cleanProf);
-  // Fetch spec rejects keepalive: true when payload > 64 KiB; guard strictly below 56 KiB!
-  const allowKeepalive =
-    preferKeepalive && getUtf8ByteLength(payload) <= KEEPALIVE_SAFE_BYTE_LIMIT;
-  const reqInit: RequestInit = {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: payload,
-    ...(allowKeepalive ? { keepalive: true } : {}),
+
+  const primaryUrl = `/api/tv-progress?profileId=${cleanProf}`;
+  const payloadBytes = getUtf8ByteLength(payload);
+  // Only use sendBeacon / keepalive during actual page unload / backgrounding (Chromium 68 / WebOS can drop normal keepalive fetches)
+  const allowKeepalive = isUnloading && payloadBytes <= KEEPALIVE_SAFE_BYTE_LIMIT;
+
+  const sendViaFetch = (url: string) => {
+    const reqInit: RequestInit = {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: payload,
+      ...(allowKeepalive ? { keepalive: true } : {}),
+    };
+    try {
+      fetch(url, reqInit)
+        .then((res) => {
+          if (!res.ok) {
+            requeueFailedCloudProgress(cleanProf, payload, deltaObj);
+          }
+        })
+        .catch(() => {
+          requeueFailedCloudProgress(cleanProf, payload, deltaObj);
+        });
+    } catch {
+      requeueFailedCloudProgress(cleanProf, payload, deltaObj);
+    }
   };
-  try {
-    fetch(`/api/tv-progress?profileId=${cleanProf}`, reqInit).catch(() => {});
-  } catch {
-    // ignore
+
+  if (
+    isUnloading &&
+    payloadBytes <= KEEPALIVE_SAFE_BYTE_LIMIT &&
+    typeof navigator !== 'undefined' &&
+    typeof navigator.sendBeacon === 'function'
+  ) {
+    let beaconSent = false;
+    try {
+      beaconSent = navigator.sendBeacon(
+        primaryUrl,
+        new Blob([payload], { type: 'application/json' })
+      );
+    } catch {
+      beaconSent = false;
+    }
+    if (!beaconSent) {
+      sendViaFetch(primaryUrl);
+    }
+  } else {
+    sendViaFetch(primaryUrl);
   }
+
   const servedByLocalNode =
     typeof window !== 'undefined' &&
     (window.location.port === '8769' ||
@@ -1778,12 +1832,27 @@ function dispatchCloudProgressPost(
         window.location.hostname
       ));
   if (isLocalHomeServer() && !servedByLocalNode) {
-    try {
-      fetch(`https://filmio.my/api/tv-progress?profileId=${cleanProf}`, reqInit).catch(
-        () => {}
-      );
-    } catch {
-      // ignore
+    const cloudUrl = `https://filmio.my/api/tv-progress?profileId=${cleanProf}`;
+    if (
+      isUnloading &&
+      payloadBytes <= KEEPALIVE_SAFE_BYTE_LIMIT &&
+      typeof navigator !== 'undefined' &&
+      typeof navigator.sendBeacon === 'function'
+    ) {
+      try {
+        if (
+          !navigator.sendBeacon(
+            cloudUrl,
+            new Blob([payload], { type: 'application/json' })
+          )
+        ) {
+          sendViaFetch(cloudUrl);
+        }
+      } catch {
+        sendViaFetch(cloudUrl);
+      }
+    } else {
+      sendViaFetch(cloudUrl);
     }
   }
 }
@@ -1799,10 +1868,11 @@ function ensureCloudProgressFlushListeners(): void {
         pendingCloudProgressTimerByProf.delete(cleanProf);
       }
       if (deltaMap && Object.keys(deltaMap).length > 0) {
-        dispatchCloudProgressPost(cleanProf, JSON.stringify(deltaMap), true);
+        dispatchCloudProgressPost(cleanProf, JSON.stringify(deltaMap), true, deltaMap);
       }
     }
   };
+  window.addEventListener('beforeunload', flushAllPending);
   window.addEventListener('pagehide', flushAllPending);
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') {
@@ -1857,7 +1927,7 @@ export function saveWatchProgressMap(
       window.clearTimeout(existingTimer);
       pendingCloudProgressTimerByProf.delete(cleanProf);
     }
-    dispatchCloudProgressPost(cleanProf, networkPayload, Boolean(changedKey));
+    dispatchCloudProgressPost(cleanProf, networkPayload, false, mergedDelta);
     return;
   }
 
@@ -1869,7 +1939,7 @@ export function saveWatchProgressMap(
       window.clearTimeout(existingTimer);
       pendingCloudProgressTimerByProf.delete(cleanProf);
     }
-    dispatchCloudProgressPost(cleanProf, networkPayload, Boolean(changedKey));
+    dispatchCloudProgressPost(cleanProf, networkPayload, false, mergedDelta);
     return;
   }
 
@@ -1883,7 +1953,7 @@ export function saveWatchProgressMap(
       pendingCloudProgressTimerByProf.delete(cleanProf);
       const queuedMap = pendingCloudProgressDeltaByProf.get(cleanProf);
       if (queuedMap && Object.keys(queuedMap).length > 0) {
-        dispatchCloudProgressPost(cleanProf, JSON.stringify(queuedMap), true);
+        dispatchCloudProgressPost(cleanProf, JSON.stringify(queuedMap), false, queuedMap);
       }
     }, waitMs);
     pendingCloudProgressTimerByProf.set(cleanProf, timerId);

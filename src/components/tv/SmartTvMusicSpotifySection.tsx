@@ -12,9 +12,11 @@ import {
   Loader2,
   Maximize2,
   Mic2,
+  Minus,
   Pause,
   PictureInPicture2,
   Play,
+  Plus,
   Radio,
   Repeat,
   Search,
@@ -523,6 +525,10 @@ export const SmartTvMusicSpotifySection: React.FC<
             (z) => z.id === audioZonesState.activeZoneId && z.online
           ) || null
         : null;
+    const effectiveVolume = activeHardwareZone
+      ? Math.max(0, Math.min(1, activeHardwareZone.volume / 100))
+      : volume;
+    const effectiveMuted = activeHardwareZone ? Boolean(activeHardwareZone.muted) : isMuted;
     const activeZoneDotColor = getSignalGradeColor(
       activeAudioSignalPath?.grade || activeHardwareZone?.signalPath?.grade
     );
@@ -3407,17 +3413,28 @@ export const SmartTvMusicSpotifySection: React.FC<
                 <Tv className="w-4 h-4" />
               </button>
 
-              <div className="hidden xl:flex items-center gap-1.5 pl-1">
+              <div className="hidden lg:flex items-center gap-1 pl-1">
                 <button
                   type="button"
                   onClick={onToggleMute}
+                  aria-label={effectiveMuted ? 'Activează sunetul' : 'Mute'}
                   className="w-8 h-8 rounded-full hover:bg-white/10 inline-flex items-center justify-center text-[#94a3b8] hover:text-white focus:outline-none cursor-pointer shrink-0"
+                  style={{ touchAction: 'manipulation' }}
                 >
-                  {isMuted || volume === 0 ? (
+                  {effectiveMuted || effectiveVolume === 0 ? (
                     <VolumeX className="w-4 h-4 text-rose-400" />
                   ) : (
                     <Volume2 className="w-4 h-4" />
                   )}
+                </button>
+                <button
+                  type="button"
+                  aria-label="Volum minus"
+                  onClick={() => onChangeVolume(Math.max(0, effectiveVolume - 0.05))}
+                  className="w-7 h-7 rounded-full hover:bg-white/10 inline-flex items-center justify-center text-[#94a3b8] hover:text-white focus:outline-none cursor-pointer shrink-0"
+                  style={{ touchAction: 'manipulation' }}
+                >
+                  <Minus className="w-3.5 h-3.5" />
                 </button>
                 <div
                   role="slider"
@@ -3425,7 +3442,7 @@ export const SmartTvMusicSpotifySection: React.FC<
                   aria-label="Volume"
                   aria-valuemin={0}
                   aria-valuemax={100}
-                  aria-valuenow={Math.round((isMuted ? 0 : volume) * 100)}
+                  aria-valuenow={Math.round((effectiveMuted ? 0 : effectiveVolume) * 100)}
                   onPointerDown={(e) => {
                     e.currentTarget.setPointerCapture?.(e.pointerId);
                     const rect = e.currentTarget.getBoundingClientRect();
@@ -3460,25 +3477,44 @@ export const SmartTvMusicSpotifySection: React.FC<
                   onKeyDown={(e) => {
                     if (e.key === 'ArrowRight') {
                       e.preventDefault();
-                      onChangeVolume(Math.min(1, volume + 0.1));
+                      e.stopPropagation();
+                      onChangeVolume(Math.min(1, effectiveVolume + 0.05));
                     } else if (e.key === 'ArrowLeft') {
                       e.preventDefault();
-                      onChangeVolume(Math.max(0, volume - 0.1));
+                      e.stopPropagation();
+                      onChangeVolume(Math.max(0, effectiveVolume - 0.05));
                     }
                   }}
-                  className="relative w-20 h-4 flex items-center cursor-pointer group focus:outline-none"
+                  className="relative w-20 h-7 flex items-center cursor-pointer group focus:outline-none"
+                  style={{ touchAction: 'none' }}
                 >
-                  <div className="w-full h-1 rounded-full bg-white/25 overflow-hidden">
+                  <div className="w-full h-1.5 rounded-full bg-white/25 overflow-hidden">
                     <div
-                      className="h-full bg-white group-hover:bg-[#60a5fa] group-focus:bg-[#60a5fa] rounded-full transition-colors"
-                      style={{ width: `${(isMuted ? 0 : volume) * 100}%` }}
+                      className={`h-full rounded-full transition-colors ${
+                        activeHardwareZone
+                          ? 'bg-[#D4A853] group-hover:bg-[#ebd08c]'
+                          : 'bg-white group-hover:bg-[#60a5fa] group-focus:bg-[#60a5fa]'
+                      }`}
+                      style={{ width: `${(effectiveMuted ? 0 : effectiveVolume) * 100}%` }}
                     />
                   </div>
                   <div
-                    className="pointer-events-none absolute w-3 h-3 rounded-full bg-white shadow -ml-1.5 opacity-0 group-hover:opacity-100 group-focus:opacity-100 transition-opacity"
-                    style={{ left: `${(isMuted ? 0 : volume) * 100}%` }}
+                    className="pointer-events-none absolute w-3.5 h-3.5 rounded-full bg-white shadow -ml-1.5 opacity-90 group-hover:opacity-100 group-focus:opacity-100 transition-opacity"
+                    style={{ left: `${(effectiveMuted ? 0 : effectiveVolume) * 100}%` }}
                   />
                 </div>
+                <button
+                  type="button"
+                  aria-label="Volum plus"
+                  onClick={() => onChangeVolume(Math.min(1, effectiveVolume + 0.05))}
+                  className="w-7 h-7 rounded-full hover:bg-white/10 inline-flex items-center justify-center text-[#94a3b8] hover:text-white focus:outline-none cursor-pointer shrink-0"
+                  style={{ touchAction: 'manipulation' }}
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                </button>
+                <span className="hidden xl:inline text-[11px] font-medium text-[#94a3b8] tabular-nums w-8 text-right shrink-0">
+                  {Math.round((effectiveMuted ? 0 : effectiveVolume) * 100)}%
+                </span>
               </div>
 
               <button

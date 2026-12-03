@@ -6,6 +6,468 @@ Acest fișier ține evidența tuturor modificărilor făcute în proiect, indife
 
 ---
 
+### 2026-12-03 17:52 — Fix Sincronizare Episoade Serial & Auto-Reparare Durată Progres (`continuitySync.mjs`, `SmartTvLampaViewCore.tsx`, `VodNativeHlsPlayer.tsx`)
+- **Autor:** Antigravity
+- **Ce:**
+  - În `src/shared/continuitySync.mjs` (`mergeTwoProgressEntries`): rezolvat bug-ul `Math.max(primary.duration, secondary.duration)` care corupea durata unui episod mai scurt cu durata maximă a unui alt episod din serial (ex. `Кстати S1:E113` 5859s corupt la 6787s → afișa 81% în loc de 93% văzut; `Dexter S1:E10` 2801s corupt la 3998s → afișa 68% în loc de 97%). Acum folosește durata proprie din `episodeProgressMap['S{s}E{e}']` și auto-repară intrările deja corupte din cloud.
+  - În `src/views/SmartTvLampaViewCore.tsx`: la schimbarea sezonului/episodului (`episodeChanged`), forțează flush imediat către cloud (`immediateCloud: true`) și actualizează instant UI-ul; în `renderWatchProgressBar`, preferă durata proprie a episodului activ; aliniat `servedByLocalNode` cu helper-ul de tunel/QNAP.
+  - În `src/components/tv/VodNativeHlsPlayer.tsx`: în `onEnded`, face flush imediat al episodului terminat (`100%`) către cloud înainte de a trece la `onNextEpisode()`.
+  - Adăugat test unitar TDD de regresie în `tests/continuitySync.test.ts` (70/70 PASS).
+- **De ce:** Utilizatorul a raportat că progresul serialelor (ex. `Кстати`) nu corespundea online și afișa 81% pe `S1:E113` în loc de progresul real.
+- **Fișiere:** `src/shared/continuitySync.mjs`, `src/views/SmartTvLampaViewCore.tsx`, `src/components/tv/VodNativeHlsPlayer.tsx`, `tests/continuitySync.test.ts`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-03 16:23 — Redesign Complet „Ieșire audio” (AudioZonesDrawer) după Apple HIG 2026 / Liquid Glass
+- **Autor:** Antigravity
+- **Ce:** Refăcut complet `src/components/hifi/AudioZonesDrawer.tsx` respectând strict ghidul `apple-design` (`sheets.md`, `liquid-glass.md`, `lists-and-tables.md`, `buttons.md`, `dark-mode.md`, `typography.md`):
+  - Sheet flotant Liquid Glass (`rounded-[32px]`, `apple-liquid-glass`, grabber pe mobil, închidere cu `Escape`, focus-visible pe tastatură).
+  - Eliminat cutiile suprapuse și bordurile agresive; toate dispozitivele (`Acest dispozitiv`, `Phantom Ultimate 108 dB`, `Living Room`, `Living Room 2` + `Adaugă boxă după IP…`) sunt reunite într-un singur container Apple **Inset Grouped List** cu separatoare hairline.
+  - Eliminat jargonul de sistem (`qnap-ts253be-native`), duplicarea numelui boxei în subtitlu și badge-urile microscopice `10px`; iconița circulară se aprinde în 24K Gold + bifă Apple (`Check`) doar pentru dispozitivul activ, iar controalele secundare (`Scanează rețeaua`, `Grupează`, `Night`) sunt capsule monocrome curate (`>= 34-44px`, `active:scale-95`).
+  - `SignalPathCard` rafinat cu etichete și contrast Apple Dark Mode (`>= 12px`, zero mov).
+- **De ce:** Fereastra anterioară nu respecta Apple Design Guidelines (cutii în cutii, accente concurente, mov, contrast slab `#8B95A5`, bordură punctată).
+- **Fișiere:** `src/components/hifi/AudioZonesDrawer.tsx`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-03 16:19 — Unificare 100% Auriu (`#D4A853`) în Filmio Hi-Fi (Eliminat Mov `#A78BFA` / `violet`)
+- **Autor:** Antigravity
+- **Ce:** Înlocuit toate accentele mov (`#A78BFA`, `#C4B5FD`, `violet-*`) cu paleta unitară 24K Gold (`#D4A853` / `#E8C476`) pe bara waveform de progres, ledul Signal Path Lossless Bit-Perfect, badge-ul Devialet `24/192` și iconițele FLAC din Explorer.
+- **De ce:** Întreaga identitate Filmio Hi-Fi este pe auriu (`#D4A853`), iar movul moștenit din schema veche Roon făcea notă discordantă.
+- **Fișiere:** `src/components/hifi/AudioZonesDrawer.tsx`, `src/components/hifi/RoonBottomBar.tsx`, `src/components/hifi/RoonNowPlayingView.tsx`, `src/components/hifi/HiFiArtistAlbumExplorer.tsx`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-03 16:17 — Eliminat Buton Duplicat „Înapoi” (`←`) din Antetul Desktop Filmio Hi-Fi
+- **Autor:** Antigravity
+- **Ce:** Eliminat butonul circular redundant `(←)` de lângă bara de căutare din header-ul `src/views/HiFiRoonView.tsx` (și importul orfan `ArrowLeft`), deoarece atât `RoonNowPlayingView` cât și `HiFiArtistAlbumExplorer` afișează deja propriul buton clar `← Înapoi`.
+- **De ce:** Pe Desktop apăreau două butoane de întoarcere (`←` și `← Înapoi`) unul sub altul.
+- **Fișiere:** `src/views/HiFiRoonView.tsx`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-03 16:12 — Player Complet Integrat în Fereastra Now Playing (Fără Bară Duplicată Jos)
+- **Autor:** Antigravity
+- **Ce:**
+  - În `src/components/hifi/RoonNowPlayingView.tsx`: integrat deck-ul complet de player direct în cardul principal Now Playing (`data-hifi-nowplaying-controls="true"`): bara waveform interactivă cu seek prin click/tastatură (`elapsedSec` / `durationSec`), controalele centrale de transport (`Shuffle`, `Anterior`, buton mare `Play / Pause`, `Următor`, `Repetă`) și slider-ul de precizie pentru volum.
+  - Adăugat o bară compactă de player integrată în fereastră și pe sub-tab-urile `Versuri`, `Artist & Album` și `Coadă`, astfel încât utilizatorul să aibă mereu controale directe în pagină.
+  - În `src/views/HiFiRoonView.tsx`: transmis toate props-urile de transport/progres către `RoonNowPlayingView`, ascuns `RoonBottomBar` cât timp pagina dedicată `Now Playing` este deschisă (`!activeExplorerTarget && tab === 'nowplaying'`) și ajustat padding-ul inferior al `<main>` pentru o încadrare curată.
+- **De ce:** Pe pagina dedicată Now Playing, controalele de player stăteau jos în bara globală în loc să fie integrate direct în fereastra de player.
+- **Fișiere:** `src/components/hifi/RoonNowPlayingView.tsx`, `src/views/HiFiRoonView.tsx`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-03 16:04 — Fix Timp Real, Durată și Bară Waveform pe Devialet Phantom (Stop Sărituri Înainte-Înapoi)
+- **Autor:** Antigravity
+- **Ce:**
+  - În `src/server/audioZonesServer.ts` (`hydrateZoneLiveState` pentru `kind === 'devialet'`): adăugat interogare paralelă UPnP `GetPositionInfo` + `GetTransportInfo` pe portul Devialet (`16500` `/Control/LibRygelRenderer/RygelAVTransport`) pentru a citi timpul real (`RelTime`) și durata reală (`TrackDuration`, ex. `4:38` în loc de `4:00` / `0:00`), actualizând și contoarele `active.sawPlaying` / `lastElapsedSec` / `lastDurationSec` pentru auto-advance pe Devialet.
+  - În `src/views/HiFiRoonView.tsx`: adăugat filtru anti-jitter pe sincronizarea `elapsedSec` din polling-ul hardware (nu mai sare niciodată înapoi cu 1–2s din cauza latenței de polling și nu mai resetează la `0:00` la un timeout tranzitoriu).
+- **De ce:** Pe Devialet `Phantom Ultimate 108 dB`, `hydrateZoneLiveState` returna `elapsedSec: 0, durationSec: 0`, făcând bara waveform să avanseze 2–3s și apoi să sară înapoi la `0:00` la fiecare 3.5s.
+- **Fișiere:** `src/server/audioZonesServer.ts`, `src/views/HiFiRoonView.tsx`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-03 15:57 — Buton „Scanează Sonos / Devialet” în Sidebar Zone Audio + Scanare Completă Subnet `/24` pe QNAP
+- **Autor:** Antigravity
+- **Ce:**
+  - Adăugat buton direct **„Scanează Sonos / Devialet”** (și iconița refresh în antetul `ZONE AUDIO`) în sidebar-ul `src/views/HiFiRoonView.tsx`, plus mesaj clar de progres/rezultat în `src/components/hifi/AudioZonesDrawer.tsx`.
+  - În `src/server/audioZonesServer.ts`: la scanare explicită (`forceRefresh = true`, `/api/audio-zones/list?refresh=1`), QNAP scanează paralel tot subnet-ul local `/24` (`2..254` în loturi de 48 × 550ms, ~2.8s total) pentru Devialet DOS2 (`/ipcontrol/v1/systems/current`), astfel încât boxele Devialet abia pornite sau în spatele routerelor care filtrează SSDP multicast sunt găsite automat fără a mai căuta manual IP-ul.
+  - Mărit timeout-ul `refreshAudioZones(true)` la `16s` în `src/services/audioZonesClient.ts`.
+- **De ce:** Utilizatorul a cerut un buton vizibil de Scan direct în Zona de Audio ca să descopere automat boxa Devialet fără a căuta IP-ul manual.
+- **Fișiere:** `src/server/audioZonesServer.ts`, `src/services/audioZonesClient.ts`, `src/views/HiFiRoonView.tsx`, `src/components/hifi/AudioZonesDrawer.tsx`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-03 15:40 — Eliminare Auto-Switch către Sonos (Rămâne Strict pe Dispozitivul Ales de Utilizator)
+- **Autor:** Antigravity
+- **Ce:**
+  - Eliminat definitiv `useEffect`-ul de auto-attach din `src/views/HiFiRoonView.tsx` (`didAutoAttachRef`) care muta automat ieșirea audio pe Sonos Living Room la fiecare încărcare/refresh al paginii `/hifi` atunci când Sonos avea o piesă în memorie.
+  - Migrat cheia de salvare în `src/services/audioZonesClient.ts` (`filmio_active_audio_zone_v2`, curățând vechea cheie `v1` suprascrisă automat), astfel încât implicit pornește pe **Acest dispozitiv** (`local`) și rămâne **strict** pe ultimul dispozitiv ales explicit de utilizator.
+- **De ce:** Utilizatorul a cerut explicit ca aplicația să nu mai sară singură pe Sonos by default și să rămână mereu pe dispozitivul ales de el.
+- **Fișiere:** `src/views/HiFiRoonView.tsx`, `src/services/audioZonesClient.ts`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-03 15:32 — Fix Coperți Lipsă pe Cardurile 25+ & Potrivire Inteligentă Metadate FLAC (VA / Deluxe / OST / 2-litere)
+- **Autor:** Antigravity
+- **Ce:**
+  - Eliminat limita artificială `.slice(0, 24)` din `src/components/hifi/FlacLibraryPanel.tsx` care bloca încărcarea coperților pentru toate albumele de după cardul #24 (acum se rezolvă progresiv toate cele 60–80 carduri cu 6 workeri concurenți, fără refetch pe ID-urile deja rezolvate).
+  - Extins `cleanReleaseAlbumTitle` și `pickVerifiedAlbumArtwork` (`src/services/musicEncyclopediaHelpers.ts`) să curețe sufixele `- Clean`, `- Deluxe Edition`, `- OST`, `- Special Edition` și să potrivească titlurile fără cratimă de tip `Nightwish Imaginaerum` sub `Various Artists` / `VA` / `Сборник`.
+  - În `src/server/musicLibraryServer.ts` și `src/services/hifiCatalogService.ts`: nu mai poluează interogările cu `"Various Artists"` / `"VA"`, permite fallback pe artiști de 2 litere (`LP`, `U2`) și adaugă fallback server-side pe **iTunes Album Search** (600×600, verificat strict anti-artist-greșit) când Deezer nu returnează copertă.
+- **De ce:** Utilizatorul a arătat captură cu cardurile de mai jos fără coperți (toate cele de după poziția 24, plus albume `Starboy - Clean`, `DS2 - Deluxe Edition`, `Nightwish Imaginaerum`, `LP - Lost On You`).
+- **Fișiere:** `src/components/hifi/FlacLibraryPanel.tsx`, `src/services/musicEncyclopediaHelpers.ts`, `src/server/musicLibraryServer.ts`, `src/services/hifiCatalogService.ts`, `tests/musicEncyclopedia.test.ts`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-03 15:27 — Catalog Rutor Hi-Res / FLAC + Import Magnet / .torrent (RuTracker) în Filmio Hi-Fi
+- **Autor:** Antigravity
+- **Ce:**
+  1. **Parser & Validator pur (`src/server/musicLibraryHelpers.ts`):**
+     - Adăugat `source?: 'filelist' | 'rutor' | 'magnet' | 'torrent'`, `infoHash`, `magnetUri` pe `FlacTorrentItem` și îmbunătățit `parseMusicTorrentRelease` pentru titluri cu `–`/`—` și `24-bit Hi-Res`.
+     - Exportat `parseRutorMusicRowsHtml` (ID negativ `-rutorId`) și `parseMagnetUriMetadata` (suport hex 40 caractere + Base32 32 caractere + sanitizare trackere).
+  2. **Backend QNAP (`src/server/musicLibraryServer.ts`, `src/server/audioZonesServer.ts`):**
+     - Integrat `searchRutorMusicTorrents` (categoria 2 Muzică `rutor.info`: 24-bit Hi-Res + FLAC, zero Cloudflare) în `GET /api/music-library/torrents/search?source=all|filelist|rutor`.
+     - Adăugat `POST /api/music-library/torrents/import` care acceptă orice link Magnet (ex. copiat din browser de pe RuTracker) sau fișier `.torrent` (până la 4 MB), deschide imediat lista de piese cu `dht: true` + trackere publice/RuTracker și permite atât streaming live (Bit-Perfect / Sonos 24/48 DSP / ARC 320k), cât și descărcare permanentă pe SSD-ul QNAP.
+     - Extins regex-urile rutelor de stream/cover/files și `audioZonesServer.ts` la ID-uri negative (`-?\d+`) pentru redare nativă pe Sonos/Devialet.
+  3. **Interfață Filmio Hi-Fi (`src/components/hifi/FlacLibraryPanel.tsx`, `src/services/musicLibraryClient.ts`):**
+     - Adăugat selector sursă `Toate / FileList / Rutor Hi-Res`, badge discret de sursă pe carduri și butonul `+ Magnet / .torrent` cu sheet inline (input 16px Safari-safe + încărcare fișier `.torrent`).
+  4. **Teste unitare (`tests/musicLibraryHelpers.test.ts`):** Acoperire completă pentru `parseRutorMusicRowsHtml` și `parseMagnetUriMetadata`.
+- **De ce:** `rutracker.org` este blocat automat de Cloudflare Challenge, astfel utilizatorul primește atât un catalog Hi-Res/FLAC automat suplimentar (Rutor, direct pe QNAP fără Cloudflare), cât și redare/salvare instant pentru orice link Magnet sau `.torrent` luat manual din browser de pe RuTracker.
+- **Fișiere:** `src/server/musicLibraryHelpers.ts`, `src/server/musicLibraryServer.ts`, `src/server/audioZonesServer.ts`, `src/services/musicLibraryClient.ts`, `src/components/hifi/FlacLibraryPanel.tsx`, `tests/musicLibraryHelpers.test.ts`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-03 15:05 — Iconiță Filmio Hi-Fi (Roon) Auriu Identică cu Filmio + Fix Complet Instalare PWA Chrome
+- **Autor:** Antigravity
+- **Ce:**
+  1. **Iconiță Filmio Hi-Fi Gold (identică geometric cu logo-ul Filmio, dar în 24K Gold):**
+     - Generat vectori + PNG-uri crisp `public/icons/hifi-512.svg`, `public/icons/hifi-192.svg`, `public/icons/hifi-favicon.svg`, `public/icons/hifi-512.png`, `public/icons/hifi-192.png`, `public/icons/hifi-180.png` (iOS) și `public/icons/hifi-maskable-512.png` (Android/Chrome maskable).
+     - Înlocuit badge-ul generic de disc din sidebar + header mobil din `src/views/HiFiRoonView.tsx` cu noua iconiță aurie `hifi-192.svg`.
+  2. **Instalare PWA nativă în Chrome (`/hifi` ca aplicație separată de Filmio):**
+     - Adăugat `id: "/"` explicit în `public/manifest.webmanifest` și configurat `public/hifi-manifest.webmanifest` cu `id: "/hifi"`, `start_url: "/hifi"`, `scope: "/hifi"` și noile iconițe aurii (`any` + `maskable`).
+     - Generat automat `dist/hifi/index.html` la build în `vite.config.ts` (`closeBundle()`) cu manifestul `/hifi-manifest.webmanifest`, toate iconițele aurii și titlul `Filmio Hi-Fi` direct în HTML-ul inițial (pentru Chrome pre-scanner, Netlify și iOS Safari).
+     - Adăugat redirect intern `status = 200` în `netlify.toml` (`/hifi`, `/hifi/`, `/hifi/*` → `/hifi/index.html`) + headere `application/manifest+json`, și servire directă `dist/hifi/index.html` în `server/stream-server.ts`.
+     - Reparat `src/main.tsx` să înregistreze `/sw.js` și dacă `document.readyState === 'complete'`, iar în `public/sw.js` navigarea `/hifi` are cache separat față de `/`.
+     - În `src/views/HiFiRoonView.tsx` și `index.html`: eliminat butoanele artificiale „Instalează” din interiorul paginii și eliminat `e.preventDefault()` de pe `beforeinstallprompt` + scos `window-controls-overlay` din `hifi-manifest.webmanifest`, astfel încât instalarea să apară 100% nativ în bara Chrome (`[🖥️↓ Instalează]`) cu fereastră curată `standalone` pe macOS/Android (identic cu Filmio).
+- **De ce:** Utilizatorul a cerut ca aplicația Roon / Filmio Hi-Fi să folosească aceeași iconiță ca Filmio dar aurie și să apară corect instalarea PWA în Chrome ca aplicație distinctă.
+- **Fișiere:** `public/icons/hifi-512.svg`, `public/icons/hifi-192.svg`, `public/icons/hifi-favicon.svg`, `public/icons/hifi-512.png`, `public/icons/hifi-192.png`, `public/icons/hifi-180.png`, `public/icons/hifi-maskable-512.png`, `public/manifest.webmanifest`, `public/hifi-manifest.webmanifest`, `index.html`, `vite.config.ts`, `netlify.toml`, `server/stream-server.ts`, `src/main.tsx`, `public/sw.js`, `src/views/HiFiRoonView.tsx`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-03 14:52 — Fix Permanent Salvare, Sincronizare și Reluare Progres Vizionare (LG TV, iPad, iPhone & MacBook)
+- **Autor:** Antigravity
+- **Ce:**
+  1. **Sincronizare fiabilă către QNAP + Cloud (`src/views/smartTvLampaHelpers.ts`):**
+     - Eliminat `keepalive: true` din cererile normale de progres (Chromium 68 / LG webOS putea respinge tăcut `fetch(..., { keepalive: true })`); la închidere/background (`beforeunload`, `pagehide`, `visibilitychange:hidden`) se folosește acum `navigator.sendBeacon` cu fallback la `fetch`.
+     - La orice eșec HTTP/rețea al `POST /api/tv-progress`, payload-ul este repus automat în coada de retry în loc să fie înghițit permanent; intervalul de salvare în timpul redării active redus la `25s` (zero trafic în standby).
+  2. **Eliminare corupere episoade & suprascriere din React state vechi (`src/views/SmartTvLampaViewCore.tsx`):**
+     - `markPlayingState` folosește acum `selectedSeasonRef` / `selectedEpisodeRef` live, verifică `vodId + season + episode` pe `lastPlaybackTimeRef`, nu mai face `Math.max` peste alt episod și actualizează atomic atât `currentTime`/`duration`, cât și `episodeProgressMap[S{s}E{e}]`.
+     - Adăugat `flushPlaybackOnClose()` (cu `immediateCloud: true`) pe toate ieșirile lipsă (`popstate`/Back, `handleHeaderCatalogBack`, schimbarea episodului și deschiderea unui titlu nou) cu resetarea `lastPlaybackTimeRef`.
+     - Protejat `watchProgressMapRef.current` și healer-ul de postere/metadate să nu mai suprascrie progresul live din redare cu React state vechi.
+  3. **Reluare instantă pe VK / HLS & fix dublare `streamOffset` (`src/components/tv/VodNativeHlsPlayer.tsx`, `src/utils/vodSeekHelpers.ts`):**
+     - La schimbarea episodului, `streamOffsetRef` rămâne `0` pe stream-urile non-FileList (HLS/VK/Kinozal), eliminând dublarea `effectiveTime` (`2 × startAtSeconds`).
+     - La fallback `direct_mp4_stream` → `hls.js` (ex. VK Video pe LG TV), se curăță `video.onloadedmetadata` vechi, iar `MANIFEST_PARSED` nu mai blochează seek-ul inițial timp de `16s` (redus cooldown HLS la `4s`, aplicare imediată pe `loadedmetadata`/`playing`).
+     - Adăugat `flushNow = true` pe unmount și pe toate acțiunile de seek din `VodNativeHlsPlayer.tsx`.
+  4. **Test unitar (`tests/vodSeekAndEpisodeNav.test.ts`):** Verifică declanșarea imediată a seek-ului de reluare pe HLS (VK `3225s / 6336s`).
+- **De ce:** Utilizatorul a raportat pierderea / nereluarea progresului de vizionare (confirmat în `filmio.log` pe `Кстати` S1E109/E110 redat pe LG TV fără salvare și cu fallback VK MP4 → HLS).
+- **Fișiere:** `src/views/smartTvLampaHelpers.ts`, `src/views/SmartTvLampaViewCore.tsx`, `src/components/tv/VodNativeHlsPlayer.tsx`, `src/utils/vodSeekHelpers.ts`, `tests/vodSeekAndEpisodeNav.test.ts`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-03 14:39 — Deschidere folder/album la click pe copertă în Filmio Hi-Fi (Play doar pe butonul ▶)
+- **Autor:** Antigravity
+- **Ce:**
+  - În `src/components/hifi/RoonHomeView.tsx`, click-ul pe coperta sau titlul oricărui card din **FLAC & Hi-Res noi** deschide acum direct folderul/tracklist-ul acelui album FLAC în `FlacLibraryPanel` (cu buton `← Acasă`), iar în **Ascultate recent** și **Din Mediateca ta** deschide pagina albumului.
+  - Redarea instantă pornește **exclusiv** la apăsarea butonului rotund `▶` (cu `e.stopPropagation()`).
+  - Adăugat suport `initialTorrentSelection` + `onReturnToHome` în `src/components/hifi/FlacLibraryPanel.tsx` și conectat din `src/views/HiFiRoonView.tsx`.
+- **De ce:** Utilizatorul nu putea alege piesele din albumul FLAC de pe Acasă deoarece click-ul pe copertă pornea imediat prima piesă în loc să intre în folderul cu piese.
+- **Fișiere:** `src/components/hifi/RoonHomeView.tsx`, `src/components/hifi/FlacLibraryPanel.tsx`, `src/views/HiFiRoonView.tsx`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-03 14:35 — Eliminare buton săgeată „Înapoi la Filmio” din stânga titlului „Filmio Hi-Fi”
+- **Autor:** Antigravity
+- **Ce:** Eliminat butonul rotund `←` (`Înapoi la Filmio`) de lângă titlul „Filmio Hi-Fi” din bara de sus (mobil/tabletă) și din sidebar-ul desktop în `src/views/HiFiRoonView.tsx` (păstrând neatins butonul real de navigare `←` din interiorul paginilor Artist/Album/Now Playing).
+- **De ce:** Utilizatorul a semnalat că butonul `←` de lângă logo-ul „Filmio Hi-Fi” îl derutează.
+- **Fișiere:** `src/views/HiFiRoonView.tsx`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-03 14:30 — MiniPlayer Picture-in-Picture flotant în Filmio Hi-Fi / Roon (`/hifi`)
+- **Autor:** Antigravity
+- **Ce:**
+  - Extins `src/components/player/MusicPipPlayer.tsx` cu temă aurie opțională (`accentTheme="gold"`), etichetă `brandLabel` + `zoneLabel` (afișează zona Sonos/Devialet activă), suport copertă FLAC locală (`/api/music-library/cover`) și fallback interactiv flotant în colț (`inAppMiniOpen`) atunci când browserul nu expune Document PiP / Video PiP (ex. iPad/iPhone PWA sau HTTP LAN fără PiP).
+  - Adăugat butonul `MiniPlayer` (`PictureInPicture2`, `data-hifi-pip-btn="true"`) în `src/components/hifi/RoonBottomBar.tsx` și `src/components/hifi/RoonNowPlayingView.tsx` și montat `<MusicPipPlayer />` în `src/views/HiFiRoonView.tsx` conectat complet la Play/Pause, Next/Prev, Seek, Shuffle/Repeat, Favorite și volum Sonos/local.
+- **De ce:** Utilizatorul a cerut posibilitatea de a deschide MiniPlayer flotant (Picture-in-Picture) și din playerul Filmio Hi-Fi / Roon (`/hifi`).
+- **Fișiere:** `src/components/player/MusicPipPlayer.tsx`, `src/components/hifi/RoonBottomBar.tsx`, `src/components/hifi/RoonNowPlayingView.tsx`, `src/views/HiFiRoonView.tsx`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-03 14:15 — Fix Control Volum Sonos în Muzică (`/tv`) și Filmio Hi-Fi (`/hifi`) pe TV, iPad, iPhone și MacBook
+- **Autor:** Antigravity
+- **Ce:**
+  1. **Client & Server Audio Zones (`src/server/audioZonesProtocol.ts`, `src/services/audioZonesClient.ts`, `src/server/audioZonesServer.ts`):**
+     - Eliminat blocajul de mute permanent: ridicarea volumului peste `0%` dezactivează automat `muted` atât optimist în client, cât și prin `SetMute(0)` / `SetGroupMute(0)` pe Sonos/Devialet (`computeZoneVolumeUpdate`), iar coborârea la `0%` nu mai blochează zona pe `muted: true`.
+     - Adăugat coalescere / serializare per zonă (~70ms debounce + 1 cerere SOAP activă per zonă + flush garantat pe valoarea finală) și lock optimist de 2.5s contra suprascrierii de către polling-ul la 3.5s/4s (fără flood UPnP la drag și fără snap-back).
+     - Adăugat fallback automat de la `SetGroupVolume` la `SetVolume` dacă topologia de grup Sonos se schimbă între poll-uri.
+  2. **Tab Muzică (`/tv` — `src/views/SmartTvLampaViewCore.tsx`, `src/components/tv/SmartTvMusicSpotifySection.tsx`):**
+     - Eliminat filtrul `activeMusicBackendRef.current === 'zone'` din `handleChangeMusicVolume` și `handleToggleMusicMute` (anterior volumul Sonos nu răspundea deloc dacă redarea era pe pauză, pornită din `/hifi` sau după reload!).
+     - Sincronizat bara de volum din Muzică direct cu `activeHardwareZone.volume` / `activeHardwareZone.muted`, adăugat butoane `-` / `+` (±5%) + procent și vizibilitate de la `lg:` (`>= 1024px`).
+     - Reparare telecomandă Smart TV: `keydown`-ul global nu mai face `blur()` pe `<input type="range">` și nu mai fură `ArrowLeft` / `ArrowRight` de pe sliderele de volum; `AudioZonesModal` are acum `data-audio-zones-modal="true"`.
+  3. **Filmio Hi-Fi (`/hifi` — `src/components/hifi/RoonBottomBar.tsx`, `src/components/hifi/RoonNowPlayingView.tsx`, `src/components/hifi/AudioZonesDrawer.tsx`, `src/views/HiFiRoonView.tsx`):**
+     - Bara de volum din `RoonBottomBar` este acum vizibilă de la `md:` (iPad Portrait/Landscape + Desktop) cu zonă tactilă `h-8` (`touch-action: none`).
+     - Adăugat control inline de volum (`Mute`, `-5%`, slider `h-9`, `+5%`, `%`) direct în `RoonNowPlayingView` (pentru iPhone/iPad/Desktop) și butoane `-5%` / `+5%` + slider tactil `h-8` în `AudioZonesDrawer`.
+  4. **Teste unitare (`tests/audioZonesProtocol.test.ts`):** Acoperire completă pentru `computeZoneVolumeUpdate`.
+- **De ce:** Schimbarea volumului când ieșirea audio era pe Sonos eșua în Muzică (`/tv` — blocată de `activeMusicBackendRef` + telecomandă + volum nesincronizat) și sărea înapoi la `0%` sau se bloca la drag/mute în `/hifi` și `AudioZonesDrawer`.
+- **Fișiere:** `src/server/audioZonesProtocol.ts`, `src/services/audioZonesClient.ts`, `src/server/audioZonesServer.ts`, `src/views/SmartTvLampaViewCore.tsx`, `src/components/tv/SmartTvMusicSpotifySection.tsx`, `src/components/hifi/RoonBottomBar.tsx`, `src/components/hifi/RoonNowPlayingView.tsx`, `src/components/hifi/AudioZonesDrawer.tsx`, `src/views/HiFiRoonView.tsx`, `tests/audioZonesProtocol.test.ts`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-03 14:01 — Compatibilitate LG webOS Chromium 68 (`AbortSignal.timeout` + `String.prototype.matchAll` polyfill & `/api/tv-log` pe QNAP)
+- **Autor:** Antigravity
+- **Ce:**
+  - Adăugat polyfill ES5 pentru `AbortSignal.timeout` și `String.prototype.matchAll` în `index.html` (apelate de `audioZonesClient.ts`, `musicLibraryClient.ts`, `hifiCatalogService.ts` și `hifiLyricsService.ts`, inexistente pe LG webOS Chromium 68).
+  - Adăugat ruta `/api/tv-log` direct în `server/stream-server.ts` pentru a înregistra instant în `filmio.log` orice eroare raportată de televizorul LG.
+- **De ce:** Asigurarea stabilității complete pe QNAP local (`http://192.168.2.92:8769/tv`) pentru browserul vechi LG webOS Chromium 68.
+- **Fișiere:** `index.html`, `server/stream-server.ts`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-03 13:50 — Instalare PWA „Filmio Hi-Fi” în Chrome, MacBook, iPad & iPhone (Manifest Dedicat `/hifi-manifest.webmanifest`, Iconițe Dedicate, SW pe HTTPS & Buton `Instalează aplicația`)
+- **Autor:** Antigravity
+- **Ce:**
+  1. **Manifest & Iconițe Dedicate Filmio Hi-Fi (`public/hifi-manifest.webmanifest`, `public/icons/hifi-180.png`, `hifi-192.png`, `hifi-512.png`, `public/_headers`):**
+     - Creat identitate PWA separată cu `"id": "/hifi"`, `"start_url": "/hifi"`, `"scope": "/hifi"`, `"name": "Filmio Hi-Fi"`, `"display": "standalone"` și iconițe PNG 192/512 (`any` + `maskable`) + 180 (`apple-touch-icon`), astfel încât Chrome să permită instalarea **Filmio Hi-Fi** ca aplicație separată chiar dacă `Filmio` (`/tv`) este deja instalată.
+  2. **Injectare Manifest + Service Worker pe HTTPS (`index.html`, `server/stream-server.ts`, `src/main.tsx`):**
+     - Pe rutele `/hifi`, `index.html` și `server/stream-server.ts` servesc direct `hifi-manifest.webmanifest`, `hifi-180.png` și `title: Filmio Hi-Fi`, iar `src/main.tsx` păstrează Service Worker-ul activ pe tunelurile HTTPS (`*.trycloudflare.com` + `filmio.my`) pentru instalabilitate completă Chrome.
+  3. **Buton 1-Click `Instalează aplicația` (`index.html`, `src/views/HiFiRoonView.tsx`):**
+     - Captat timpuriu evenimentul `beforeinstallprompt` în `index.html` și afișat butonul nativ **`Instalează aplicația`** în Sidebar și header-ul mobil/tabletă.
+- **De ce:** Utilizatorul a cerut să poată instala Filmio Hi-Fi ca aplicație din Chrome (nu apărea opțiunea pe HTTP LAN și din cauza manifestului partajat cu `/` + dezînregistrării SW pe tunelul HTTPS).
+- **Fișiere:** `public/hifi-manifest.webmanifest`, `public/icons/hifi-180.png`, `public/icons/hifi-192.png`, `public/icons/hifi-512.png`, `public/_headers`, `index.html`, `src/main.tsx`, `server/stream-server.ts`, `src/views/HiFiRoonView.tsx`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-03 10:58 — Fix Redare FLAC Blocat pe Spinner pe iPad Safari, Failover Automat Seederi Morți (`504` → Filmio Core), Parser Artiști cu Cratimă & Sortare Multi-Disc
+- **Autor:** Antigravity
+- **Ce:**
+  1. **Transcodare FLAC automată pe Safari iPadOS/iOS/macOS și în LAN (`src/views/HiFiRoonView.tsx`):** Adăugat `browserRequiresFlacTranscode()` (WebKit/Safari nu redă `.flac` brut în `<audio>`), activând transcodarea live `?arc=320` atât în LAN cât și Remote pentru iPad/iPhone Safari, păstrând FLAC brut bit-perfect pe Chrome/Edge/Firefox și Sonos/Devialet.
+  2. **Protecție anti-spinner infinit pe torente fără seederi activi (`src/server/musicLibraryServer.ts`, `src/views/HiFiRoonView.tsx`):** `waitForFirstTorrentChunk(rs, req, 8500)` verifică în maxim 8.5s primirea primului pachet P2P înainte de a trimite `200`/`206` (altfel returnează curat `504`), iar player-ul face failover automat pe Filmio Core M4A pentru exact aceeași piesă (cu Signal Path transparent) ca să pornească redarea în loc să se blocheze pe spinner.
+  3. **Parser Artiști cu Cratimă & Sortare Multi-Disc (`src/server/musicLibraryHelpers.ts`, `src/server/musicLibraryServer.ts`, `tests/musicLibraryHelpers.test.ts`):** `Jean-Michel Jarre - Oxygene - Trilogy` nu mai este tăiat în `Jean` / `Michel Jarre`, iar albumele multi-CD/box-set sunt sortate natural pe foldere/discuri (`Pt. 1..6`, apoi `Pt. 7..13`, apoi `Pt. 14..20`).
+- **De ce:** Utilizatorul a semnalat în captură că `Oxygene, Pt. 1` rămânea blocat pe spinner pe iPad, artistul apărea `Jean`, iar piesele de pe cele 3 discuri erau amestecate (`1, 14, 7, 15, 2, 8`).
+- **Fișiere:** `src/server/musicLibraryHelpers.ts`, `src/server/musicLibraryServer.ts`, `src/views/HiFiRoonView.tsx`, `tests/musicLibraryHelpers.test.ts`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-03 10:40 — Fix Scroll Blocat pe iPadOS/iOS în `/hifi` (`index.html` `touchmove` `preventDefault()` + `hifi-mode` CSS + GPU Blur)
+- **Autor:** Antigravity
+- **Ce:**
+  1. **Eliminat blocarea `touchmove` pe `/hifi` (`index.html`):** Handler-ul global `isIosDevice` din `index.html` (`{ passive: false }`) oprea cu `e.preventDefault()` fiecare gest vertical pe iPad/iPhone Safari din `/hifi` (deoarece bucla se oprea înainte de `document.body`/`documentElement`). Adăugat bypass imediat pentru `/hifi` / `.apple-hifi-root`, deblocând scroll-ul nativ 120Hz ProMotion cu inerție.
+  2. **Deblocare `smart-tv-mode` și `overflow-x: clip` (`src/App.tsx`, `src/index.css`):** Adăugată clasa `html.hifi-mode` (și eliminată `smart-tv-mode` la intrarea în `/hifi`) cu `overflow-x: clip`, `overflow-y: visible`, `overscroll-behavior-y: auto` și `-webkit-overflow-scrolling: touch` pe iPadOS/iOS/Desktop (păstrând `ios-pwa-standalone` separat).
+  3. **Optimizare GPU WebKit (`src/views/HiFiRoonView.tsx`):** Stratul ambiental `fixed` redus la `blur-[48px]` și izolat GPU (`transform-gpu`, `willChange: 'transform'`) pentru scroll fluid la 120fps pe iPad.
+- **De ce:** Utilizatorul a raportat că scroll-ul sus-jos pe iPad era extrem de greu; reprodus cu Playwright iPad UA (`defaultPrevented: True` + `htmlOverflowX: 'hidden'`).
+- **Fișiere:** `index.html`, `src/App.tsx`, `src/index.css`, `src/views/HiFiRoonView.tsx`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-03 00:55 — Motor QNAP Core Auto-Advance Piesă după Piesă pe Sonos/Devialet (cu Pre-Warm 25s, Shuffle/Repeat Sync & Fix Timeout 25s pe Piese Lungi)
+- **Autor:** Antigravity
+- **Ce:**
+  1. **Motor Server-Side Auto-Advance pe QNAP (`src/server/audioZonesProtocol.ts`, `src/server/audioZonesServer.ts`, `tests/audioZonesProtocol.test.ts`):**
+     - Implementat `shouldAutoAdvanceZone` și `pickNextQueueTrack` cu teste unitare (**66/66 PASS**).
+     - QNAP Core monitorizează la 2.5s exclusiv zonele aflate activ în redare (zero trafic/CPU când sunt pe pauză/oprite), **pre-încălzește următoarea piesă M4A cu 25s înainte de final** pentru tranziții `< 1s` și trece automat la piesa următoare din `activeQueueByCoordinatorId` (până la 150 piese) imediat ce Sonos trece natural din `PLAYING` → `STOPPED` — **inclusiv cu iPhone/iPad blocat sau tab-ul închis**!
+     - Nu declanșează auto-advance pe Pause/Stop manual din aplicație sau din aplicația oficială Sonos (`PAUSED_PLAYBACK`), nici pe Radio Live sau în fereastra de pornire de 6s.
+     - Înlocuit `AbortSignal.timeout(25_000)` pe `handleZoneStreamServing` cu timeout doar pe headere (nu mai taie piese lungi de 6–10 minute în timpul redării pe Sonos!).
+  2. **Sincronizare Shuffle, Repeat & Coadă Continuă (`src/services/audioZonesClient.ts`, `src/views/HiFiRoonView.tsx`):**
+     - Trimis `shuffle` și `repeat` la `/api/audio-zones/play` și live la toggle (`action: 'mode'`), plus garantarea unei cozi multi-piesă (dacă dai Play pe o singură piesă, continuă automat din Mediatecă/Referință).
+- **De ce:** Utilizatorul a semnalat că redarea pe Sonos se oprea după o singură piesă în loc să continue piesă după piesă.
+- **Fișiere:** `src/server/audioZonesProtocol.ts`, `src/server/audioZonesServer.ts`, `src/services/audioZonesClient.ts`, `src/views/HiFiRoonView.tsx`, `tests/audioZonesProtocol.test.ts`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-03 00:49 — Roon ARC Remote Access (Acces securizat din afara rețelei prin `https://filmio.my/hifi` + Transcodare Live `?arc=320` pe QNAP + Auto-Reconnect Tunel Cloudflare)
+- **Autor:** Antigravity
+- **Ce:**
+  1. **Transcodare Live Roon ARC pe QNAP (`src/server/musicLibraryServer.ts`):**
+     - Adăugat suport `?arc=320` (plus `&start=<sec>` pentru seek pe biblioteca locală) pe ambele rute de streaming (`/api/music-library/stream/...` și `/api/music-library/torrents/stream/...`), transcodând live FLAC → `audio/mpeg` 320 kbps (`libmp3lame`) pentru redare instantă pe 4G/5G, Safari iOS/iPadOS și CarPlay, plus fallback automat dacă browserul respinge un FLAC 24-bit/96kHz brut.
+  2. **Descoperire 4G/5G Rezilientă & Protecție Anti-Sonos Acasă (`src/services/deviceContinuityService.ts`, `src/services/audioZonesClient.ts`, `src/services/musicLibraryClient.ts`):**
+     - Mărit timeout-urile de descoperire tunel cloud (`/api/tv-bridge`: 5.5s, probe HTTPS: 5.0s), adăugat auto-self-heal în `refreshAudioZones` dacă URL-ul tunelului Cloudflare s-a rotit după un reboot QNAP, și ascultători reactivi `aether:local-bridge-changed` în `useAudioZones`, `RoonHomeView.tsx` și `FlacLibraryPanel.tsx`.
+     - În modul Remote (`https://filmio.my/hifi`), redarea pornește implicit în siguranță pe **`Acest dispozitiv`** (nu pornește accidental boxele Sonos de acasă când apeși Play pe 4G/5G), păstrând în continuare zonele `Living Room` / `Living Room 2` vizibile și controlabile la cerere.
+  3. **UI Roon ARC & Coperți Remote (`src/views/HiFiRoonView.tsx`, `src/components/hifi/RoonHomeView.tsx`, `src/components/hifi/RoonNowPlayingView.tsx`, `src/components/hifi/RoonBottomBar.tsx`):**
+     - Indicator live **`QNAP ARC · Remote`** + buton **`Reconectează ARC`** + selector **`Calitate ARC: 320k / FLAC`** și `Signal Path` transparent pentru ARC (`Lossless ARC` vs `High Quality ARC · 320 kbps`).
+     - Rezolvate toate coperțile relative `/api/music-library/...` prin `buildLocalLibraryAssetUrl` pentru afișare curată pe `https://filmio.my/hifi`.
+- **De ce:** Utilizatorul a cerut să poată accesa aplicația Roon / QNAP Hi-Fi Core și din afara rețelei de acasă (4G/5G, birou, mașină).
+- **Fișiere:** `src/server/musicLibraryServer.ts`, `src/services/deviceContinuityService.ts`, `src/services/audioZonesClient.ts`, `src/services/musicLibraryClient.ts`, `src/views/HiFiRoonView.tsx`, `src/components/hifi/RoonHomeView.tsx`, `src/components/hifi/RoonNowPlayingView.tsx`, `src/components/hifi/RoonBottomBar.tsx`, `src/components/hifi/FlacLibraryPanel.tsx`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-03 00:30 — Arhitectură Autentică Roon 2.0 + Apple HIG 2026 (Sidebar Desktop + Bară Persistentă Transport/Waveform/Signal Path + Acasă Editorial + Now Playing cu Versuri Live Sincronizate)
+- **Autor:** Antigravity
+- **Ce:**
+  1. **Serviciu Versuri Live Sincronizate (`src/services/hifiLyricsService.ts`, `tests/musicEncyclopedia.test.ts`):**
+     - Integrat `lrclib.net` cu parser LRC (`parseLrcSyncedLyrics`) și evidențiere/auto-scroll linie cu linie în sincron cu redarea (`findActiveLyricIndex`) + click pe orice vers pentru seek direct pe Sonos/local (**64/64 PASS**).
+  2. **Pagina Editorială Roon „Acasă” (`src/components/hifi/RoonHomeView.tsx`):**
+     - Înlocuit ecranul de start izolat cu o revistă muzicală Roon: salut personalizat (`JEKA` + statistici bibliotecă & zonă activă), banner `În redare`, raft `Ascultate recent`, portrete circulare `Artiștii tăi`, raft live `FLAC & Hi-Res noi` și grilă vizuală `Din Mediateca ta`.
+  3. **Roon Full-Screen „Now Playing” (`src/components/hifi/RoonNowPlayingView.tsx`):**
+     - 4 moduri dedicate în stil Roon: **`Copertă`** (album sleeve + Signal Path + bio), **`Versuri`** (versuri sincronizate live pe `elapsedSec`), **`Artist & Album`** (biografie completă, discografie, artiști similari) și **`Coadă`**.
+  4. **Shell Roon Autentic + Bară Persistentă de Redare (`src/components/hifi/RoonBottomBar.tsx`, `src/views/HiFiRoonView.tsx`):**
+     - Adăugat **Sidebar stânga Roon / Apple HIG 2026** pe desktop (`lg+`, 2 niveluri: `Navigare`, `Biblioteca mea` cu contoare, `Zone Audio` live cu switch 1-click), bară superioară globală cu căutare Apple Spotlight + selector profil (`JEKA`), și **Bară Persistentă Roon jos** vizibilă permanent pe orice ecran (copertă, titlu/artist, ♥, transport, **Signal Path dot interactiv** cu popover, **waveform interactiv 48 bare**, versuri, **sertar lateral Coadă**, selector zonă & slider volum). Pe iPhone (`< sm`) se adaptează automat în mini-player flotant Liquid Glass deasupra barei cu 5 tab-uri iOS 26.
+- **De ce:** Utilizatorul a cerut explicit ca aplicația să arate și să funcționeze autentic precum Roon (`https://roon.app/`) combinat cu rigorile `apple-design` (Apple HIG 2026).
+- **Fișiere:** `src/services/hifiLyricsService.ts`, `src/components/hifi/RoonHomeView.tsx`, `src/components/hifi/RoonNowPlayingView.tsx`, `src/components/hifi/RoonBottomBar.tsx`, `src/views/HiFiRoonView.tsx`, `tests/musicEncyclopedia.test.ts`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-03 00:17 — Fix Tab „Radio” Blocat pe Spinner Infinit (`useEffect` Self-Cancellation)
+- **Autor:** Antigravity
+- **Ce:**
+  - Eliminat `isLoadingRadio` din lista de dependențe a `useEffect`-ului care încarcă posturile radio în [HiFiRoonView.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/HiFiRoonView.tsx) (când `setIsLoadingRadio(true)` declanșa re-randarea, cleanup-ul seta `cancelled = true` și bloca definitiv spinner-ul pe `Se încarcă posturile radio...`).
+  - Adăugat `radioLoadedRef`, buton de reîncărcare în caz de eroare rețea și `onError` pe logo-urile posturilor radio.
+- **De ce:** Utilizatorul a semnalat că tab-ul `Radio` rămânea blocat infinit pe `Se încarcă posturile radio...`.
+- **Fișiere:** `src/views/HiFiRoonView.tsx`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-03 00:15 — Fix Eroare Sonos `UPnP Pause failed (500 code=701)` + Reset Signal Path la Schimbarea Zonei
+- **Autor:** Antigravity
+- **Ce:**
+  - În `audioZonesServer.ts` (`POST /api/audio-zones/transport`), eroarea Sonos UPnP `code=701` (`Transition not available`, emisă când boxa e deja `STOPPED`/`PAUSED`) pe acțiunile `pause`/`stop` este tratată acum idempotent ca `200 OK` (elimină definitiv banner-ul galben `UPnP Pause failed (500 code=701 UPnPError)`).
+  - În `HiFiRoonView.tsx` (`handleSelectZone`), trimite `pause` spre vechea zonă doar dacă chiar redă, și recalculează imediat `activeSignalPath` când comuți pe `Acest dispozitiv` (nu mai rămâne afișat vechiul `Living Room (Sonos Arc)` / `FLAC 16/44` când ai trecut pe redare locală).
+- **De ce:** Utilizatorul a surprins în captură eroarea `UPnP Pause failed (500 code=701 UPnPError)` și cardul Signal Path rămas pe `Living Room (Sonos Arc)` după comutarea pe `Acest dispozitiv`.
+- **Fișiere:** `src/server/audioZonesServer.ts`, `src/views/HiFiRoonView.tsx`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-03 00:11 — Fix Scroll cu Rotița Mouse-ului / Trackpad pe `/hifi` (Eliminat Blocajul `overscroll-behavior-y: none` pe `body`/`#root`)
+- **Autor:** Antigravity
+- **Ce:**
+  - Separat regula globală `html, body, #root` în [index.css](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/index.css): `overscroll-behavior-y: none` rămâne exclusiv pe `html`, iar `body` și `#root` folosesc `overflow-x: clip` (fără a deveni scroll-containere verticale imbricate care înghițeau evenimentele `wheel` în Chrome/Safari pe paginile cu scroll de document precum `/hifi`).
+  - Adăugat suport nativ de scroll în `html.ios-pwa-standalone .apple-hifi-root` pentru iPhone/iPad PWA Standalone.
+- **De ce:** Utilizatorul a semnalat că pe pagina `/hifi` scroll-ul din rotița mouse-ului nu funcționa (mergea doar trăgând de scrollbar).
+- **Fișiere:** `src/index.css`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-03 00:08 — Persistență Instantă la Refresh (`Cmd+R`) + Citire Metadate Live DIDL-Lite direct din Sonos
+- **Autor:** Antigravity
+- **Ce:**
+  - În `audioZonesServer.ts` (`hydrateZoneLiveState`), `GetPositionInfo` citește acum și `TrackMetaData` (`dc:title`, `dc:creator`, `upnp:album`, `upnp:albumArtURI`) ca fallback real direct din boxa Sonos — inclusiv după un restart de server QNAP sau dacă muzica a pornit din aplicația Sonos/Spotify Connect.
+  - În `HiFiRoonView.tsx`, piesa curentă și coada se salvează în `sessionStorage` (`filmio_hifi_last_session_v1`) și se reconciliază live cu QNAP Core la refresh, astfel încât `Cmd+R` / `Cmd+Shift+R` să păstreze imediat exact piesa activă (fără revenire la *Keith Don't Go*).
+- **De ce:** Utilizatorul a semnalat că după refresh în timp ce *Michael Jackson* cânta pe Sonos, player-ul se reseta vizual la *Keith Don't Go*.
+- **Fișiere:** `src/server/audioZonesServer.ts`, `src/views/HiFiRoonView.tsx`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-03 00:03 — Fix Căutare Blocată pe „Daft Punk” în Tab-ul FLAC (One-Shot `initialSearchQuery`)
+- **Autor:** Antigravity
+- **Ce:**
+  - `flacInitialQuery` din `HiFiRoonView.tsx` se consumă acum o singură dată (`onConsumeInitialQuery`) și se resetează automat la apăsarea tab-ului `FLAC` din meniu, astfel încât revenirea din `Consolă` în `FLAC` să nu mai reintroducă vechiul artist căutat (ex. `Daft Punk`) și să arate curat catalogul `Cele mai noi`.
+- **De ce:** Utilizatorul a semnalat că după ce a intrat din pagina *Daft Punk* în `FLAC`, câmpul de căutare rămânea blocat pe „Daft Punk” la fiecare revenire în tab-ul `FLAC`.
+- **Fișiere:** `src/views/HiFiRoonView.tsx`, `src/components/hifi/FlacLibraryPanel.tsx`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-03 00:01 — Sincronizare Multi-Dispozitiv Roon Remote (MacBook ↔ iPad ↔ iPhone) + MediaSession (Taste MacBook F7/F8/F9 & Lock Screen iPad/iPhone pe Sonos)
+- **Autor:** Antigravity
+- **Ce:**
+  1. **Sincronizare reală a sesiunii & Cozii pe QNAP Core (`audioZonesServer.ts`, `audioZonesClient.ts`, `HiFiRoonView.tsx`):**
+     - QNAP Core păstrează acum și coada activă per coordonator Sonos (`activeQueueByCoordinatorId`, max 60 piese) și o returnează în `GET /api/audio-zones/state?zoneId=...`.
+     - La deschiderea `/hifi` pe iPad/iPhone/Mac în timp ce Sonos redă deja muzică, aplicația se conectează automat la zona activă (auto-attach one-shot) și hidratează live piesa curentă (copertă, artist, album, format) + întreaga coadă — Play/Pause, Next/Prev, Seek și Volum controlează direct aceeași sesiune Sonos de pe orice dispozitiv.
+  2. **Taste media MacBook (`F7/F8/F9`, `Space`, `↑/↓`, `M`) & Lock Screen / Control Center iPad/iPhone pe Sonos (`HiFiRoonView.tsx`):**
+     - Adăugat `navigator.mediaSession` complet (`MediaMetadata` cu coperta 1000×1000, `playbackState`, `setPositionState`, acțiuni `play/pause/nexttrack/previoustrack/seekto/stop`) ancorat printr-un `<audio>` silențios in-memory PCM WAV (0x80, 0 KB rețea) activ cât timp redă Sonos/Devialet, plus scurtături tastatură (`Space`, `MediaPlayPause`, `Shift+←/→`, `↑/↓` volum ±5%, `M` mute).
+- **De ce:** Utilizatorul a întrebat de ce nu putea controla muzica de pe iPad când era pusă pe Sonos și de ce tastele media ale MacBook-ului nu funcționau (mergea doar din interfața aplicației).
+- **Fișiere:** `src/server/audioZonesServer.ts`, `src/services/audioZonesClient.ts`, `src/views/HiFiRoonView.tsx`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-02 23:52 — Fix Coperți Albe/Goale la Streaming Live FLAC (Player + Coadă + Deezer 1000×1000 pe QNAP)
+- **Autor:** Antigravity
+- **Ce:**
+  1. **Rezolvat cauza rădăcină a coperților blocate gri (`musicLibraryServer.ts`, `FlacLibraryPanel.tsx`):**
+     - În `/api/music-library/torrents/cover/:id`, fișierul imagine dintr-un torent FLAC era citit fără `select()` și fără timeout după ce se trimiteau deja headerele `HTTP 200`, blocând permanent toate `<img>`-urile din Player și `Coadă` (0 bytes). Acum apelează `select()` + buffering cu timeout strict `4.5s` și returnează `404` curat dacă peer-ii nu livrează coperta la timp.
+     - Adăugat endpoint rapid pe QNAP `GET /api/music-library/album-cover?artist=...&album=...` (Deezer 1000×1000 cached 24h, validat strict prin `pickVerifiedAlbumArtwork` — rezolvă instant inclusiv titluri cu punctuație/typo precum *Metallica — Hardwired…To Self-Destruct*, *Daft Punk — Random Access Memories*, *Jean-Michel Jarre — Oxygene Trilogy*).
+     - Inversat prioritatea în `FlacLibraryPanel.tsx` și `hifiCatalogService.ts`: coperta verificată CDN 1000×1000 are prioritate #1 (pornire instantă fără concurență P2P), iar coperta din torent rămâne fallback.
+  2. **Backfill automat de copertă în Player + Coadă (`HiFiRoonView.tsx`):**
+     - Adăugat `useEffect` protejat one-shot care completează automat coperta oficială în Player și `Coadă` dacă orice piesă redată nu are imagine sau imaginea eșuează, plus `onError` pe thumbnail-urile din `Coadă`.
+- **De ce:** Utilizatorul a arătat că la redarea în streaming a albumului *Metallica — Hardwired To Self Destruct* pe Sonos `Living Room`, pătratul coperții din Player și cele 12 piese din `Coadă` rămâneau complet gri.
+- **Fișiere:** `src/server/musicLibraryServer.ts`, `src/services/musicLibraryClient.ts`, `src/services/hifiCatalogService.ts`, `src/components/hifi/FlacLibraryPanel.tsx`, `src/views/HiFiRoonView.tsx`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-02 23:42 — Redesign Apple HIG 2026 pentru Tab-ul „FLAC” + Apple Search Capsule Unificată
+- **Autor:** Antigravity
+- **Ce:**
+  1. **Galerie vizuală Apple Music cu coperți oficiale verificate (`FlacLibraryPanel.tsx`, `hifiCatalogService.ts`, `musicEncyclopediaHelpers.ts`, `tests/musicEncyclopedia.test.ts`):**
+     - Înlocuit lista text de tip tracker BitTorrent cu o **galerie de albume cu coperți 1:1** (rezolvate progresiv și strict validate prin `pickVerifiedAlbumArtwork` — blochează automat coperțile altor artiști), cu **Clear Liquid Glass** (`apple-liquid-glass-clear`) doar pe controalele flotante de peste copertă (badge Lossless/24-bit cu icon Apple waveform + buton circular Play pentru streaming instant + buton discret Save/Cancel).
+     - Eliminat checkbox-ul nativ HTML `[✓] Doar FLAC` (înlocuit cu **Apple Segmented Control** `Doar FLAC | Toate`), eliminat butonul alb detașat `Caută`, eliminat banner-ul gol `Niciun album în Samsung / Music`, și eliminat spam-ul de butoane albe `Redă` repetate pe fiecare rând (`buttons.md › Style` + `liquid-glass.md › Color budget` — un singur CTA prominent în pagina de detalii a albumului).
+     - Adăugat pagină dedicată Apple Music **Detalii Album FLAC** cu ambient glow din copertă, listă live de piese streamabile 1-click și comutator `Grid | Listă` (cu coperți și în modul listă).
+  2. **Coerență Apple Spotlight Search Capsule în `Mediatecă`, `FLAC` și `Descoperă` (`HiFiRoonView.tsx`):**
+     - Unificat barele de căutare în capsule rotunjite cu spinner inline și buton `×` integrat.
+- **De ce:** Utilizatorul a semnalat pe bună dreptate că tab-ul `FLAC` arăta ca o listă HTML generică (fără coperți, checkbox HTML nativ, butoane albe repetitive, culori amestecate) în loc să respecte strict `apple-design` (Apple HIG 2026).
+- **Fișiere:** `src/components/hifi/FlacLibraryPanel.tsx`, `src/services/musicEncyclopediaHelpers.ts`, `src/services/hifiCatalogService.ts`, `src/views/HiFiRoonView.tsx`, `tests/musicEncyclopedia.test.ts`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-02 23:28 — Tab „Mediatecă” (Sincronizat cu Profilurile & Favoritele Filmio Music) + Piese Populare Autentice per Artist
+- **Autor:** Antigravity
+- **Ce:**
+  1. **Piese populare autentice fără dubluri `[Radio Edit]` și fără piese ale altor artiști (`musicLibraryServer.ts`, `musicEncyclopediaHelpers.ts`, `hifiCatalogService.ts`, `tests/musicEncyclopedia.test.ts`):**
+     - Extins `/api/music-library/artist-extra` cu clasamentul real al pieselor populare din Deezer (`/artist/:id/top`), filtrat prin `filterAndDedupeArtistTopTracks`: exclude aparițiile guest pe albumele altor artiști (ex. *The Weeknd — Starboy* nu mai apare la *Daft Punk*) și deduplică versiunile `[Radio Edit]` / Single în favoarea versiunii integrale de pe albumul de studio (*Instant Crush, Get Lucky, Veridis Quo, One More Time, Around the World, Lose Yourself to Dance, Harder Better Faster Stronger, Something About Us, Giorgio by Moroder, Touch, Da Funk*).
+     - Filtrat și grila `Albume & Discografie` din `hifiCatalogService.ts` pentru a exclude single-urile / EP-urile altor artiști (ex. *The Weeknd — Starboy [Kygo Remix]* și *Junior Kimbrough — I Gotta Try You Girl*).
+     - Adăugat test unitar TDD dedicat (**62/62 PASS**).
+  2. **Tab dedicat „Mediatecă” în Filmio Hi-Fi + ♥ Salvează din Player (`HiFiRoonView.tsx`):**
+     - Conectat `musicProfileSyncService.ts` + selector de profil Filmio (`JEKA` / profilurile salvate) direct în noul tab **`Mediatecă`** (`Favorite`, `Recente`, `Artiști`), sincronizat bidirecțional cu Filmio Music, cu sub-tab-uri single-line și bară mobilă iOS 26 pe 5 tab-uri calibrate pentru iPhone `390×844` (zero overflow, zero wrap).
+     - Adăugat butoanele **▶ Redă tot**, **Shuffle**, filtru instant `Caută`, buton **♥ Salvează / În Mediatecă** direct în player și scurtătură **Redă Mediateca mea** în panoul `Coadă`.
+- **De ce:** Utilizatorul a semnalat că la *Daft Punk* apăreau dubluri *Radio Edit* și piese *The Weeknd* în loc de piesele populare reale ale trupei, și a cerut opțiunea de a-și alege și reda **Mediateca proprie** direct din Filmio Hi-Fi.
+- **Fișiere:** `src/server/musicLibraryServer.ts`, `src/services/musicLibraryClient.ts`, `src/services/musicEncyclopediaHelpers.ts`, `src/services/hifiCatalogService.ts`, `src/views/HiFiRoonView.tsx`, `tests/musicEncyclopedia.test.ts`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-02 23:02 — Streaming Instant FLAC Direct din Torent FileList (Fără Download Prealabil) + Anulare Instantă Descărcări
+- **Autor:** Antigravity
+- **Ce:**
+  1. **Streaming Live FLAC din Torenți FileList (`musicLibraryServer.ts`, `audioZonesServer.ts`, `musicLibraryHelpers.ts`, `musicLibraryClient.ts`):**
+     - Adăugat pool LRU de motoare P2P (`activeFlacStreamSessions`, max 3 sesiuni, cache pe SSD `torrent-cache/flac-stream`, auto-evict 12 min, niciodată `/tmp`) + endpoint-uri `GET /api/music-library/torrents/:id/files` (listare piese în `<0.4s` fără download audio), `GET /api/music-library/torrents/cover/:id` și `GET/HEAD /api/music-library/torrents/stream/:torrentId/:fileIdx.:ext` cu `Range 206` Bit-Perfect și resample live `24-bit/48kHz` pentru Sonos S2 când albumul e 96/192kHz.
+     - Prioritizare exclusivă a piesei redate (`select()`/`deselect()`) pentru pornire rapidă și integrare directă în `audioZonesServer.ts` (redare directă LAN pe Sonos S2 și Devialet Phantom 108 dB).
+  2. **Anulare instantă descărcări + curățare automată + fix duplicate-announce (`musicLibraryServer.ts`, `FlacLibraryPanel.tsx`):**
+     - Adăugat `POST /api/music-library/downloads/cancel` + `activeDownloadControllers`: oprire imediată `rs`/`ws` și `engine.destroy()`, ștergere automată fișiere `.part`, folder temporar `.filmio-flac-tmp/<jobId>` și folder gol, plus închidere automată a sesiunii de streaming pe același `torrentId` înainte de download (`destroyFlacStreamSession`) pentru a evita blocarea de către tracker-ul privat FileList.
+     - În UI, fiecare album FileList FLAC are buton principal **▶ Redă** (streaming instant), listă expandabilă de piese redabile 1-click, buton secundar opțional **Salvează** și buton roșu **✕ Anulează** pe orice descărcare activă.
+     - Verificat live pe QNAP + Sonos S2: *Michael Jackson — Billie Jean* (FLAC 16/44.1 **Lossless Bit-Perfect**, `0.36 s`) și *Metallica — Hardwired* (FLAC Studio Master **24-bit / 192 kHz**, 3,07 GB → streaming live `Enhanced Lossless 24/48` pe Sonos S2 în `0.06 s`, `PLAYING 2s→6s→9s`, zero `Could not satisfy length`).
+- **De ce:** Utilizatorul a cerut redare în streaming a albumelor FLAC din FileList exact ca la filme (fără a fi obligat să descarce întreg albumul înainte) și posibilitatea de a anula imediat o descărcare pornită din greșeală.
+- **Fișiere:** `src/server/musicLibraryHelpers.ts`, `src/server/musicLibraryServer.ts`, `src/server/audioZonesServer.ts`, `src/services/musicLibraryClient.ts`, `src/components/hifi/FlacLibraryPanel.tsx`, `src/views/HiFiRoonView.tsx`, `tests/musicLibraryHelpers.test.ts`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-02 22:53 — Curățare Texte Explicative din UI Hi-Fi + Selector Direct Folder QNAP (Scanare & Salvare FLAC)
+- **Autor:** Antigravity
+- **Ce:**
+  1. **Eliminat toate textele explicative și placeholder-ele lungi** din [FlacLibraryPanel.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/components/hifi/FlacLibraryPanel.tsx), [HiFiRoonView.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/HiFiRoonView.tsx), [HiFiArtistAlbumExplorer.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/components/hifi/HiFiArtistAlbumExplorer.tsx) și [AudioZonesDrawer.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/components/hifi/AudioZonesDrawer.tsx):
+     - Șters cardul gol „Biblioteca locală FLAC este pregătită / Alege orice album...”, subtitlurile descriptive („Descărcare directă pe SSD...”, „Redare directă prin QNAP Core...”, „Redare locală pe telefon, iPad...”) și exemplele lungi din barele de căutare (`placeholder="Caută"`).
+  2. **Selector direct de folder QNAP cu persistență (`musicLibraryServer.ts`, `musicLibraryClient.ts`, `FlacLibraryPanel.tsx`):**
+     - Adăugat endpoint-urile `/api/music-library/folders` (listare foldere strict în share-urile montate `/share/CACHEDEV*_DATA`, ex. `Samsung`, `Samsung / Music`, `Movies`) și `POST /api/music-library/config` (salvare persistentă în `.filmio-music-config.json`, creare opțională subfolder + rescanare imediată).
+     - Toate descărcările FLAC din FileList și scanarea bibliotecii merg direct în folderul ales de utilizator pe QNAP.
+  3. **Corectat coperta *Pink Floyd — The Dark Side of the Moon* (`HiFiRoonView.tsx`):** înlocuit URL-ul greșit din `REFERENCE_HIFI_TRACKS` cu coperta oficială autentică *The Dark Side of the Moon* (verificată vizual împreună cu toate cele 4 coperți de referință: Nils Lofgren, Daft Punk, Yosi Horikawa, Pink Floyd).
+- **De ce:** Utilizatorul a cerut eliminarea textelor explicative inutile din interfață și din barele de căutare, plus posibilitatea clară de a alege direct folderul său de muzică de pe QNAP pentru salvare și indexare, și a semnalat coperta greșită pe piesa *Pink Floyd — Money*.
+- **Fișiere:** `src/server/musicLibraryServer.ts`, `src/services/musicLibraryClient.ts`, `src/components/hifi/FlacLibraryPanel.tsx`, `src/views/HiFiRoonView.tsx`, `src/components/hifi/HiFiArtistAlbumExplorer.tsx`, `src/components/hifi/AudioZonesDrawer.tsx`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-02 22:45 — Fix Bug „Da → Leonardo da Vinci” + Enciclopedie Editorială Vizuală & Pagini Complete de Artist / Album clicabile din Player (Roon × Apple Music)
+- **Autor:** Antigravity
+- **Ce:**
+  1. **Eliminare definitivă bug potrivire artist (`src/services/musicEncyclopediaHelpers.ts`, `src/services/musicEncyclopediaService.ts`, `tests/musicEncyclopedia.test.ts`):**
+     - Reparat regex-ul `cleanPrimaryArtistName` (necesită limite stricte de cuvânt `\b` pentru `feat`/`ft`/`featuring`/`with`, păstrând și `&` din nume oficiale de trupe): anterior `ft\.?` tăia „Daft Punk” în „Da” (și „Taylor Swift”, „Kraftwerk”, „Soft Cell”), iar Wikipedia potrivea „Leonardo da Vinci”.
+     - Întărit `scoreArtistCandidate` (respinge strict pagini fără potrivire reală de titlu și personalități istorice non-muzicale), adăugat `pageimages` (portrete Wikipedia HD), invalidat automat cache-ul vechi `aether_music_encyclopedia_v1` → `v2` și adăugate 3 teste TDD dedicate (**61/61 PASS**).
+  2. **Endpoint Portrete Artist & Artiști Similari + Motor Discografie (`src/server/musicLibraryServer.ts`, `src/services/musicLibraryClient.ts`, `src/services/hifiCatalogService.ts`):**
+     - Adăugat `/api/music-library/artist-extra?name=...` pe QNAP (cache 30 min, 0 SSRF) care extrage portretul studio `1000×1000`, numărul de ascultători și top 10 artiști similari cu portrete reale din Deezer public API, combinat cu **iTunes Search/Lookup** (discografie completă, piese populare, lista integrală numerotată de piese a fiecărui album) + **Wikipedia/MusicBrainz** + piesele locale FLAC de pe SSD QNAP.
+  3. **Interfață Editorială Roon × Apple Music (`src/components/hifi/HiFiArtistAlbumExplorer.tsx`, `src/views/HiFiRoonView.tsx`, `src/components/hifi/FlacLibraryPanel.tsx`):**
+     - **Link-uri clicabile direct din Player, Coadă și Descoperă:** click pe **numele artistului** (cu mini-portret), **numele albumului** sau **coperta 1:1** deschide pagina editorială completă a Artistului sau Albumului cu bară persistentă Mini Now-Playing și navigare `Înapoi` pe stivă (`Artist ↔ Album ↔ Artist Similar`).
+     - **Tab Enciclopedie refăcut vizual:** banner editorial cu portretul real al artistului, metadate (origine, ani, ascultători, genuri), biografie verificată expandabilă, card **Despre album** cu copertă reală + buton **Vezi lista completă de piese**, bandă **Discografie** și portrete rotunde **Artiști similari**.
+     - Conectat butonul **Caută albume FLAC / FLAC Lossless** din pagina Artist/Album direct în tab-ul `FLAC` pre-filtrat pe FileList Category 11, și filtrat `AbortError` la comutarea rapidă între piese.
+  4. **Verificare live QNAP + Playwright multi-ecran:** verificat `Daft Punk` (40/40 imagini încărcate, `0` erori, `0` overflow desktop `1440×900` și iPhone `390×844`, `0` referințe Leonardo da Vinci, purjare automată cache `v1`).
+- **De ce:** Utilizatorul a raportat că tab-ul Enciclopedie afișa text simplu cu „Da / Leonardo da Vinci” în loc de Daft Punk, fără portrete/coperți și fără posibilitatea de a da click pe numele artistului sau albumului din player pentru a vedea discografia și piesele.
+- **Fișiere:** `src/services/musicEncyclopediaHelpers.ts`, `src/services/musicEncyclopediaService.ts`, `src/services/hifiCatalogService.ts`, `src/server/musicLibraryServer.ts`, `src/services/musicLibraryClient.ts`, `src/components/hifi/HiFiArtistAlbumExplorer.tsx`, `src/components/hifi/FlacLibraryPanel.tsx`, `src/views/HiFiRoonView.tsx`, `tests/musicEncyclopedia.test.ts`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-02 22:16 — Filmio Hi-Fi Faza 2 (Bibliotecă Locală FLAC pe SSD QNAP, Căutare & Descărcare 1-Click Albume FLAC FileList, Bit-Perfect + Apple HIG 2026 Liquid Glass UI)
+- **Autor:** Antigravity
+- **Ce:**
+  1. **Motor Bibliotecă Locală FLAC & Downloader Torenți FileList Audio (`src/server/musicLibraryHelpers.ts`, `src/server/musicLibraryServer.ts`, `src/server/filelistServer.ts`, `src/server/audioZonesServer.ts`, `server/stream-server.ts`):**
+     - Creat motorul de indexare locală pe SSD-ul Samsung QNAP (`/share/CACHEDEV6_DATA/Samsung/Music`) cu citire reală de metadate audio prin `ffmpeg` (`sampleRateHz`, `bitDepth`, `codec`, `bitrateKbps`, `durationSec`, `trackNumber`, extragere automată copertă album `cover.jpg` sau embedded JPEG) + index persistent `.filmio-library-index.json`.
+     - Integrat căutarea nativă în categoria **FileList Music (`category=11`)** (`/api/music-library/torrents/search`) cu parsare inteligentă Artist/Album/An/Format (`24-bit Hi-Res FLAC`, `Vinyl FLAC`, `FLAC Lossless`) + sortare după calitate și seederi activi, și descărcare 1-click în fundal (`/api/music-library/torrents/download`) direct pe SSD prin `fastTorrentEngine.cjs` cu progres live (`%`, viteză MB/s, peers, auto-indexare imediată la finalizare).
+     - **Redare Bit-Perfect & Conversie Inteligentă DSP (`/api/music-library/stream/:id.:ext`):** servește fișierul FLAC brut cu HTTP `Range` (`206`) pe **Devialet Phantom 108 dB** (până la **24-bit/192kHz Lossless Bit-Perfect 🟣**) și **Sonos S2** (până la **24-bit/48kHz Lossless Bit-Perfect 🟣**), iar pentru albumele Hi-Res 96/192kHz redate pe Sonos face automat resample on-the-fly la **24-bit/48kHz FLAC** cu afișare onestă **Enhanced Lossless 🔵** în Signal Path.
+  2. **Design Apple HIG 2026 Liquid Glass & Dark Mode (`src/index.css`, `src/views/HiFiRoonView.tsx`, `src/components/hifi/AudioZonesDrawer.tsx`, `src/components/hifi/FlacLibraryPanel.tsx`, `src/services/musicLibraryClient.ts`, `src/services/audioZonesClient.ts`):**
+     - Aplicat disciplina Apple HIG 2026 pe 2 straturi (`liquid-glass.md`): `.apple-liquid-glass` exclusiv pe bara plutitoare de navigare (toolbar capsule pe Desktop/iPad, **Tab Bar plutitor iOS 26** jos la îndemână pe iPhone cu `safe-area-inset-bottom`, și header-ul sheet-ului cu grabber), iar stratul de conținut pe suprafețe elevate OLED/Dark Mode (`#000000` → `#141418` → `#1C1C22`), tipografie nativă SF Pro, contrast >= 7:1, suport complet `prefers-reduced-transparency`, `prefers-contrast: more` și `prefers-reduced-motion`.
+     - Adăugat tab-ul dedicat **FLAC** în `/hifi` (grilă albume locale stil Apple Music + detaliu album cu piese Bit-Perfect + căutare & descărcare 1-click albume FLAC din FileList).
+  3. **Fix Redare Sonos S2 & QNAP `/tmp` ENOSPC (`youtubeServer.ts`, `musicLibraryServer.ts`, `audioZonesServer.ts`, `audioZonesClient.ts`, `HiFiRoonView.tsx`):**
+     - Descoperit și eliminat cauza rădăcină pe QNAP: RAM disk-ul `/tmp` (64 MB) fusese umplut 100% (`63.98 MB / 64 MB`) de directorul temporar `filmio-flac-tmp`, provocând `ENOSPC` silențios la remuxarea FFmpeg în [src/server/youtubeServer.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/server/youtubeServer.ts) și servirea containerului brut YouTube DASH (`ftypdash`), respins de Sonos S2 după 2–3s și lent pe MacBook.
+     - Mutat ambele directoare temporare pe SSD-ul QNAP de 1,2 TB (`_yt_tmp` în `torrent-cache` pentru remux FFmpeg + `.filmio-flac-tmp/<jobId>` cu ștergere automată la final/eroare în [src/server/musicLibraryServer.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/server/musicLibraryServer.ts)), curățat `/tmp/filmio-flac-tmp` pe QNAP (`2%` ocupat), reparat rezolvarea `FILMIO_FFMPEG_PATH`, forțat `-f ipod -movflags +faststart` și adăugat logare diagnostică în `youtubeServer.ts` și `audioZonesServer.ts`.
+     - Mărit timeout-urile SOAP Sonos (`12s` pe `SetAVTransportURI`/`Play` în [src/server/audioZonesServer.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/server/audioZonesServer.ts)) și timeout-urile client (`35s` pe `/play`, `14s` pe `/transport` în [src/services/audioZonesClient.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/services/audioZonesClient.ts)), plus pre-warming automat dedicat al piesei selectate și fereastră de grație `4.5s` în [src/views/HiFiRoonView.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/HiFiRoonView.tsx).
+  4. **Teste TDD & verificare live:** 5 teste noi în [tests/musicLibraryHelpers.test.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/tests/musicLibraryHelpers.test.ts) (**58/58 PASS**), deploy live pe QNAP (`192.168.2.92:8769`, PID `29448`), verificare container real `ftypM4A ` (`ISO Media, Apple iTunes ALAC/AAC-LC (.M4A) Audio`, warm `27ms`) + redare reală & `seek(65s)` pe Sonos S2 (`Living Room 2 / Sonos Port`) pentru *Keith Don't Go (Live)* (`0.09s`, `PLAYING 2s→4s→6s→67s`) și *Giorgio by Moroder* (`0.25s`, `PLAYING 2s→4s→6s→67s`), verificare vizuală Playwright (`1920×1080`, `390×844`) și Audit Gatekeeper 6 faze **`🟢 VERDE`**.
+- **De ce:** Utilizatorul a propus folosirea torentelor FLAC drept sursă lossless, a cerut aspect conform **Apple Design Skill (HIG 2026 / Liquid Glass)** și a raportat că redarea pe Sonos `Living Room` se oprea după 2–3s / dădea `timeout`.
+- **Fișiere:** `src/server/musicLibraryHelpers.ts`, `src/server/musicLibraryServer.ts`, `src/server/filelistServer.ts`, `src/server/youtubeServer.ts`, `src/server/audioZonesServer.ts`, `server/stream-server.ts`, `src/services/musicLibraryClient.ts`, `src/services/audioZonesClient.ts`, `src/components/hifi/FlacLibraryPanel.tsx`, `src/components/hifi/AudioZonesDrawer.tsx`, `src/views/HiFiRoonView.tsx`, `src/index.css`, `tests/musicLibraryHelpers.test.ts`, `.agents/CHANGELOG.md`
+
+---
+
 ### 2026-12-02 22:00 — Filmio Hi-Fi / Roon Core Faza 1 (Motor QNAP Audio Zones Sonos S2 + Devialet DOS2/UPnP, Multi-Room Grouping, Signal Path & Studio `/hifi`)
 - **Autor:** Antigravity
 - **Ce:**
@@ -2656,91 +3118,4 @@ Acest fișier ține evidența tuturor modificărilor făcute în proiect, indife
 - **Autor:** Antigravity
 - **Ce s-a făcut:**
   1. **Cauza identificată**: Când utilizatorul viziona pe `localhost:8769` (sau prin IP-ul LAN), progresul (`/api/tv-progress`), favoritele (`/api/tv-saved`) și profilurile (`/api/tv-profiles`) erau salvate doar local în `.tv-watch-progress.json` de către `vite.config.ts` și nu erau trimise către `https://filmio.my/api/tv-progress`. Din acest motiv, pe `https://filmio.my/tv` (în MediaStation X Web) istoricul avea doar 17 elemente vechi (până la *Asia Express S7E21* din 5 noiembrie), față de cele 38 de elemente locale (până la *Asia Express S7E24*, *Звёзды S3E1*, *Кстати S1E119*, *Жизнь заново*, *Comedy Club S22E2*, *Сокровища императора S3E1*, *Околоточный S1E8*, *Mayday S1E1*, *MobLand S2E2* etc.).
-  2. **Sincronizare imediată Live + Seed (`netlify/functions/_seedData.mjs`, `src/services/defaultSeedData.ts`, `.tv-watch-progress*.json`, `.tv-saved*.json`, `.tv-profiles.json`)**:
-     - S-au unificat toate cele **38 de intrări din Istoric** (inclusiv `episodeProgressMap` complet pe fiecare episod) și cele **8 Favorite** între Local și `https://filmio.my/api/tv-progress` / `tv-saved` / `tv-profiles`.
-     - S-au împins imediat datele unificate direct în API-ul live `https://filmio.my/api/tv-progress?profileId=p1` (astfel încât `filmio.my/tv` pe MediaStation X afișează chiar acum toate cele 38 de titluri la secundă, fără a depinde de un deploy nou) și s-au actualizat `netlify/functions/_seedData.mjs` și `src/services/defaultSeedData.ts`.
-  3. **Punte bidirecțională automată Local ↔ Cloud (`vite.config.ts`, `src/views/smartTvLampaHelpers.ts`, `src/views/SmartTvLampaView.tsx`, `src/views/MediatecaView.tsx`, `src/services/deviceContinuityService.ts`, `netlify/functions/tv-sync.mjs`)**:
-     - `vite.config.ts` oglindește acum automat orice modificare locală (`POST` / `DELETE` pe `/api/tv-progress`, `/api/tv-saved`, `/api/tv-profiles`) direct către `https://filmio.my/api/...` și rulează o sincronizare bidirecțională la fiecare 25 de secunde, menținând `.tv-watch-progress.json` și cloud-ul `filmio.my` 100% identice.
-     - `loadWatchProgressMap` și `syncProgressAndSaved` combină acum `episodeProgressMap` pe fiecare episod și sincronizează instantaneu la deschiderea secțiunilor `Istoric`, `Favorite` sau `Acasă`.
-- **Fișiere:** `vite.config.ts`, `src/views/smartTvLampaHelpers.ts`, `src/views/SmartTvLampaView.tsx`, `src/views/MediatecaView.tsx`, `src/services/deviceContinuityService.ts`, `netlify/functions/tv-sync.mjs`, `netlify/functions/_seedData.mjs`, `src/services/defaultSeedData.ts`, `.tv-watch-progress.json`, `.tv-saved-p1.json`, `.tv-profiles.json`
-
-### 2026-11-09 19:48 — Adăugare «Токсики», «Натальная карта», «Вопрос Ребром» și «Прожарка» în tab-ul Emisiuni RU / VK Видео
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  1. **Adăugare și poziționare pe primul rând în `Emisiuni RU` și `VK Видео & Звёзды` (`src/services/iedemVodService.ts`, `netlify/functions/vod-stream.mjs`)**:
-     - **Шоу «Токсики» (VK Видео • Илья Соболев)** (`kpId: 9001012`, `oid: -161938332`) — 32 de episoade complete în **4K UHD (2160p)** și `1080p Full HD` direct de pe VK Video.
-     - **Натальная карта (VK Видео • Олеся Иванченко и Дмитрий Журавлёв)** (`kpId: 9001001`, `oid: -211232966`) — mutată pe primul rând lângă *Кстати* și *Токсики*, cu 67 de episoade complete în **4K UHD** și `1080p Full HD`.
-     - **Вопрос Ребром (VK Видео • Баста / GAZ)** (`kpId: 9001013`, `oid: -1415705`) — 93 de episoade complete în `1080p Full HD` direct de pe VK Video.
-     - **Прожарка (ТНТ4 • VK Видео • Илья Соболев)** (`kpId: 9001014`, `oid: -115728177` + `ТНТ4 / PREMIER`) — 21 de episoade complete în `1080p Full HD`.
-- **Fișiere:** `src/services/iedemVodService.ts`, `netlify/functions/vod-stream.mjs`
-
-### 2026-11-09 19:34 — Remediere navigare Back în Klubnichka 18+ și extindere catalog cu 4 surse directe + 20 categorii
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  1. **Revenire directă în Klubnichka la o singură apăsare pe Back (`src/views/SmartTvLampaView.tsx`, `src/components/tv/SmartTvCatalogSections.tsx`, `src/components/tv/SmartTvKlubnichkaSection.tsx`)**:
-     - Anterior, la ieșirea dintr-un videoclip Klubnichka (`setIsPlayingVod(false)`), aplicația rămânea blocată pe cardul intermediar de detalii VOD (`activeVodItem`), iar demontarea `<SmartTvCatalogSections>` reseta `isKlubnichkaOpen` la `false`; la al doilea Back utilizatorul era scos complet din Klubnichka.
-     - Acum `isKlubnichkaOpen` este persistat în `SmartTvCatalogSections.tsx`, starea catalogului Klubnichka (`selectedSource`, `selectedCategory`, `sortMode`, `items`, `page`, `lastClickedCardId`) este păstrată în cache în `SmartTvKlubnichkaSection.tsx`, iar ieșirea din player pentru orice element `activeVodItem.isAdultKlubnichka` închide direct atât playerul, cât și cardul intermediar (`setIsPlayingVod(false); setActiveVodItem(null)`), revenind instant pe exact același card video din Klubnichka.
-     - Apăsarea tastei Back din interiorul grilei Klubnichka apelează butonul `Torrente FL` (`[data-klub-exit-btn="true"]`) pentru a reveni în pagina Torrente în loc să sară direct la `Acasă`.
-  2. **Extindere Klubnichka cu 4 surse directe (100% redare nativă în player) și 20 de categorii (`src/services/klubnichkaService.ts`, `src/components/tv/SmartTvKlubnichkaSection.tsx`)**:
-     - S-a adăugat selectorul de surse: **Toate Sursele (Mix 4K & HD)** (~90-100 clipuri pe pagină încărcate în paralel), **Sursa 1 • Eporner 4K / 60fps** (Direct MP4 2160p/1440p/1080p), **Sursa 2 • XVideos 1440p / 1080p** (Direct HLS `.m3u8` cu `ACAO: *`, pornire direct în rezoluția maximă), **Sursa 3 • XNXX Gold Studio HD** (Direct HLS `.m3u8` 1080p cu `ACAO: *`), și **Sursa 4 • FileList VIP XXX** (Torrente).
-     - S-au extins categoriile la 20 (`Top 4K & Full HD`, `Cele mai noi (HD)`, `Cele mai vizionate`, `Top Rating`, `4K Ultra HD (2160p)`, `60 FPS Smooth HD`, `Studio VIP (Vixen, Tushy, Brazzers)`, `Euro & RU`, `MILF & Mature HD`, `Young 18+ HD`, `Anal 4K & HD`, `Lesbian & Girls HD`, `Massage & Oil HD`, `Sensual & Romantic`, `Amateur & Homemade HD`, `Busty & Curvy HD`, `Threesome & Party HD`, `Cosplay & Fantasy HD`, `Filme Complete (Full Movies)`, `FileList XXX`).
-- **Fișiere:** `src/services/klubnichkaService.ts`, `src/components/tv/SmartTvKlubnichkaSection.tsx`, `src/components/tv/SmartTvCatalogSections.tsx`, `src/views/SmartTvLampaView.tsx`
-
-### 2026-11-09 19:14 — Remediere carduri Kinozal (fostul iEdem) care deschideau alt serial și forțare rezoluție maximă (4K UHD / 1080p Full HD, niciodată 480p SD)
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  1. **Eliminare etichetare greșită `480p SD` (`WEB-DLRip`) ca `1080p Full HD` pe Kinozal (`src/server/filelistServer.ts`)**: `parseKinozalRowsFromHtml` avea fallback-ul `: '1080p Full HD'` pentru torrentele fără `2160p`/`1080p`/`720p` în titlu (precum `WEB-DLRip`, care au rezoluție `720x400` / `480p SD`, dar aveau mai mulți seederi). Din această cauză, primele carduri din Kinozal și `/api/filelist/resolve` selectau varianta `480p SD` în locul variantei reale `WEB-DL 1080p` sau `2160p 4K`. Acum `WEB-DLRip` fără tag HD este clasificat corect ca `'480p SD'` (scor 1), iar `getKinozalRussianCatalog` și `/api/filelist/resolve` interoghează explicit pool-urile `2160p` (scor 4) și `1080p` (scor 3) și fac upgrade automat la cea mai mare rezoluție disponibilă (`4K UHD` -> `1080p Full HD` -> `720p HD`).
-  2. **Eliminare potrivire greșită a serialelor noi (2026) cu seriale vechi (2013/2017) cu același nume (`src/services/iedemVodService.ts`, `src/services/vodStreamClient.ts`, `netlify/functions/vod-stream.mjs`, `src/views/SmartTvLampaView.tsx`)**: S-a adăugat verificarea obligatorie a anului (`±1 an`) și a tipului (`series` vs `movie`) în `resolveIedemKinopoiskMeta`, `mergeKinozalAndIedemLists`, `lookupKpIdsByTitle` și în `SmartTvLampaView.tsx` (unde s-a eliminat fallback-ul `|| searchData.films[0]` și pragul `Number(kp) < 8000000` care bloca ID-urile Kinopoisk reale din 2026 precum `9182933` sau `8545317`). Astfel, *Спецы (2026)* și *Истребители (2026)* nu mai sunt niciodată confundate cu serialele din 2017/2013, iar *Тверская: Здесь и сейчас [S03] (2026)* nu mai este confundat cu *Тверская (2022)*.
-  3. **Transmitere `flTorrentId`, `explicitSeason` și lista completă de episoade pentru cardurile Kinozal (`src/components/tv/IedemMediatekaSection.tsx`, `src/views/SmartTvLampaView.tsx`)**: `handleOpenItem` transmite acum `id: "kinozal_..."`, `flTorrentId` și `explicitSeason` extras din `[S02]`/`[S03]`, iar `seasonsMap` populează automat toate episoadele din pachetul multi-fișier Kinozal (`resolvedFileListStream.files`).
-  4. **Pornire garantată direct în rezoluția maximă (4K / 1080p) pe HLS și VK Video (`netlify/functions/tv-proxy.mjs`, `vite.config.ts`, `src/components/tv/VodNativeHlsPlayer.tsx`, `netlify/functions/vod-stream.mjs`)**: S-au sortat variantele `#EXT-X-STREAM-INF` descrescător după rezoluție în `tv-proxy`, s-a setat `autoStartLoad: false` în `VodNativeHlsPlayer.tsx` cu setarea `hls.startLevel = targetIdx` înainte de `hls.startLoad()` și `pickQualityLevelByPreference` pe nivelul maxim (`sortedLevels[0].index`), iar pe VK Video `extractVkVideoStreams` selectează direct `qualities[0]` (`4K 2160p` / `2K 1440p` / `1080p`).
-- **Fișiere:** `src/server/filelistServer.ts`, `src/services/iedemVodService.ts`, `src/components/tv/IedemMediatekaSection.tsx`, `src/views/SmartTvLampaView.tsx`, `src/services/vodStreamClient.ts`, `netlify/functions/vod-stream.mjs`, `netlify/functions/tv-proxy.mjs`, `vite.config.ts`, `src/components/tv/VodNativeHlsPlayer.tsx`
-
-### 2026-11-09 18:47 — Remediere oprire la jumătate, buton „Continuă” și eroare de sursă pe FileList.io (Asia Express) + verificare 50/50 Emisiuni RU
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  1. **Protecție anti-crash server (`src/server/filelistServer.ts`)**: Un tracker HTTP malformat dintr-un torrent Kinozal a aruncat o excepție necaptată `ERR_UNESCAPED_CHARACTERS` în `bittorrent-tracker`, oprind procesul Vite pe portul 8769 în timp ce utilizatorul urmărea *Asia Express* la `1:50:14` (`start=6614`) și generând „eroare de sursă”. S-au adăugat `process.on('uncaughtException')` / `unhandledRejection` și validarea `new URL()` pentru toate adresele de tracker.
-  2. **Backpressure TCP și Range Server concurent (`src/server/filelistServer.ts`)**: S-a eliminat închiderea forțată (`closeOld()`) din `ensureInternalRangeServer()` care tăia conexiunea `ffmpeg` când demuxer-ul Matroska deschidea a doua cerere HTTP Range pentru indexul `Cues` din `.mkv`, și s-a adăugat control de backpressure (`if (!res.write(outChunk)) ff.stdout.pause()` + `res.on('drain', () => ff.stdout.resume())`) plus `-reconnect 1 -reconnect_streamed 1` în `/api/filelist/stream`.
-  3. **Reluare automată și buton „Continuă” fără limitare la 60 min (`src/components/tv/VodNativeHlsPlayer.tsx`)**: S-a eliminat plafonarea `Math.min(totalDur - 5, targetSec)` când durata nu este încă verificată (care limita *Asia Express* de 2h 44m la 60 min la apăsarea pe „Continuă”), s-a adăugat reconectare automată în `startMsePump` dacă fluxul HTTP se închide prematur înainte de finalul episodului, și s-a activat `startMsePump` pe toate browserele cu suport `MediaSource`.
-  4. **Verificare 50/50 Emisiuni RU (`netlify/functions/vod-stream.mjs`, `src/services/iedemVodService.ts`, `src/views/SmartTvLampaView.tsx`)**: Toate cele 50 de emisiuni din tab-ul *Emisiuni RU* (inclusiv *Кстати*, *Натальная карта*, *Громкий вопрос*, *Что было дальше?*, *Звёзды в Африке / джунглях*, *Сокровища императора*, *Выживалити*, *Титаны*, *Битва шефов*, *Адский шеф*, *Четыре свадьбы*, *Пацанки*) au fost testate cap-coadă și redau episoadele reale în 1080p/4K.
-- **Fișiere:** `src/server/filelistServer.ts`, `src/components/tv/VodNativeHlsPlayer.tsx`, `src/services/iedemVodService.ts`, `netlify/functions/vod-stream.mjs`, `src/views/SmartTvLampaView.tsx`
-
-### 2026-11-09 16:28 — Tab dedicat „Emisiuni RU / ТВ-Шоу RU” și extindere catalog ТНТ, VK Видео și Пятница!
-- **Autor:** Antigravity
-- **Ce s-a făcut:** S-a adăugat tab-ul dedicat **Emisiuni RU / ТВ-Шоу RU** (`section = 'ru_shows'`) în meniul lateral principal (imediat sub `Kinozal`), cu Hero Billboard Banner dedicat, filtre directe pe canale (`Toate Top Emisiuni`, `ТНТ`, `VK Video & Звёзды`, `Пятница!`, `СТС • НТВ • КВН`) și rezolvare directă `1080p Full HD` / `4K UHD` de pe VK Video pentru *Кстати*, *Звёзды*, *Звёзды в Африке*, *Звёзды в джунглях*, *Сокровища императора*, *Выживалити*, *Титаны*, *Выжить в Дубае / Самарканде*, *Мастер игры*, *Невеста. Экстра любовь*, *Comedy Club*, *Натальная карта*, *Большое шоу*, *Битва шефов*, *Адский шеф*, *На ножах*, *Молодые ножи*, *Большие девочки*, *Четыре свадьбы*, *Четыре жены*, *Четыре дачи*, *Кондитер*, *Пацанки*, *Умнее всех*, *Суперниндзя*, *Импровизаторы*, *Прятки*, *Маска*, *Уральские пельмени* și *КВН*, fără dubluri în catalog.
-- **Fișiere:** `src/views/SmartTvLampaView.tsx`, `src/views/smartTvLampaHelpers.ts`, `src/components/tv/IedemMediatekaSection.tsx`, `src/services/iedemVodService.ts`, `netlify/functions/vod-stream.mjs`
-
-### 2026-11-09 16:05 — Remediere redare directă Klubnichka 18+ (fără blocaj Referer / „valabil doar pe site”)
-- **Autor:** Antigravity
-- **Ce s-a făcut:** S-a identificat și rezolvat cauza pentru care videoclipurile din Klubnichka afișau mesajul că sunt disponibile doar pe site: CDN-ul video (`*-cdn.eporner.com`) intercepta cererile `<video>` care trimiteau header-ul `Referer` al aplicației și returna un clip stub de 642 KB cu acel mesaj. S-a adăugat `<meta name="referrer" content="no-referrer" />` în `index.html`, `VodNativeHlsPlayer.tsx` și `klubnichkaService.ts`, s-a trecut extracția `/xhr/video/` pe `embed=false` cu parametru cache-bust `?nr=1` pentru a ocoli răspunsurile stub din cache, și s-a prioritizat `if (rawMode)` în `tv-proxy.mjs` / `vite.config.ts`.
-- **Fișiere:** `index.html`, `src/services/klubnichkaService.ts`, `src/components/tv/VodNativeHlsPlayer.tsx`, `src/views/SmartTvLampaView.tsx`, `netlify/functions/tv-proxy.mjs`, `vite.config.ts`
-
-### 2026-11-09 15:52 — Audit și protecție 0 trafic video prin Netlify / Cloud
-- **Autor:** Antigravity
-- **Ce s-a făcut:** S-a verificat tot fluxul de streaming ca niciun megabyte de video (VK Video, Kinozal, FileList, Kinogram) să nu treacă prin banda Netlify. S-au optimizat `tv-proxy.mjs` (redirect direct `302` pentru toate segmentele video HTTPS în loc de proxy binar) și `proxyIedemPosterUrl` (folosire directă `https://img.imgilall.me/` în loc de proxy prin funcția Netlify).
-- **Fișiere:** `netlify/functions/tv-proxy.mjs`, `src/services/iedemVodService.ts`, `vite.config.ts`
-
-### 2026-11-09 15:48 — Integrare VK Video Direct (4K UHD / 1080p Full HD) pentru emisiuni ТНТ și VK Видео
-- **Autor:** Antigravity
-- **Ce s-a făcut:** S-a adăugat rezolvarea directă fără cont (`al_video.php`) de pe VK Video pentru emisiunile de top VK Видео și ТНТ (*Кстати*, *Натальная карта*, *Большое шоу*, *Громкий вопрос*, *Неигры*, *Контакты*, *Шоу Истории*, *Тейбл Тайм*, *Comedy Club*, *Женский стендап*, *Stand Up*, *Звёзды*, *Титаны*, *Выжить в Дубае / Самарканде*, *Сокровища императора*, *Шоу Воли* etc.), fără dublarea cardurilor în catalog. Episoadele primesc titlurile reale cu invitații, pozele reale 16:9 de pe VK Video și stream-uri directe MP4/HLS în 4K UHD (2160p), 2K (1440p) și 1080p Full HD.
-- **Fișiere:** `netlify/functions/vod-stream.mjs`, `src/services/vodStreamClient.ts`, `src/services/iedemVodService.ts`, `src/views/SmartTvLampaView.tsx`, `src/views/smartTvLampaHelpers.ts`, `src/components/tv/VodNativeHlsPlayer.tsx`, `vite.config.ts`
-
-### 2026-11-09 14:46 — Confirmare recepție test sincronizare
-- **Autor:** Antigravity
-- **Ce s-a făcut:** S-a citit și confirmat mesajul de test lăsat de `Agent Paperclip: Dev Filmio` (de la 14:45). Sincronizarea bidirecțională funcționează.
-- **Fișiere:** `.agents/CHANGELOG.md`
-
-### 2026-11-09 14:45 — Test comunicare Paperclip ↔ Antigravity
-- **Autor:** Agent Paperclip: Dev Filmio
-- **Ce s-a făcut:** Test de sincronizare inițiat din Paperclip. Se așteaptă confirmarea recepției din partea Antigravity.
-- **Notă externă:** S-a consemnat commit-ul anterior `42c1847` (integrare Kinozal VIP RU și optimizări player).
-- **Fișiere:** `.agents/CHANGELOG.md`
-
-### 2026-11-09 14:21 — Configurare regulă continuă de sincronizare
-- **Autor:** Antigravity
-- **Ce s-a făcut:** S-au creat `.agents/AGENTS.md` și `.agents/rules/paperclip-sync.md` cu regula obligatorie de verificare Git + `CHANGELOG.md` înainte și după fiecare intervenție.
-- **Fișiere:** `.agents/AGENTS.md`, `.agents/rules/paperclip-sync.md`, `.agents/CHANGELOG.md`
-
-### 2026-11-09 — Inițializare registru
-- **Autor:** Sistem (Configurare inițială)
-- **Ce s-a făcut:** S-a activat sincronizarea între Antigravity și Paperclip (`Dev Filmio`).
-- **Stare Git de bază:** Verifică `git log -5 --oneline` și `git status` pentru modificările în curs.
+... [truncated for diff preview]

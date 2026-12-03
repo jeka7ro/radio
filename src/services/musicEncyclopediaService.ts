@@ -1,9 +1,21 @@
 import { translateTextToLang } from './actorService';
+import {
+  ALBUM_KEYWORDS_RE,
+  NON_MUSIC_BLACKLIST_RE,
+  SONG_KEYWORDS_RE,
+  type WikiCandidatePage,
+  cleanPrimaryArtistName,
+  normalizeCompare,
+  scoreArtistCandidate,
+} from './musicEncyclopediaHelpers';
+
+export { cleanPrimaryArtistName, scoreArtistCandidate, type WikiCandidatePage };
 
 export interface MusicEncyclopediaData {
   artistName: string;
   artistTagline?: string;
   artistBio?: string;
+  artistImageUrl?: string;
   artistOrigin?: string;
   artistActiveYears?: string;
   artistTypeLabel?: string;
@@ -11,6 +23,7 @@ export interface MusicEncyclopediaData {
   songStory?: string;
   songStoryTitle?: string;
   albumStory?: string;
+  albumImageUrl?: string;
   sourceLang?: string;
 }
 
@@ -23,13 +36,6 @@ export interface MusicEncyclopediaParams {
   lang: 'ro' | 'en' | 'ru';
 }
 
-interface WikiCandidatePage {
-  title: string;
-  description: string;
-  extract: string;
-  lang: 'ro' | 'en' | 'it' | 'ru';
-}
-
 interface MusicBrainzArtistMeta {
   name?: string;
   type?: string;
@@ -39,39 +45,12 @@ interface MusicBrainzArtistMeta {
   styles: string[];
 }
 
-const CACHE_STORAGE_KEY = 'aether_music_encyclopedia_v1';
+const LEGACY_CACHE_STORAGE_KEY = 'aether_music_encyclopedia_v1';
+const CACHE_STORAGE_KEY = 'aether_music_encyclopedia_v2';
 const MAX_LOCAL_CACHE_ENTRIES = 80;
 const memoryCache = new Map<string, MusicEncyclopediaData>();
 const inFlightCache = new Map<string, Promise<MusicEncyclopediaData>>();
-
-const MUSIC_ARTIST_KEYWORDS_RE =
-  /\b(singer|musician|songwriter|rapper|band|vocalist|composer|producer|discography|album|single|record|music|rock|pop|jazz|blues|hip[- ]hop|electronic|dj|duo|trio|guitarist|pianist|cântăreț|cântăreață|muzician|formație|trupă|compozitor|interpret|melodie|formație|cantante|cantautore|musicista|gruppo musicale|brano|певец|певица|музыкант|группа|рэпер|композитор|исполнитель|альбом|песня)\b/i;
-
-const NON_MUSIC_BLACKLIST_RE =
-  /\b(ocean liner|cruise ship|passenger ship|pachebot|motonave|merchant ship|battleship|warship|footballer|Politician și armator)\b/i;
-
-const SONG_KEYWORDS_RE =
-  /\b(song|single|track|ballad|recording|hit single|duet|piesă|melodie|single de|cântec|brano|singolo|canzone|песня|сингл|композиция|трек)\b/i;
-
-const ALBUM_KEYWORDS_RE =
-  /\b(album|studio album|live album|compilation|soundtrack|extended play|discografie|album de studio|альбом|студийный альбом)\b/i;
-
-function normalizeCompare(raw?: string): string {
-  return String(raw || '')
-    .toLowerCase()
-    .replace(/\([^)]*\)/g, '')
-    .replace(/[^a-z0-9а-яёăâîșț]/gi, '')
-    .trim();
-}
-
-export function cleanPrimaryArtistName(rawArtist: string): string {
-  const clean = String(rawArtist || '').trim();
-  if (!clean) return '';
-  const firstPart = clean
-    .split(/\s*(?:feat\.?|ft\.?|featuring|&|,|×|;|\bwith\b)\s*/i)[0]
-    .trim();
-  return firstPart || clean;
-}
+let legacyCachePurged = false;
 
 function getLangPriority(lang: 'ro' | 'en' | 'ru'): Array<'ro' | 'en' | 'it' | 'ru'> {
   if (lang === 'ru') return ['ru', 'en', 'ro'];
@@ -82,6 +61,14 @@ function getLangPriority(lang: 'ro' | 'en' | 'ru'): Array<'ro' | 'en' | 'it' | '
 function readLocalCache(key: string): MusicEncyclopediaData | null {
   if (typeof window === 'undefined') return null;
   try {
+    if (!legacyCachePurged) {
+      legacyCachePurged = true;
+      try {
+        window.localStorage.removeItem(LEGACY_CACHE_STORAGE_KEY);
+      } catch {
+        // ignore
+      }
+    }
     const raw = window.localStorage.getItem(CACHE_STORAGE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Record<
@@ -150,7 +137,9 @@ async function queryWikipediaSearch(
     generator: 'search',
     gsrsearch: q,
     gsrlimit: '6',
-    prop: 'extracts|description|pageprops',
+    prop: 'extracts|description|pageprops|pageimages',
+    piprop: 'thumbnail',
+    pithumbsize: '800',
     exintro: '0',
     explaintext: '1',
     exchars: '2800',
@@ -168,6 +157,10 @@ async function queryWikipediaSearch(
       title: String(p?.title || '').trim(),
       description: String(p?.description || '').trim(),
       extract: String(p?.extract || '').trim(),
+      thumbnailUrl:
+        typeof p?.thumbnail?.source === 'string' && p.thumbnail.source.startsWith('http')
+          ? p.thumbnail.source
+          : undefined,
       lang: wikiLang,
     }))
     .filter((p) => p.title && p.extract.length >= 60);
@@ -217,40 +210,6 @@ async function translateParagraphs(
   return translated.filter(Boolean).join('\n\n');
 }
 
-function scoreArtistCandidate(
-  page: WikiCandidatePage,
-  artistName: string,
-  titleHint?: string,
-  albumHint?: string
-): number {
-  const head = `${page.title} ${page.description} ${page.extract.slice(0, 900)}`;
-  if (NON_MUSIC_BLACKLIST_RE.test(head)) return -100;
-  if (!MUSIC_ARTIST_KEYWORDS_RE.test(head)) return -50;
-
-  const targetNorm = normalizeCompare(artistName);
-  const pageTitleNorm = normalizeCompare(page.title);
-  let score = 10;
-
-  if (pageTitleNorm === targetNorm) score += 45;
-  else if (pageTitleNorm.startsWith(targetNorm) || targetNorm.startsWith(pageTitleNorm)) score += 22;
-  else if (normalizeCompare(page.extract.slice(0, 180)).includes(targetNorm)) score += 12;
-
-  if (/\((cântăreț|cântăreață|muzician|singer|musician|rapper|band|group|formație|trupă|cantante|певец|группа)/i.test(page.title)) {
-    score += 25;
-  }
-  if (/\b(singer|musician|band|rapper|composer|cântăreț|muzician|formație|cantante|певец|группа)\b/i.test(page.description)) {
-    score += 20;
-  }
-  const extractLower = page.extract.toLowerCase();
-  if (titleHint && titleHint.length >= 3 && extractLower.includes(titleHint.toLowerCase())) {
-    score += 18;
-  }
-  if (albumHint && albumHint.length >= 3 && extractLower.includes(albumHint.toLowerCase())) {
-    score += 14;
-  }
-  return score;
-}
-
 async function resolveArtistWikipediaBio(
   artistName: string,
   langPriority: Array<'ro' | 'en' | 'it' | 'ru'>,
@@ -259,6 +218,8 @@ async function resolveArtistWikipediaBio(
 ): Promise<WikiCandidatePage | null> {
   const primary = cleanPrimaryArtistName(artistName);
   if (!primary) return null;
+
+  let bestOverall: { page: WikiCandidatePage; score: number } | null = null;
 
   for (const wLang of langPriority) {
     const querySuffix =
@@ -276,7 +237,10 @@ async function resolveArtistWikipediaBio(
 
     const mergedMap = new Map<string, WikiCandidatePage>();
     for (const p of [...qualifiedPages, ...directPages]) {
-      if (!mergedMap.has(p.title)) mergedMap.set(p.title, p);
+      const existing = mergedMap.get(p.title);
+      if (!existing || (!existing.thumbnailUrl && p.thumbnailUrl)) {
+        mergedMap.set(p.title, p);
+      }
     }
 
     let best: WikiCandidatePage | null = null;
@@ -288,11 +252,17 @@ async function resolveArtistWikipediaBio(
         best = candidate;
       }
     }
-    if (best && bestScore >= 20) {
-      return best;
+    if (best && bestScore >= 40) {
+      if (!bestOverall || bestScore > bestOverall.score) {
+        bestOverall = { page: best, score: bestScore };
+      }
+      // If we got an exact native match WITH an image, stop early; otherwise also check en.wikipedia
+      if (bestScore >= 75 && best.thumbnailUrl) {
+        return best;
+      }
     }
   }
-  return null;
+  return bestOverall?.page || null;
 }
 
 async function resolveEntityStoryFromWikipedia(
@@ -527,6 +497,7 @@ export async function loadMusicEncyclopedia(
       artistName: cleanPrimaryArtistName(cleanArtist) || cleanArtist,
       artistTagline: artistTaglineTr || params.genre || undefined,
       artistBio: artistBioTr || buildFallbackBio(params, mbMeta),
+      artistImageUrl: artistWiki?.thumbnailUrl || undefined,
       artistOrigin: mbMeta.origin,
       artistActiveYears: activeYears,
       artistTypeLabel: localizeArtistType(mbMeta.type, lang),
@@ -534,6 +505,7 @@ export async function loadMusicEncyclopedia(
       songStory: songStoryTr || undefined,
       songStoryTitle: songWiki?.title || undefined,
       albumStory: albumStoryTr || undefined,
+      albumImageUrl: albumWiki?.thumbnailUrl || undefined,
       sourceLang: artistWiki?.lang || songWiki?.lang || albumWiki?.lang,
     };
 

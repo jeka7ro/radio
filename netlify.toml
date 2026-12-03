@@ -196,6 +196,24 @@
     Referrer-Policy = "no-referrer"
 
 [[headers]]
+  for = "/hifi/*"
+  [headers.values]
+    Cache-Control = "no-cache, no-store, must-revalidate"
+    Referrer-Policy = "no-referrer"
+
+[[headers]]
+  for = "/hifi-manifest.webmanifest"
+  [headers.values]
+    Content-Type = "application/manifest+json; charset=utf-8"
+    Cache-Control = "no-cache"
+
+[[headers]]
+  for = "/manifest.webmanifest"
+  [headers.values]
+    Content-Type = "application/manifest+json; charset=utf-8"
+    Cache-Control = "no-cache"
+
+[[headers]]
   for = "/assets/*"
   [headers.values]
     Cache-Control = "public, max-age=31536000, immutable"
@@ -210,6 +228,23 @@
   for = "/sw.js"
   [headers.values]
     Cache-Control = "no-cache, no-store, must-revalidate"
+
+[[redirects]]
+  from = "/hifi"
+  to = "/hifi/index.html"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/hifi/"
+  to = "/hifi/index.html"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/hifi/*"
+  to = "/hifi/index.html"
+  status = 200
 
 [[redirects]]
   from = "/*"

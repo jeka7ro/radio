@@ -6,15 +6,22 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 
 const requireModule = createRequire(import.meta.url);
-let ffmpegBinaryPath = 'ffmpeg';
-try {
-  const staticPath = requireModule('ffmpeg-static');
-  if (typeof staticPath === 'string' && staticPath) {
-    ffmpegBinaryPath = staticPath;
+function resolveYoutubeFfmpegBinary(): string {
+  const envBin = (process.env.FILMIO_FFMPEG_PATH || '').trim();
+  if (envBin && fs.existsSync(envBin)) {
+    return envBin;
   }
-} catch {
-  // fallback to system ffmpeg
+  try {
+    const staticPath = requireModule('ffmpeg-static');
+    if (typeof staticPath === 'string' && staticPath && fs.existsSync(staticPath)) {
+      return staticPath;
+    }
+  } catch {
+    // fallback to system ffmpeg
+  }
+  return 'ffmpeg';
 }
+const ffmpegBinaryPath = resolveYoutubeFfmpegBinary();
 
 export interface YouTubeVideoItem {
   videoId: string;
@@ -101,13 +108,36 @@ function pruneCleanM4aCache(): void {
   }
 }
 
+function getSafeMediaTmpDir(): string {
+  const candidates = [
+    (process.env.FILMIO_TMP_DIR || '').trim(),
+    '/share/CACHEDEV6_DATA/filmio/qnap/data/torrent-cache/_yt_tmp',
+    '/tmp/aether-torrents/_yt_tmp',
+  ].filter(Boolean);
+
+  for (const dir of candidates) {
+    const parent = path.dirname(dir);
+    try {
+      if (dir === candidates[0] || fs.existsSync(parent)) {
+        if (!fs.existsSync(dir)) {
+          fs.mkdirSync(dir, { recursive: true });
+        }
+        return dir;
+      }
+    } catch {
+      // try next candidate
+    }
+  }
+  return os.tmpdir();
+}
+
 function remuxBufferToCleanFaststartM4a(
   rawBuf: Buffer,
   isWebmOrNonMp4: boolean
 ): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     const stamp = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-    const tmpDir = os.tmpdir();
+    const tmpDir = getSafeMediaTmpDir();
     const inPath = path.join(
       tmpDir,
       `filmio_yt_in_${stamp}.${isWebmOrNonMp4 ? 'webm' : 'm4a'}`
@@ -148,6 +178,8 @@ function remuxBufferToCleanFaststartM4a(
           'aac',
           '-b:a',
           '192k',
+          '-f',
+          'ipod',
           '-movflags',
           '+faststart',
           outPath,
@@ -162,6 +194,8 @@ function remuxBufferToCleanFaststartM4a(
           '-vn',
           '-c:a',
           'copy',
+          '-f',
+          'ipod',
           '-movflags',
           '+faststart',
           outPath,
@@ -169,6 +203,10 @@ function remuxBufferToCleanFaststartM4a(
 
     const proc = spawn(ffmpegBinaryPath, args, {
       stdio: ['ignore', 'ignore', 'pipe'],
+    });
+    let stderrBuf = '';
+    proc.stderr?.on('data', (chunk) => {
+      if (stderrBuf.length < 4096) stderrBuf += chunk.toString('utf8');
     });
     let settled = false;
     const timer = setTimeout(() => {
@@ -210,7 +248,11 @@ function remuxBufferToCleanFaststartM4a(
         }
       }
       cleanup();
-      reject(new Error(`ffmpeg M4A remux exited with code ${code}`));
+      reject(
+        new Error(
+          `ffmpeg M4A remux exited with code ${code}${stderrBuf.trim() ? `: ${stderrBuf.trim()}` : ''}`
+        )
+      );
     });
   });
 }
@@ -354,7 +396,11 @@ async function getOrBuildCleanM4aAudioBuffer(
       cleanM4aCache.set(videoId, entry);
       pruneCleanM4aCache();
       return entry;
-    } catch {
+    } catch (err) {
+      console.warn(
+        '[YouTubeAudio] clean M4A build failed:',
+        err instanceof Error ? err.message : String(err)
+      );
       return null;
     }
   })().finally(() => {
