@@ -277,3 +277,23 @@ export function isHardwareTvDevice(): boolean {
 export function isIpadTabletDevice(): boolean {
   return getCurrentPlatformCapabilities().isIpadTablet;
 }
+
+/**
+ * Decides whether it is safe and useful to eagerly inject YouTube's heavy `iframe_api`
+ * (`https://www.youtube.com/embed/?autoplay=1` + WebGL context) when entering Music.
+ * - On QNAP LAN / active Home Bridge (`canUseDirectAudio`), HTML5 `<audio>` streams clean M4A directly
+ *   so an eager YouTube iframe is wasted RAM/GPU.
+ * - On hardware Smart TVs (LG webOS / Samsung Tizen / Android TV), spawning a nested YouTube embed
+ *   iframe + WebGL context inside the TV WebView risks OOM renderer kills and page reload loops.
+ * - On cloud mobile/iPad/desktop (no local bridge, not hardware TV), prewarming preserves instant
+ *   tap-gesture playback on iOS Safari.
+ */
+export function shouldPrewarmYoutubeMusicIframe(params: {
+  canUseDirectAudio: boolean;
+  isHardwareTv: boolean;
+}): boolean {
+  if (params.canUseDirectAudio || params.isHardwareTv) {
+    return false;
+  }
+  return true;
+}

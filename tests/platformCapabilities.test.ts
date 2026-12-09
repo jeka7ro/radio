@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   classifyPlatform,
   isSmartTvUserAgent,
+  shouldPrewarmYoutubeMusicIframe,
 } from '../src/utils/platformCapabilities.ts';
 
 test('LG webOS Smart TV 1080p classifies as hardware-tv with 32px subtitles and no backdrop blur', () => {
@@ -226,5 +227,27 @@ test('Private LAN host detection recognizes RFC1918 subnets accurately', () => {
   assert.equal(
     classifyPlatform({ userAgent: 'Chrome', hostname: 'filmio.my' }).isPrivateLanHost,
     false
+  );
+});
+
+test('shouldPrewarmYoutubeMusicIframe skips heavy YouTube iframe on QNAP LAN and hardware Smart TVs, keeps cloud mobile/desktop fast-path', () => {
+  // QNAP LAN (192.168.2.92:8769) / active bridge uses native <audio> directly -> NEVER spawn YouTube WebGL iframe
+  assert.equal(
+    shouldPrewarmYoutubeMusicIframe({ canUseDirectAudio: true, isHardwareTv: true }),
+    false
+  );
+  assert.equal(
+    shouldPrewarmYoutubeMusicIframe({ canUseDirectAudio: true, isHardwareTv: false }),
+    false
+  );
+  // Hardware Smart TV (LG webOS / Samsung Tizen) on cloud -> NEVER eagerly mount YouTube WebGL iframe on Muzică tab entry
+  assert.equal(
+    shouldPrewarmYoutubeMusicIframe({ canUseDirectAudio: false, isHardwareTv: true }),
+    false
+  );
+  // Cloud iPhone / iPad / Desktop without local QNAP bridge -> keep eager YT.Player prewarm for iOS tap gesture
+  assert.equal(
+    shouldPrewarmYoutubeMusicIframe({ canUseDirectAudio: false, isHardwareTv: false }),
+    true
   );
 });

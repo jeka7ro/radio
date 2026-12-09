@@ -13,6 +13,11 @@ import {
   parseRawStreamMetadata,
 } from '../utils/cleanTrackMetadata';
 import {
+  isAdProneRussianRadioHost,
+  resolveAdFreeHlsPlaylistInBrowser,
+  upgradeRussianAdPrerollStreamUrl,
+} from '../utils/radioStreamRules';
+import {
   claimMediaSession,
   releaseMediaSession,
   updateMediaSessionPlaybackState,
@@ -148,6 +153,9 @@ export function useAudioPlayer() {
     let sessionRecoveries = 0;
 
     const rawUrl = normalizedStationRawUrl;
+    const upgradedStream = upgradeRussianAdPrerollStreamUrl(rawUrl);
+    const primaryStreamUrl = upgradedStream.url || rawUrl;
+    const fallbackOriginalUrl = upgradedStream.fallbackUrl;
     const isPageHttps =
       typeof window !== 'undefined' && window.location.protocol === 'https:';
     const isLocalNodeProxy = isDirectLocalHost();
@@ -161,44 +169,57 @@ export function useAudioPlayer() {
       }${cacheBust ? `&_nc=${Date.now()}` : ''}`;
 
     const getEffectiveStreamUrl = (attempt: number, forceHttps: boolean) => {
-      // On local Node/LAN server, use local proxy with 2x preroll ad-skipper & unlimited TCP pipe
+      // On local Node/LAN server, use local proxy with HLS/Icecast preroll ad-skipper & unlimited TCP pipe
       if (isLocalNodeProxy) {
         if (attempt === 0) {
-          return buildAudioProxyUrl(rawUrl, true);
+          return buildAudioProxyUrl(primaryStreamUrl, true);
         }
         if (attempt === 1) {
+          if (fallbackOriginalUrl) {
+            return buildAudioProxyUrl(fallbackOriginalUrl, true);
+          }
           if (
             (forceHttps || isPageHttps) &&
-            isInsecureHttpStream(rawUrl)
+            isInsecureHttpStream(primaryStreamUrl)
           ) {
-            return toHttpsStreamUrl(rawUrl);
+            return toHttpsStreamUrl(primaryStreamUrl);
           }
-          return rawUrl;
+          return primaryStreamUrl;
         }
         return isInsecureHttpStream(rawUrl)
           ? buildAudioProxyUrl(toHttpsStreamUrl(rawUrl), true)
           : buildAudioProxyUrl(rawUrl, true);
       }
 
-      // On Cloud (Netlify Serverless / filmio.my): play HTTPS radio streams DIRECTLY so they never
-      // hit Netlify Function timeouts, 302 query mutation, or Edge CDN caching.
-      if (!isInsecureHttpStream(rawUrl)) {
+      // On Cloud (Netlify Serverless / filmio.my): play clean HTTPS HLS/radio streams DIRECTLY
+      // (with browser-native HostingRadio/EMGSound pre-roll skipper inside startPlayback)
+      if (!isInsecureHttpStream(primaryStreamUrl)) {
         if (attempt === 0) {
-          return rawUrl;
+          return primaryStreamUrl;
         }
         if (attempt === 1) {
-          return isHlsStation(station, rawUrl)
-            ? buildAudioProxyUrl(rawUrl, false)
-            : rawUrl;
+          if (isHlsStation(station, primaryStreamUrl)) {
+            return buildAudioProxyUrl(primaryStreamUrl, true);
+          }
+          if (fallbackOriginalUrl) {
+            return isInsecureHttpStream(fallbackOriginalUrl)
+              ? toHttpsStreamUrl(fallbackOriginalUrl)
+              : fallbackOriginalUrl;
+          }
+          return primaryStreamUrl;
         }
-        return buildAudioProxyUrl(rawUrl, false, true);
+        return fallbackOriginalUrl
+          ? buildAudioProxyUrl(fallbackOriginalUrl, true, true)
+          : buildAudioProxyUrl(primaryStreamUrl, true, true);
       }
 
       // HTTP-only station on HTTPS cloud page: try direct HTTPS upgrade first, then cache-busted no-store proxy
       if (attempt === 0) {
-        return forceHttps || isPageHttps ? toHttpsStreamUrl(rawUrl) : rawUrl;
+        return forceHttps || isPageHttps
+          ? toHttpsStreamUrl(primaryStreamUrl)
+          : primaryStreamUrl;
       }
-      return buildAudioProxyUrl(rawUrl, false, true);
+      return buildAudioProxyUrl(primaryStreamUrl, true, true);
     };
 
     const scheduleRetryOrError = () => {
@@ -281,7 +302,42 @@ export function useAudioPlayer() {
       audio.removeAttribute('src');
       audio.load();
 
-      const useHls = isHlsStation(station, streamUrl);
+      let effectiveStreamUrl = streamUrl;
+      const useHls =
+        isHlsStation(station, effectiveStreamUrl) ||
+        /\.m3u8?(\?|$)/i.test(effectiveStreamUrl);
+
+      // Browser-native Russian radio pre-roll ad-skipper on Cloud (filmio.my):
+      // 1) For HostingRadio / EMGSound HLS playlists, cycles hlssid + hssuid cookies until clean l0_*.ts live segments appear (~300ms).
+      // 2) For remaining direct Icecast hostingradio/streamr URLs, runs 2 quick silent pre-warm aborts to advance the per-IP/cookie pre-roll counter.
+      if (!isLocalNodeProxy && isAdProneRussianRadioHost(effectiveStreamUrl)) {
+        if (useHls) {
+          effectiveStreamUrl = await resolveAdFreeHlsPlaylistInBrowser(
+            effectiveStreamUrl
+          );
+          if (isCancelled) return;
+        } else {
+          for (let warm = 0; warm < 2; warm++) {
+            if (isCancelled) return;
+            const warmCtrl = new AbortController();
+            const warmTid = window.setTimeout(() => warmCtrl.abort(), 550);
+            try {
+              await fetch(effectiveStreamUrl, {
+                mode: 'no-cors',
+                credentials: 'include',
+                cache: 'no-store',
+                signal: warmCtrl.signal,
+              });
+            } catch {
+              // expected abort after server registers connection
+            } finally {
+              window.clearTimeout(warmTid);
+            }
+          }
+          if (isCancelled) return;
+        }
+      }
+
       const ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
       const preferNativeAppleHls =
         Boolean(audio.canPlayType('application/vnd.apple.mpegurl')) &&
@@ -303,7 +359,7 @@ export function useAudioPlayer() {
             });
             hlsRef.current = hls;
 
-            hls.loadSource(streamUrl);
+            hls.loadSource(effectiveStreamUrl);
             hls.attachMedia(audio);
 
             hls.on(HlsLib.Events.MANIFEST_PARSED, () => {
@@ -378,7 +434,7 @@ export function useAudioPlayer() {
         }
       }
 
-      audio.src = streamUrl;
+      audio.src = effectiveStreamUrl;
       audio.play().catch(() => {
         scheduleRetryOrError();
       });
@@ -432,7 +488,11 @@ export function useAudioPlayer() {
         const res = await fetch(
           `/api/radio-meta?url=${encodeURIComponent(
             streamUrl
-          )}&name=${encodeURIComponent(currentStation.name)}&_t=${Date.now()}`
+          )}&name=${encodeURIComponent(
+            currentStation.name
+          )}&country=${encodeURIComponent(
+            currentStation.countrycode || ''
+          )}&_t=${Date.now()}`
         );
         if (!res.ok || cancelled) return;
         const data = await res.json();

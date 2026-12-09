@@ -368,6 +368,14 @@ import {
   deduplicateVodItems,
   deduplicateFileListItems,
 } from "./smartTvLampaHelpers";
+import {
+  computeSeasonReleaseStatus,
+  extractExplicitSeasonNumber,
+  formatSeasonCompactRatio,
+  formatSeasonReleaseProgressLabel,
+  parseTorrentSeasonEpisodeRange,
+  type SeasonReleaseStatus,
+} from "../utils/seriesEpisodeAvailability";
 
 export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
   onExitTvMode,
@@ -2940,6 +2948,9 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
   selectedSeasonRef.current = selectedSeason;
   const selectedEpisodeRef = useRef<number>(selectedEpisode);
   selectedEpisodeRef.current = selectedEpisode;
+  const [unreleasedEpisodeNotice, setUnreleasedEpisodeNotice] = useState<string | null>(null);
+  const unreleasedNoticeTimerRef = useRef<number | null>(null);
+  const seasonReleaseStatusMapRef = useRef<Map<number, SeasonReleaseStatus>>(new Map());
   const [resumeStartSeconds, setResumeStartSeconds] = useState<number>(0);
   const [pendingResumePromptSec, setPendingResumePromptSec] = useState<
     number | null
@@ -8802,6 +8813,22 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
         lastPlaybackTimeRef.current = null;
         userSelectedFlTorrentIdRef.current = null;
         const targetSeason = typeof seasonNum === 'number' ? seasonNum : selectedSeason;
+        const targetSeasonStatus = seasonReleaseStatusMapRef.current.get(targetSeason);
+        if (targetSeasonStatus?.unreleasedEpisodes.has(ep.episode)) {
+          const msg = tr(
+            `Episodul ${ep.episode} nu a apărut încă (au ieșit ${targetSeasonStatus.releasedCount} din ${targetSeasonStatus.totalCount}).`,
+            `Episode ${ep.episode} has not aired yet (${targetSeasonStatus.releasedCount} of ${targetSeasonStatus.totalCount} released).`,
+            `Серия ${ep.episode} ещё не вышла (вышло ${targetSeasonStatus.releasedCount} из ${targetSeasonStatus.totalCount}).`
+          );
+          setUnreleasedEpisodeNotice(msg);
+          if (unreleasedNoticeTimerRef.current) {
+            window.clearTimeout(unreleasedNoticeTimerRef.current);
+          }
+          unreleasedNoticeTimerRef.current = window.setTimeout(() => {
+            setUnreleasedEpisodeNotice(null);
+          }, 4500);
+          return;
+        }
         setSelectedSeason(targetSeason);
         setSelectedEpisode(ep.episode);
         const epKey = `S${targetSeason}E${ep.episode}`;
@@ -11876,52 +11903,60 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
     }
 
     // Also include any higher season/episode numbers discovered on FileList.io / Kinozal VIP
+    // (including activeVodItem.releaseTitle so partial packs like [01x01-03 из 08] work immediately on open)
     const flTorrents = isSyntheticVkShow
       ? []
       : resolvedFileListStream?.torrents || [];
+    const candidateReleaseTitles: string[] = [];
+    if (!isSyntheticVkShow && activeVodItem?.releaseTitle) {
+      candidateReleaseTitles.push(String(activeVodItem.releaseTitle));
+    }
     for (const tor of flTorrents) {
-      const rel = String(tor.releaseTitle || '');
-      const mEn = rel.match(/\bS(\d{1,2})[.\s_-]*E(\d{1,2})\b/i);
-      const mBracket = rel.match(/\[(?:S0*(\d+)x|0*(\d+)x)\d+-0*(\d+)\]/i);
-      const mIz = rel.match(/\[0*1\s*[-–]\s*0*(\d+)(?:\s*из\s*\d+)?\]/i);
-      const mRu = rel.match(/(?:(\d+)\s*сезон[^)]*?)?1\s*[-–]\s*0*(\d+)\s*(?:сери|выпуск)/i);
-      const sexplicit = rel.match(/(?:\[S0*(\d+)\]|\[S0*(\d+)|\b0*(\d+)\s*сезон)/i);
-      const sNum = mEn
-        ? Number(mEn[1])
-        : mBracket
-          ? Number(mBracket[1] || mBracket[2])
-          : mRu && mRu[1]
-            ? Number(mRu[1])
-            : sexplicit
-              ? Number(sexplicit[1] || sexplicit[2] || sexplicit[3])
-              : selectedSeason || 1;
-      const eMax = mEn
-        ? Number(mEn[2])
-        : mBracket
-          ? Number(mBracket[3])
-          : mIz
-            ? Number(mIz[1])
-            : mRu
-              ? Number(mRu[2])
-              : sexplicit
-                ? 15
-                : 0;
-      if (!sNum || !eMax || eMax > 120) continue;
-      const list = map.get(sNum) || [];
-      const existingEps = new Set(list.map((x) => x.episode));
-      for (let ep = 1; ep <= eMax; ep++) {
-        if (!existingEps.has(ep)) {
-          existingEps.add(ep);
+      if (tor.releaseTitle) candidateReleaseTitles.push(String(tor.releaseTitle));
+    }
+    for (const rel of candidateReleaseTitles) {
+      const parsedRange = parseTorrentSeasonEpisodeRange(rel, selectedSeason || 1);
+      if (parsedRange) {
+        const sNum = parsedRange.season;
+        const eMax = parsedRange.releasedCount;
+        if (!sNum || !eMax || eMax > 120) continue;
+        const list = map.get(sNum) || [];
+        const existingEps = new Set(list.map((x) => x.episode));
+        for (let ep = 1; ep <= eMax; ep++) {
+          if (!existingEps.has(ep)) {
+            existingEps.add(ep);
+            list.push({
+              id: `fl_${sNum}_${ep}`,
+              name: '',
+              season: sNum,
+              episode: ep,
+            });
+          }
+        }
+        list.sort((a, b) => a.episode - b.episode);
+        map.set(sNum, list);
+        continue;
+      }
+
+      // Bare complete season pack like [S01] with no explicit episode range:
+      // NEVER inflate/pad a season that already has real episodes from metadata or files.
+      const explicitS = extractExplicitSeasonNumber(rel);
+      if (explicitS && !map.has(explicitS) && !(resolvedFileListStream?.files && resolvedFileListStream.files.length > 1)) {
+        const fallbackEps = Math.min(
+          120,
+          Math.max(1, Number(activeVodItem?.episodesCount) || 12)
+        );
+        const list: SeriesEpisode[] = [];
+        for (let ep = 1; ep <= fallbackEps; ep++) {
           list.push({
-            id: `fl_${sNum}_${ep}`,
+            id: `fl_cnt_${explicitS}_${ep}`,
             name: '',
-            season: sNum,
+            season: explicitS,
             episode: ep,
           });
         }
+        map.set(explicitS, list);
       }
-      list.sort((a, b) => a.episode - b.episode);
-      map.set(sNum, list);
     }
 
     if (
@@ -12074,6 +12109,107 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
     [seasonsMap]
   );
 
+  const seasonReleaseStatusMap = useMemo(() => {
+    const statusMap = new Map<number, SeasonReleaseStatus>();
+    if (!activeVodItem || activeVodItem.type !== 'series') return statusMap;
+    const isRuSeries = isRussianVodItem(activeVodItem);
+    const releaseTitles: string[] = [];
+    if (activeVodItem.releaseTitle) {
+      releaseTitles.push(String(activeVodItem.releaseTitle));
+    }
+    for (const tor of resolvedFileListStream?.torrents || []) {
+      if (tor.releaseTitle) releaseTitles.push(String(tor.releaseTitle));
+    }
+    const directSeasonsList = Array.isArray(resolvedDirectStream?.seasons)
+      ? resolvedDirectStream.seasons
+      : [];
+
+    for (const sNum of availableSeasons) {
+      const eps = seasonsMap.get(sNum) || [];
+      const hasAuthoritativeEpisodes =
+        eps.some(
+          (ep) =>
+            !String(ep.id || '').startsWith('fl_cnt_') &&
+            !String(ep.id || '').startsWith('cnt_') &&
+            !String(ep.id || '').startsWith('pending_')
+        ) ||
+        Boolean(
+          availableSeasons.length === 1 &&
+            ((activeVodItem.episodesCount || 0) > 0 ||
+              (activeVodItem.totalEpisodesCount || 0) > 0)
+        );
+      const directSeasonObj = directSeasonsList.find(
+        (ds) => Number(ds.season) === sNum
+      );
+      const directEpsCount = Array.isArray(directSeasonObj?.episodes)
+        ? directSeasonObj.episodes.length
+        : 0;
+      const explicitPlanned =
+        availableSeasons.length === 1 && (activeVodItem.totalEpisodesCount || 0) > 0
+          ? Number(activeVodItem.totalEpisodesCount)
+          : 0;
+
+      statusMap.set(
+        sNum,
+        computeSeasonReleaseStatus({
+          season: sNum,
+          episodes: eps,
+          releaseTitles,
+          directEpisodesCount: directEpsCount,
+          allowDirectVsMetaPartial: isRuSeries && !isFileListStreamLoading,
+          hasAuthoritativeEpisodes,
+          explicitTotalPlanned: explicitPlanned,
+        })
+      );
+    }
+    return statusMap;
+  }, [
+    activeVodItem,
+    availableSeasons,
+    seasonsMap,
+    resolvedFileListStream?.torrents,
+    resolvedDirectStream?.seasons,
+    isFileListStreamLoading,
+  ]);
+  seasonReleaseStatusMapRef.current = seasonReleaseStatusMap;
+
+  const activeSeasonReleaseStatus = useMemo(
+    () =>
+      seasonReleaseStatusMap.get(selectedSeason) ||
+      (selectedSeason <= 0 && availableSeasons.length > 0
+        ? seasonReleaseStatusMap.get(availableSeasons[0]) || null
+        : null),
+    [seasonReleaseStatusMap, selectedSeason, availableSeasons]
+  );
+
+  useEffect(() => {
+    setUnreleasedEpisodeNotice(null);
+    return () => {
+      if (unreleasedNoticeTimerRef.current) {
+        window.clearTimeout(unreleasedNoticeTimerRef.current);
+        unreleasedNoticeTimerRef.current = null;
+      }
+    };
+  }, [activeVodItem?.id, selectedSeason]);
+
+  const notifyUnreleasedEpisode = useCallback(
+    (epNum: number, status: SeasonReleaseStatus) => {
+      const msg = tr(
+        `Episodul ${epNum} nu a apărut încă (au ieșit ${status.releasedCount} din ${status.totalCount}).`,
+        `Episode ${epNum} has not aired yet (${status.releasedCount} of ${status.totalCount} released).`,
+        `Серия ${epNum} ещё не вышла (вышло ${status.releasedCount} из ${status.totalCount}).`
+      );
+      setUnreleasedEpisodeNotice(msg);
+      if (unreleasedNoticeTimerRef.current) {
+        window.clearTimeout(unreleasedNoticeTimerRef.current);
+      }
+      unreleasedNoticeTimerRef.current = window.setTimeout(() => {
+        setUnreleasedEpisodeNotice(null);
+      }, 4500);
+    },
+    [tr]
+  );
+
   const seasonYearsMap = useMemo(() => {
     const yMap = new Map<number, string>();
     const currentYear = new Date().getFullYear();
@@ -12211,10 +12347,11 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
     label: string;
   } | null => {
     if (!activeVodItem || activeVodItem.type !== 'series') return null;
-    // Always advance chronologically forward in story (1 -> 2 -> 3)
-    const ascList = [...episodesForSeason].sort(
-      (a, b) => a.episode - b.episode
-    );
+    // Always advance chronologically forward in story (1 -> 2 -> 3), skipping un-aired episodes
+    const unreleasedSet = activeSeasonReleaseStatus?.unreleasedEpisodes;
+    const ascList = [...episodesForSeason]
+      .filter((ep) => !(unreleasedSet && unreleasedSet.has(ep.episode)))
+      .sort((a, b) => a.episode - b.episode);
     const nextAscInSeason = ascList.find(
       (ep) => ep.episode > selectedEpisode
     );
@@ -12224,6 +12361,9 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
         episode: nextAscInSeason.episode,
         label: `Ep. ${nextAscInSeason.episode}`,
       };
+    }
+    if (activeSeasonReleaseStatus?.isPartial) {
+      return null;
     }
     const isLastInKnownSeason =
       ascList.length > 0 &&
@@ -12250,6 +12390,7 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
     activeVodItem,
     episodesSortDesc,
     episodesForSeason,
+    activeSeasonReleaseStatus,
     selectedEpisode,
     selectedSeason,
     availableSeasons,
@@ -17937,50 +18078,93 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                               <span className="text-xs font-extrabold uppercase tracking-wider text-zinc-400 mr-2">
                                 Sezoane:
                               </span>
-                              {displayedSeasons.map((sNum) => {
-                                const sEps = seasonsMap.get(sNum) || [];
-                                const isSeasonDone =
-                                  sEps.length > 0 &&
-                                  sEps.every((ep) => {
-                                    const p = drawerEpMap[`S${sNum}E${ep.episode}`];
-                                    return isEpisodeProgressWatched(p);
-                                  });
-                                return (
-                                <button
-                                  key={sNum}
-                                  type="button"
-                                  onClick={() => {
-                                    userSelectedFlTorrentIdRef.current = null;
-                                    userManuallySelectedServerRef.current = false;
-                                    setSelectedSeason(sNum);
-                                    setSelectedEpisode(1);
-                                    setResumeStartSeconds(0);
-                                    setPendingResumePromptSec(null);
-                                  }}
-                                  className={`h-9 px-4 rounded-full text-xs sm:text-sm font-extrabold shrink-0 inline-flex items-center gap-1.5 transition-all focus:outline-none focus:ring-4 focus:ring-white focus:bg-white focus:text-[#141414] cursor-pointer ${selectedSeason === sNum
-                                    ? 'bg-white text-[#141414] shadow-md'
-                                    : 'bg-white/10 hover:bg-white/20 text-zinc-200 border border-white/15'
-                                    }`}
-                                >
-                                  {isSeasonDone && (
-                                    <CheckCircle2
-                                      className={`w-3.5 h-3.5 shrink-0 ${
-                                        selectedSeason === sNum
-                                          ? 'text-[#2563eb]'
-                                          : 'text-emerald-400'
+                                {displayedSeasons.map((sNum) => {
+                                  const sEps = seasonsMap.get(sNum) || [];
+                                  const sStatus = seasonReleaseStatusMap.get(sNum);
+                                  const sRatio = formatSeasonCompactRatio(sStatus);
+                                  const isSeasonDone =
+                                    sEps.length > 0 &&
+                                    sEps.every((ep) => {
+                                      if (sStatus?.unreleasedEpisodes.has(ep.episode)) return true;
+                                      const p = drawerEpMap[`S${sNum}E${ep.episode}`];
+                                      return isEpisodeProgressWatched(p);
+                                    });
+                                  return (
+                                  <button
+                                    key={sNum}
+                                    type="button"
+                                    onClick={() => {
+                                      userSelectedFlTorrentIdRef.current = null;
+                                      userManuallySelectedServerRef.current = false;
+                                      setSelectedSeason(sNum);
+                                      setSelectedEpisode(1);
+                                      setResumeStartSeconds(0);
+                                      setPendingResumePromptSec(null);
+                                    }}
+                                    className={`h-9 px-4 rounded-full text-xs sm:text-sm font-extrabold shrink-0 inline-flex items-center gap-1.5 transition-all focus:outline-none focus:ring-4 focus:ring-white focus:bg-white focus:text-[#141414] cursor-pointer ${selectedSeason === sNum
+                                      ? 'bg-white text-[#141414] shadow-md'
+                                      : 'bg-white/10 hover:bg-white/20 text-zinc-200 border border-white/15'
                                       }`}
-                                    />
-                                  )}
-                                  <span>
-                                    {tr(
-                                      `Sezonul ${sNum}${seasonYearsMap.get(sNum) ? ` (${seasonYearsMap.get(sNum)})` : ""}`,
-                                      `Season ${sNum}${seasonYearsMap.get(sNum) ? ` (${seasonYearsMap.get(sNum)})` : ""}`,
-                                      `Сезон ${sNum}${seasonYearsMap.get(sNum) ? ` (${seasonYearsMap.get(sNum)})` : ""}`
+                                  >
+                                    {isSeasonDone && (
+                                      <CheckCircle2
+                                        className={`w-3.5 h-3.5 shrink-0 ${
+                                          selectedSeason === sNum
+                                            ? 'text-[#2563eb]'
+                                            : 'text-emerald-400'
+                                        }`}
+                                      />
                                     )}
-                                  </span>
-                                </button>
-                                );
-                              })}
+                                    <span>
+                                      {tr(
+                                        `Sezonul ${sNum}${seasonYearsMap.get(sNum) ? ` (${seasonYearsMap.get(sNum)})` : ""}`,
+                                        `Season ${sNum}${seasonYearsMap.get(sNum) ? ` (${seasonYearsMap.get(sNum)})` : ""}`,
+                                        `Сезон ${sNum}${seasonYearsMap.get(sNum) ? ` (${seasonYearsMap.get(sNum)})` : ""}`
+                                      )}
+                                    </span>
+                                    {sRatio && (
+                                      <span
+                                        className={`px-1.5 py-0.5 rounded-full text-[10px] font-black tabular-nums ${
+                                          sStatus?.isPartial
+                                            ? selectedSeason === sNum
+                                              ? 'bg-amber-500/20 text-amber-800'
+                                              : 'bg-amber-400/20 text-amber-300'
+                                            : selectedSeason === sNum
+                                              ? 'bg-emerald-500/15 text-emerald-800'
+                                              : 'bg-emerald-400/15 text-emerald-300'
+                                        }`}
+                                      >
+                                        {sRatio}
+                                      </span>
+                                    )}
+                                  </button>
+                                  );
+                                })}
+                                {activeSeasonReleaseStatus &&
+                                  activeSeasonReleaseStatus.totalCount > 0 && (
+                                    <span
+                                      data-series-release-status="drawer"
+                                      className={`h-9 px-3.5 rounded-full text-xs font-extrabold shrink-0 inline-flex items-center gap-1.5 border tabular-nums ${
+                                        activeSeasonReleaseStatus.isPartial
+                                          ? 'bg-amber-400/15 border-amber-300/50 text-amber-200'
+                                          : 'bg-emerald-500/15 border-emerald-400/45 text-emerald-200'
+                                      }`}
+                                    >
+                                      <span
+                                        className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                                          activeSeasonReleaseStatus.isPartial
+                                            ? 'bg-amber-300'
+                                            : 'bg-emerald-400'
+                                        }`}
+                                      />
+                                      <span>
+                                        {formatSeasonReleaseProgressLabel(
+                                          activeSeasonReleaseStatus,
+                                          tr
+                                        )}
+                                      </span>
+                                    </span>
+                                  )}
                               {episodesForSeason.length > 0 && (
                                 <button
                                   type="button"
@@ -18066,6 +18250,17 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                             );
                           })()}
 
+                          {unreleasedEpisodeNotice && (
+                            <div
+                              role="status"
+                              data-unreleased-episode-notice="drawer"
+                              className="px-3.5 py-2 rounded-xl bg-amber-400/15 border border-amber-300/45 text-amber-100 text-xs font-bold flex items-center gap-2 tabular-nums"
+                            >
+                              <span className="w-2 h-2 rounded-full bg-amber-300 shrink-0" />
+                              <span>{unreleasedEpisodeNotice}</span>
+                            </div>
+                          )}
+
                           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                             {displayedEpisodesForSeason.map((ep) => {
                               const isCurrent = selectedEpisode === ep.episode;
@@ -18119,6 +18314,11 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                               const epDate = ep.released
                                 ? String(ep.released).slice(0, 10)
                                 : '';
+                              const isEpUnreleased = Boolean(
+                                activeSeasonReleaseStatus?.unreleasedEpisodes.has(
+                                  ep.episode
+                                )
+                              );
 
                               return (
                                 <button
@@ -18127,11 +18327,14 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                                   data-episode-card="true"
                                   data-episode-num={ep.episode}
                                   data-season-num={selectedSeason}
+                                  data-episode-unreleased={isEpUnreleased ? 'true' : undefined}
+                                  aria-disabled={isEpUnreleased ? 'true' : undefined}
                                   data-drawer-initial-focus={
                                     isCurrent ? 'true' : undefined
                                   }
                                   data-drawer-next-ep={
-                                    nextEpisodeInfo &&
+                                    !isEpUnreleased &&
+                                      nextEpisodeInfo &&
                                       nextEpisodeInfo.season === selectedSeason &&
                                       ep.episode === nextEpisodeInfo.episode
                                       ? 'true'
@@ -18139,6 +18342,13 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                                   }
                                   onKeyDown={(e) => handleEpisodePlayKey(e, ep, selectedSeason)}
                                   onClick={() => {
+                                    if (isEpUnreleased && activeSeasonReleaseStatus) {
+                                      notifyUnreleasedEpisode(
+                                        ep.episode,
+                                        activeSeasonReleaseStatus
+                                      );
+                                      return;
+                                    }
                                     userSelectedFlTorrentIdRef.current = null;
                                     setSelectedEpisode(ep.episode);
                                     setResumeStartSeconds(
@@ -18150,9 +18360,11 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                                     );
                                     setIsEpisodesDrawerOpen(false);
                                   }}
-                                  className={`group flex items-center gap-3 p-2.5 rounded-2xl text-left transition-all border focus:outline-none focus:ring-4 focus:ring-white focus:bg-white focus:text-[#141414] cursor-pointer ${isCurrent
-                                    ? 'bg-blue-500/20 text-white border-blue-400 shadow-lg'
-                                    : 'bg-white/[0.07] hover:bg-white/15 text-zinc-100 border-white/15'
+                                  className={`group flex items-center gap-3 p-2.5 rounded-2xl text-left transition-all border focus:outline-none focus:ring-4 focus:ring-white focus:bg-white focus:text-[#141414] ${isEpUnreleased
+                                    ? 'bg-white/[0.03] text-zinc-400 border-amber-400/25 opacity-65 cursor-not-allowed'
+                                    : isCurrent
+                                      ? 'bg-blue-500/20 text-white border-blue-400 shadow-lg cursor-pointer'
+                                      : 'bg-white/[0.07] hover:bg-white/15 text-zinc-100 border-white/15 cursor-pointer'
                                     }`}
                                 >
                                   <div className="relative w-28 h-16 rounded-xl overflow-hidden bg-zinc-900 shrink-0 border border-white/10">
@@ -18235,11 +18447,20 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                                         ? `Episodul ${ep.episode}`
                                         : `${ep.episode}. ${epCleanName}`}
                                     </div>
-                                    {epDate && (
+                                    {isEpUnreleased ? (
+                                      <div className="text-[10px] text-amber-300 group-focus:text-amber-700 font-extrabold">
+                                        {tr(
+                                          'Nu a apărut încă',
+                                          'Not aired yet',
+                                          'Ещё не вышло'
+                                        )}
+                                        {epDate ? ` • ${epDate}` : ''}
+                                      </div>
+                                    ) : epDate ? (
                                       <div className="text-[10px] text-zinc-400 group-focus:text-zinc-600 font-semibold">
                                         {epDate}
                                       </div>
-                                    )}
+                                    ) : null}
                                     {epSynopsis && (
                                       <div className="text-[11px] text-zinc-300 group-focus:text-zinc-700 line-clamp-2 mt-0.5 leading-snug">
                                         {epSynopsis}
@@ -18431,9 +18652,36 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                             {detailedMeta?.ageRating || '16+'}
                           </span>
 
-                          <span className="hidden sm:inline-flex px-3.5 py-1 rounded-full bg-white/10 backdrop-blur-xl border border-white/30 text-xs text-white font-semibold shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]">
-                            {tr('Lansat', 'Released', 'Выпущенный')}
-                          </span>
+                          {activeVodItem.type === 'series' &&
+                          activeSeasonReleaseStatus &&
+                          activeSeasonReleaseStatus.totalCount > 0 ? (
+                            <span
+                              data-series-release-status="hero"
+                              className={`inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-0.5 sm:py-1 rounded-full backdrop-blur-xl text-[11px] sm:text-xs font-extrabold tabular-nums shadow-[inset_0_1px_0_rgba(255,255,255,0.22)] ${
+                                activeSeasonReleaseStatus.isPartial
+                                  ? 'bg-amber-400/20 border border-amber-300/60 text-amber-200'
+                                  : 'bg-emerald-500/20 border border-emerald-400/50 text-emerald-200'
+                              }`}
+                            >
+                              <span
+                                className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                                  activeSeasonReleaseStatus.isPartial
+                                    ? 'bg-amber-300'
+                                    : 'bg-emerald-400'
+                                }`}
+                              />
+                              <span>
+                                {formatSeasonReleaseProgressLabel(
+                                  activeSeasonReleaseStatus,
+                                  tr
+                                )}
+                              </span>
+                            </span>
+                          ) : (
+                            <span className="hidden sm:inline-flex px-3.5 py-1 rounded-full bg-white/10 backdrop-blur-xl border border-white/30 text-xs text-white font-semibold shadow-[inset_0_1px_0_rgba(255,255,255,0.22)]">
+                              {tr('Lansat', 'Released', 'Выпущенный')}
+                            </span>
+                          )}
                         </div>
 
                         {/* Line 4: Action Buttons Row (Wraps cleanly on phone/tablet landscape; single row on xl desktop/TV) */}
@@ -18461,11 +18709,23 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                                 ref={playVodBtnRef}
                                 type="button"
                                 autoFocus
-                                onClick={() =>
+                                onClick={() => {
+                                  if (
+                                    activeVodItem.type === 'series' &&
+                                    activeSeasonReleaseStatus?.unreleasedEpisodes.has(
+                                      selectedEpisode
+                                    )
+                                  ) {
+                                    notifyUnreleasedEpisode(
+                                      selectedEpisode,
+                                      activeSeasonReleaseStatus
+                                    );
+                                    return;
+                                  }
                                   handleStartVodPlayback(
                                     liveResumeSec > 10 ? liveResumeSec : undefined
-                                  )
-                                }
+                                  );
+                                }}
                                 style={{
                                   backgroundColor: '#1e3a8a',
                                   color: '#ffffff',
@@ -19988,7 +20248,13 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                         );
                         const epProgressMap =
                           savedSeriesProg?.episodeProgressMap || {};
-                        const watchedInCurrentSeason = episodesForSeason.filter(
+                        const releasedEpisodesInCurrent = episodesForSeason.filter(
+                          (ep) =>
+                            !activeSeasonReleaseStatus?.unreleasedEpisodes.has(
+                              ep.episode
+                            )
+                        );
+                        const watchedInCurrentSeason = releasedEpisodesInCurrent.filter(
                           (ep) => {
                             const p =
                               epProgressMap[`S${selectedSeason}E${ep.episode}`];
@@ -19996,8 +20262,8 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                           }
                         ).length;
                         const isCurrentSeasonWatched =
-                          episodesForSeason.length > 0 &&
-                          watchedInCurrentSeason === episodesForSeason.length;
+                          releasedEpisodesInCurrent.length > 0 &&
+                          watchedInCurrentSeason === releasedEpisodesInCurrent.length;
                         return (
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="text-sm font-black uppercase tracking-wider text-amber-400 mr-2">
@@ -20009,9 +20275,12 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                         </span>
                         {displayedSeasons.map((sNum) => {
                           const sEps = seasonsMap.get(sNum) || [];
+                          const sStatus = seasonReleaseStatusMap.get(sNum);
+                          const sRatio = formatSeasonCompactRatio(sStatus);
                           const isThisSeasonWatched =
                             sEps.length > 0 &&
                             sEps.every((ep) => {
+                              if (sStatus?.unreleasedEpisodes.has(ep.episode)) return true;
                               const p = epProgressMap[`S${sNum}E${ep.episode}`];
                               return isEpisodeProgressWatched(p);
                             });
@@ -20048,9 +20317,50 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                                 `Сезон ${sNum}${seasonYearsMap.get(sNum) ? ` (${seasonYearsMap.get(sNum)})` : ""}`
                               )}
                             </span>
+                            {sRatio && (
+                              <span
+                                className={`px-2 py-0.5 rounded-full text-[11px] font-black tabular-nums ${
+                                  sStatus?.isPartial
+                                    ? selectedSeason === sNum
+                                      ? 'bg-amber-500/20 text-amber-800'
+                                      : 'bg-amber-400/20 text-amber-300'
+                                    : selectedSeason === sNum
+                                      ? 'bg-emerald-500/15 text-emerald-800'
+                                      : 'bg-emerald-400/15 text-emerald-300'
+                                }`}
+                              >
+                                {sRatio}
+                              </span>
+                            )}
                           </button>
                           );
                         })}
+                        {activeSeasonReleaseStatus &&
+                          activeSeasonReleaseStatus.totalCount > 0 && (
+                            <span
+                              data-series-release-status="episodes-header"
+                              className={`h-10 px-4 rounded-full text-xs sm:text-sm font-extrabold inline-flex items-center gap-2 border tabular-nums ${
+                                activeSeasonReleaseStatus.isPartial
+                                  ? 'bg-amber-400/15 border-amber-300/55 text-amber-200'
+                                  : 'bg-emerald-500/15 border-emerald-400/45 text-emerald-200'
+                              }`}
+                            >
+                              <span
+                                className={`w-2 h-2 rounded-full shrink-0 ${
+                                  activeSeasonReleaseStatus.isPartial
+                                    ? 'bg-amber-300'
+                                    : 'bg-emerald-400'
+                                }`}
+                              />
+                              <span>
+                                {formatSeasonReleaseProgressLabel(
+                                  activeSeasonReleaseStatus,
+                                  tr
+                                )}{' '}
+                                {tr('ep.', 'ep.', 'сер.')}
+                              </span>
+                            </span>
+                          )}
                         {episodesForSeason.length > 0 && (
                           <button
                             type="button"
@@ -20086,9 +20396,9 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                                 ? tr('Sezon văzut', 'Season watched', 'Сезон просмотрен')
                                 : watchedInCurrentSeason > 0
                                   ? tr(
-                                      `Marchează sezonul văzut (${watchedInCurrentSeason}/${episodesForSeason.length})`,
-                                      `Mark season watched (${watchedInCurrentSeason}/${episodesForSeason.length})`,
-                                      `Отметить сезон (${watchedInCurrentSeason}/${episodesForSeason.length})`
+                                      `Marchează sezonul văzut (${watchedInCurrentSeason}/${releasedEpisodesInCurrent.length})`,
+                                      `Mark season watched (${watchedInCurrentSeason}/${releasedEpisodesInCurrent.length})`,
+                                      `Отметить сезон (${watchedInCurrentSeason}/${releasedEpisodesInCurrent.length})`
                                     )
                                   : tr(
                                       'Marchează sezonul văzut',
@@ -20134,9 +20444,41 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                         );
                       })()}
 
+                      {unreleasedEpisodeNotice ? (
+                        <div
+                          role="status"
+                          data-unreleased-episode-notice="true"
+                          className="px-4 py-2.5 rounded-2xl bg-amber-400/15 border border-amber-300/45 text-amber-100 text-xs sm:text-sm font-bold flex items-center gap-2 tabular-nums"
+                        >
+                          <span className="w-2 h-2 rounded-full bg-amber-300 shrink-0" />
+                          <span>{unreleasedEpisodeNotice}</span>
+                        </div>
+                      ) : activeSeasonReleaseStatus?.isPartial &&
+                        episodesForSeason.length <
+                          activeSeasonReleaseStatus.totalCount ? (
+                        <div
+                          data-partial-season-banner="true"
+                          className="px-4 py-2.5 rounded-2xl bg-amber-400/10 border border-amber-300/30 text-amber-100/95 text-xs sm:text-sm font-semibold flex items-center gap-2 tabular-nums"
+                        >
+                          <span className="w-2 h-2 rounded-full bg-amber-300 shrink-0" />
+                          <span>
+                            {tr(
+                              `Sezon în curs de difuzare: au ieșit ${activeSeasonReleaseStatus.releasedCount} din ${activeSeasonReleaseStatus.totalCount} episoade (episoadele ${activeSeasonReleaseStatus.releasedCount + 1}–${activeSeasonReleaseStatus.totalCount} nu au apărut încă).`,
+                              `Ongoing season: ${activeSeasonReleaseStatus.releasedCount} of ${activeSeasonReleaseStatus.totalCount} episodes released (episodes ${activeSeasonReleaseStatus.releasedCount + 1}–${activeSeasonReleaseStatus.totalCount} have not aired yet).`,
+                              `Сезон выходит: вышло ${activeSeasonReleaseStatus.releasedCount} из ${activeSeasonReleaseStatus.totalCount} серий (серии ${activeSeasonReleaseStatus.releasedCount + 1}–${activeSeasonReleaseStatus.totalCount} ещё не вышли).`
+                            )}
+                          </span>
+                        </div>
+                      ) : null}
+
                       <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3.5 py-2">
                         {displayedEpisodesForSeason.map((ep) => {
                           const isCurrent = selectedEpisode === ep.episode;
+                          const isEpUnreleased = Boolean(
+                            activeSeasonReleaseStatus?.unreleasedEpisodes.has(
+                              ep.episode
+                            )
+                          );
                           const epKey = `S${selectedSeason}E${ep.episode}`;
                           const epProg =
                             findWatchProgressEntry(watchProgressMap, activeVodItem)
@@ -20196,8 +20538,17 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                               data-episode-card="true"
                               data-episode-num={ep.episode}
                               data-season-num={selectedSeason}
+                              data-episode-unreleased={isEpUnreleased ? 'true' : undefined}
+                              aria-disabled={isEpUnreleased ? 'true' : undefined}
                               onKeyDown={(e) => handleEpisodePlayKey(e, ep, selectedSeason)}
                               onClick={() => {
+                                if (isEpUnreleased && activeSeasonReleaseStatus) {
+                                  notifyUnreleasedEpisode(
+                                    ep.episode,
+                                    activeSeasonReleaseStatus
+                                  );
+                                  return;
+                                }
                                 userSelectedFlTorrentIdRef.current = null;
                                 setSelectedEpisode(ep.episode);
                                 const startAt =
@@ -20208,9 +20559,11 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                                     : 0;
                                 handleStartVodPlayback(startAt);
                               }}
-                              className={`group w-full rounded-2xl overflow-hidden text-left flex flex-col border transition-all focus:outline-none focus:ring-4 focus:ring-white focus:bg-white focus:text-zinc-950 cursor-pointer ${isCurrent
-                                ? 'bg-blue-500/20 border-blue-400 shadow-[0_12px_32px_rgba(37, 99, 235,0.28)]'
-                                : 'bg-white/[0.06] hover:bg-white/15 text-zinc-100 border-white/15'
+                              className={`group w-full rounded-2xl overflow-hidden text-left flex flex-col border transition-all focus:outline-none focus:ring-4 focus:ring-white focus:bg-white focus:text-zinc-950 ${isEpUnreleased
+                                ? 'bg-white/[0.03] border-amber-400/25 text-zinc-400 opacity-65 cursor-not-allowed'
+                                : isCurrent
+                                  ? 'bg-blue-500/20 border-blue-400 shadow-[0_12px_32px_rgba(37, 99, 235,0.28)] cursor-pointer'
+                                  : 'bg-white/[0.06] hover:bg-white/15 text-zinc-100 border-white/15 cursor-pointer'
                                 }`}
                             >
                               <div className="relative w-full h-36 bg-gradient-to-br from-[#172554]/50 to-[#0f172a] overflow-hidden shrink-0">
@@ -20295,15 +20648,27 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                                   <Check className="w-3.5 h-3.5 stroke-[3]" aria-hidden="true" />
                                 </span>
                                 <div className="absolute bottom-2.5 left-2.5 right-2.5 z-20 flex items-center justify-between gap-2">
-                                  <span className="inline-flex items-center px-2.5 py-1 rounded-full bg-white/95 text-zinc-950 text-[11px] font-extrabold shadow">
-                                    <span>
-                                      {epProg &&
-                                        epProg.currentTime > 10 &&
-                                        epPct < 92
-                                        ? formatWatchSeconds(epProg.currentTime)
-                                        : tr('Redă', 'Play', 'Смотреть')}
+                                  {isEpUnreleased ? (
+                                    <span className="inline-flex items-center px-2.5 py-1 rounded-full bg-amber-400/90 text-zinc-950 text-[11px] font-extrabold shadow">
+                                      <span>
+                                        {tr(
+                                          'Nu a apărut încă',
+                                          'Not aired yet',
+                                          'Ещё не вышло'
+                                        )}
+                                      </span>
                                     </span>
-                                  </span>
+                                  ) : (
+                                    <span className="inline-flex items-center px-2.5 py-1 rounded-full bg-white/95 text-zinc-950 text-[11px] font-extrabold shadow">
+                                      <span>
+                                        {epProg &&
+                                          epProg.currentTime > 10 &&
+                                          epPct < 92
+                                          ? formatWatchSeconds(epProg.currentTime)
+                                          : tr('Redă', 'Play', 'Смотреть')}
+                                      </span>
+                                    </span>
+                                  )}
                                   {epDate && (
                                     <span className="text-[10px] font-bold text-zinc-300 bg-black/60 px-2 py-0.5 rounded-full">
                                       {epDate}

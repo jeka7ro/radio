@@ -39,6 +39,7 @@ import {
 import { useRadioStore } from '../../store/useRadioStore';
 import { TvChannel } from '../../types/radio';
 import { CinemetaItem, getVodCardRatingInfo } from '../../views/smartTvLampaHelpers';
+import { parseTorrentSeasonEpisodeRange } from '../../utils/seriesEpisodeAvailability';
 
 interface IedemMediatekaSectionProps {
   uiLang?: string;
@@ -399,6 +400,19 @@ export const IedemMediatekaSection: React.FC<IedemMediatekaSectionProps> = ({
         item.kinozalFid ||
         (item.fid < 0 && item.kinozalHash ? item.fid : undefined);
       const resolvedKpId = item.kpId || cachedMeta?.kpId;
+      const parsedKzRange = isSeries
+        ? parseTorrentSeasonEpisodeRange(item.kinozalRelease, parsedSeason)
+        : null;
+      const resolvedEpisodesCount =
+        item.episodesCount ||
+        parsedKzRange?.releasedCount ||
+        (isSeries && seriesEpCounts[item.fid]
+          ? seriesEpCounts[item.fid]
+          : undefined);
+      const resolvedTotalEpisodesCount =
+        item.totalEpisodesCount ||
+        parsedKzRange?.totalPlanned ||
+        undefined;
       onOpenVodItem(
         {
           id: hasDirectIedemFid
@@ -408,6 +422,7 @@ export const IedemMediatekaSection: React.FC<IedemMediatekaSectionProps> = ({
               : `kp_${resolvedKpId || Math.abs(item.fid)}`,
           iedemFid: hasDirectIedemFid ? item.fid : undefined,
           flTorrentId: kzTorrentId,
+          releaseTitle: item.kinozalRelease || undefined,
           iedemStreamUrl: item.url,
           kpId: resolvedKpId ? String(resolvedKpId) : undefined,
           type: isSeries ? 'series' : 'movie',
@@ -423,11 +438,8 @@ export const IedemMediatekaSection: React.FC<IedemMediatekaSectionProps> = ({
           country: 'Россия',
           ageRating: item.agelimit ? `${item.agelimit}+` : '16+',
           seasonsCount: item.seasonsCount,
-          episodesCount:
-            item.episodesCount ||
-            (isSeries && seriesEpCounts[item.fid]
-              ? seriesEpCounts[item.fid]
-              : undefined),
+          episodesCount: resolvedEpisodesCount,
+          totalEpisodesCount: resolvedTotalEpisodesCount,
           qualityBadge: item.kinozalHash
             ? item['4k']
               ? '4K UHD • Kinozal VIP'
@@ -1072,9 +1084,29 @@ export const IedemMediatekaSection: React.FC<IedemMediatekaSectionProps> = ({
           <div className="grid grid-cols-2 sm:grid-cols-[repeat(auto-fill,minmax(175px,1fr))] gap-x-3 sm:gap-x-4 gap-y-5 sm:gap-y-6">
             {items.map((item) => {
               const isSeries = item.type === 'multistream';
+              const parsedRange = isSeries
+                ? parseTorrentSeasonEpisodeRange(
+                    item.kinozalRelease,
+                    item.explicitSeason || 1
+                  )
+                : null;
               const epCount = isSeries
-                ? item.episodesCount || seriesEpCounts[item.fid] || 0
+                ? Math.max(
+                    item.episodesCount || 0,
+                    parsedRange?.releasedCount || 0,
+                    seriesEpCounts[item.fid] || 0
+                  )
                 : 0;
+              const totalEpCount = isSeries
+                ? Math.max(
+                    item.totalEpisodesCount || 0,
+                    parsedRange?.totalPlanned || 0
+                  )
+                : 0;
+              const isPartialSeries =
+                isSeries && epCount > 0 && totalEpCount > epCount;
+              const isCompleteSeriesRatio =
+                isSeries && epCount > 0 && totalEpCount > 0 && epCount >= totalEpCount;
               const cachedMeta = getCachedIedemVerifiedMeta(item);
               const rInfo = getVodCardRatingInfo({
                 id: item.fid > 0 ? `iedem_${item.fid}` : `kp_${item.kpId || Math.abs(item.fid)}`,
@@ -1136,17 +1168,23 @@ export const IedemMediatekaSection: React.FC<IedemMediatekaSectionProps> = ({
                           </div>
 
                           <span
-                            className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider shadow whitespace-nowrap shrink-0 ${
-                              isSeries
-                                ? 'bg-[#172554]/95 text-white border border-[#2563eb]/50'
-                                : 'bg-amber-500/90 text-zinc-950'
+                            className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider shadow whitespace-nowrap shrink-0 tabular-nums ${
+                              isPartialSeries
+                                ? 'bg-amber-400/95 text-zinc-950 border border-amber-200/70'
+                                : isCompleteSeriesRatio
+                                  ? 'bg-emerald-600/95 text-white border border-emerald-300/60'
+                                  : isSeries
+                                    ? 'bg-[#172554]/95 text-white border border-[#2563eb]/50'
+                                    : 'bg-amber-500/90 text-zinc-950'
                             }`}
                           >
                             {item.tvShowNetwork
                               ? 'ТВ-ШОУ'
-                              : isSeries
-                                ? 'СЕРИАЛ'
-                                : 'ФИЛЬМ'}
+                              : isPartialSeries || isCompleteSeriesRatio
+                                ? `${epCount}/${totalEpCount} ${uiLang === 'ru' ? 'СЕР' : 'EP'}`
+                                : isSeries
+                                  ? 'СЕРИАЛ'
+                                  : 'ФИЛЬМ'}
                           </span>
                         </div>
                       );
@@ -1157,7 +1195,7 @@ export const IedemMediatekaSection: React.FC<IedemMediatekaSectionProps> = ({
                     <div className="text-sm sm:text-[15px] font-normal text-zinc-100 group-focus:text-white leading-snug line-clamp-2">
                       {item.title}
                     </div>
-                    <div className="text-xs text-zinc-400 mt-0.5">
+                    <div className="text-xs text-zinc-400 mt-0.5 tabular-nums">
                       {item.year || '2026'}
                       {item.networkBadge && !/kinozal/i.test(item.networkBadge)
                         ? ` • ${item.networkBadge}`
@@ -1171,9 +1209,21 @@ export const IedemMediatekaSection: React.FC<IedemMediatekaSectionProps> = ({
                               : ` • ${epCount} вып.`
                           : ' • ТВ-Шоу'
                         : isSeries
-                          ? epCount > 0
-                            ? ` • Сериал • ${epCount} сер.`
-                            : ' • Сериал'
+                          ? isPartialSeries
+                            ? uiLang === 'en'
+                              ? ` • ${epCount} of ${totalEpCount} ep.`
+                              : uiLang === 'ru'
+                                ? ` • Вышло ${epCount} из ${totalEpCount}`
+                                : ` • Ieșite ${epCount} din ${totalEpCount}`
+                            : isCompleteSeriesRatio
+                              ? uiLang === 'en'
+                                ? ` • ${epCount} of ${totalEpCount} ep.`
+                                : uiLang === 'ru'
+                                  ? ` • ${epCount} из ${totalEpCount} сер.`
+                                  : ` • ${epCount} din ${totalEpCount} ep.`
+                              : epCount > 0
+                                ? ` • Сериал • ${epCount} сер.`
+                                : ' • Сериал'
                           : item.duration
                             ? ` • ${item.duration} мин.`
                             : ' • Фильм'}

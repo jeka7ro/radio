@@ -537,15 +537,32 @@ html.hardware-tv-gpu .backdrop-blur-lg,
 html.hardware-tv-gpu .backdrop-blur-xl,
 html.hardware-tv-gpu .backdrop-blur-2xl,
 html.hardware-tv-gpu .backdrop-blur-3xl,
+html.hardware-tv-gpu .tahoe-glass,
+html.hardware-tv-gpu .tahoe-emerald-osd,
+html.hardware-tv-gpu .apple-liquid-glass,
+html.hardware-tv-gpu .apple-liquid-glass-clear,
 html.no-flex-gap .backdrop-blur,
 html.no-flex-gap .backdrop-blur-sm,
 html.no-flex-gap .backdrop-blur-md,
 html.no-flex-gap .backdrop-blur-lg,
 html.no-flex-gap .backdrop-blur-xl,
 html.no-flex-gap .backdrop-blur-2xl,
-html.no-flex-gap .backdrop-blur-3xl {
+html.no-flex-gap .backdrop-blur-3xl,
+html.no-flex-gap .tahoe-glass,
+html.no-flex-gap .tahoe-emerald-osd,
+html.no-flex-gap .apple-liquid-glass,
+html.no-flex-gap .apple-liquid-glass-clear {
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
+}
+
+html.hardware-tv-gpu .tahoe-glass,
+html.hardware-tv-gpu .tahoe-emerald-osd,
+html.hardware-tv-gpu .apple-liquid-glass,
+html.no-flex-gap .tahoe-glass,
+html.no-flex-gap .tahoe-emerald-osd,
+html.no-flex-gap .apple-liquid-glass {
+  background: rgba(12, 15, 22, 0.96) !important;
 }
 
 /* Apple HIG Accessibility States: Reduce Transparency, Increase Contrast & Reduce Motion */

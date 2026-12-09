@@ -7,6 +7,7 @@ import {
   getHighResOfficialLogo,
   isLowResIcoUrl,
 } from './stationLogoService';
+import { upgradeRussianAdPrerollStreamUrl } from '../utils/radioStreamRules';
 
 /**
  * Official Radio Browser mirrors with automatic fallback.
@@ -187,6 +188,12 @@ function normalizeStationsList(
       );
     }
 
+    // Upgrade known Russian pre-roll ad Icecast streams to clean official HTTPS HLS streams
+    const ruUpgrade = upgradeRussianAdPrerollStreamUrl(streamUrl);
+    if (ruUpgrade.upgraded) {
+      streamUrl = ruUpgrade.url;
+    }
+
     const homepage = (st.homepage || '').trim();
     const domain = extractDomainFromUrl(homepage);
     let favicon = (st.favicon || '').trim();
@@ -204,9 +211,11 @@ function normalizeStationsList(
     cleaned.push({
       stationuuid: st.stationuuid,
       name: (st.name || 'Unknown Station').trim(),
-      url: (st.url || streamUrl)
-        .trim()
-        .replace(/\/\/live7digi\.antenaplay\.ro\//gi, '//live4ro.antenaplay.ro/'),
+      url: ruUpgrade.upgraded
+        ? streamUrl
+        : (st.url || streamUrl)
+            .trim()
+            .replace(/\/\/live7digi\.antenaplay\.ro\//gi, '//live4ro.antenaplay.ro/'),
       url_resolved: streamUrl,
       homepage,
       favicon,
@@ -215,9 +224,9 @@ function normalizeStationsList(
       countrycode: (st.countrycode || fallbackCountryCode).toUpperCase(),
       language: (st.language || '').trim(),
       votes: Number(st.votes) || 0,
-      codec: (st.codec || '').trim(),
+      codec: ruUpgrade.upgraded ? 'AAC' : (st.codec || '').trim(),
       bitrate: Number(st.bitrate) || 0,
-      hls: Number(st.hls) || 0,
+      hls: ruUpgrade.upgraded ? 1 : Number(st.hls) || 0,
       clickcount: Number(st.clickcount) || 0,
       clicktrend: Number(st.clicktrend) || 0,
       lastcheckok: st.lastcheckok,

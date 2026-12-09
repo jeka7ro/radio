@@ -835,9 +835,10 @@ export const SmartTvMusicSpotifySection: React.FC<
       }
     }, [activePlaylistId, likedTracks, offlineMusic.recordsList]);
 
-    // Load playlist tracks when activePlaylistId changes (50 tracks per playlist)
+    // Load playlist tracks only when viewing a network playlist (avoids wasted 50-track + 10-parallel iTunes fetch on Home mount)
     useEffect(() => {
       if (
+        viewMode !== 'playlist' ||
         activePlaylistId === 'search_results' ||
         activePlaylistId === 'liked_songs' ||
         activePlaylistId === 'offline_downloads'
@@ -973,13 +974,15 @@ export const SmartTvMusicSpotifySection: React.FC<
       return () => {
         cancelled = true;
       };
-    }, [activePlaylistId]);
+    }, [viewMode, activePlaylistId]);
+
+    const firstLikedArtist = likedTracks[0]?.artist || '';
 
     // Dynamically fetch smart suggestions ("Mixurile tale de top") based on current or liked artists
     useEffect(() => {
       const seedArtist =
         currentTrack?.artist ||
-        likedTracks[0]?.artist ||
+        firstLikedArtist ||
         'The Weeknd, Dua Lipa, Bruno Mars, Lady Gaga';
       let cancelled = false;
       fetch(
@@ -1003,7 +1006,7 @@ export const SmartTvMusicSpotifySection: React.FC<
       return () => {
         cancelled = true;
       };
-    }, [currentTrack?.artist, currentTrack?.title, likedTracks]);
+    }, [currentTrack?.artist, currentTrack?.title, firstLikedArtist]);
 
     // Resolve videoId when Video Clip Mode is enabled
     useEffect(() => {
@@ -1302,7 +1305,7 @@ export const SmartTvMusicSpotifySection: React.FC<
             finalArtists.push({
               id: t.artistId || `art_${key}`,
               name: clean,
-              avatar: t.artistAvatar || t.cover,
+              avatar: t.artistAvatar || t.coverSmall || t.cover,
             });
             if (finalArtists.length >= 6) break;
           }
@@ -1414,7 +1417,7 @@ export const SmartTvMusicSpotifySection: React.FC<
             `Dynamic radio based on "${t.title}"`,
             `Персональное радио по «${t.title}»`
           ),
-          avatar: t.artistAvatar || t.cover,
+          avatar: t.artistAvatar || t.coverSmall || t.cover,
           cardBg: palettes[items.length % palettes.length],
           seedTrack: t,
           artistId: t.artistId,
@@ -2645,6 +2648,8 @@ export const SmartTvMusicSpotifySection: React.FC<
                         <img
                           src={proxyMusicCover(pl.cover)}
                           alt={tr(pl.titleRo, pl.titleEn, pl.titleRu)}
+                          loading="lazy"
+                          decoding="async"
                           onError={(e) => {
                             e.currentTarget.onerror = null;
                             e.currentTarget.src = FALLBACK_MUSIC_COVER;
@@ -2715,8 +2720,10 @@ export const SmartTvMusicSpotifySection: React.FC<
                               className="absolute inset-0 w-full h-full block cursor-pointer focus:outline-none"
                             >
                               <img
-                                src={proxyMusicCover(rTrack.cover)}
+                                src={proxyMusicCover(rTrack.coverSmall || rTrack.cover)}
                                 alt={rTrack.title}
+                                loading="lazy"
+                                decoding="async"
                                 onError={(e) => {
                                   e.currentTarget.onerror = null;
                                   e.currentTarget.src = FALLBACK_MUSIC_COVER;
@@ -2807,6 +2814,8 @@ export const SmartTvMusicSpotifySection: React.FC<
                           <img
                             src={proxyMusicCover(art.avatar)}
                             alt={art.name}
+                            loading="lazy"
+                            decoding="async"
                             onError={(e) => {
                               e.currentTarget.onerror = null;
                               e.currentTarget.src = FALLBACK_MUSIC_COVER;
@@ -2887,8 +2896,10 @@ export const SmartTvMusicSpotifySection: React.FC<
                               className="absolute inset-0 w-full h-full block cursor-pointer focus:outline-none"
                             >
                               <img
-                                src={proxyMusicCover(sTrack.cover)}
+                                src={proxyMusicCover(sTrack.coverSmall || sTrack.cover)}
                                 alt={sTrack.title}
+                                loading="lazy"
+                                decoding="async"
                                 onError={(e) => {
                                   e.currentTarget.onerror = null;
                                   e.currentTarget.src = FALLBACK_MUSIC_COVER;
@@ -3130,8 +3141,9 @@ export const SmartTvMusicSpotifySection: React.FC<
                 className="relative w-12 h-12 rounded-lg overflow-hidden shadow-md shrink-0 bg-[#111726] cursor-pointer group focus:outline-none"
               >
                 <img
-                  src={proxyMusicCover(heroTrack.cover)}
+                  src={proxyMusicCover(heroTrack.coverSmall || heroTrack.cover)}
                   alt={heroTrack.title}
+                  decoding="async"
                   onError={(e) => {
                     e.currentTarget.onerror = null;
                     e.currentTarget.src = FALLBACK_MUSIC_COVER;

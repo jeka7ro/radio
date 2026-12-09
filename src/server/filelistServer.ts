@@ -11,6 +11,10 @@ import {
   needsRangeServerForInput,
 } from './transcodePlanner.ts';
 import { isSmartTvUserAgent } from '../utils/platformCapabilities.ts';
+import {
+  extractExplicitSeasonNumber,
+  parseTorrentSeasonEpisodeRange,
+} from '../utils/seriesEpisodeAvailability.ts';
 import { isRomanianVodTitleOrImdb } from '../shared/vodOriginPolicy.mjs';
 import {
   hasHealthyPlayableFileListTorrent,
@@ -2086,6 +2090,7 @@ export interface KinozalCatalogEntry {
   year: number;
   explicitSeason?: number;
   episodesCount?: number;
+  totalEpisodesCount?: number;
   quality?: string;
   fhd: boolean;
   '4k': boolean;
@@ -2212,18 +2217,13 @@ async function getKinozalRussianCatalog(params: {
       const getKzQualScore = (q?: string) =>
         q === '4K UHD' ? 4 : q === '1080p Full HD' ? 3 : q === '720p HD' ? 2 : 1;
       const is4k = card.quality === '4K UHD';
-      const sMatch = card.releaseTitle.match(
-        /(?:\[S0*(\d+)|\[0*(\d+)x\d+|\b0*(\d+)\s*сезон)/i
-      );
-      const explicitSeason = sMatch
-        ? Number(sMatch[1] || sMatch[2] || sMatch[3])
-        : undefined;
-      const epMatch = card.releaseTitle.match(
-        /(?:\[(?:S\d+x|0*\d+x)\d+-0*(\d+)\]|1\s*[-–]\s*0*(\d+)\s*(?:сери|выпуск))/i
-      );
-      const episodesCount = epMatch
-        ? Number(epMatch[1] || epMatch[2])
-        : undefined;
+      const parsedRange = parseTorrentSeasonEpisodeRange(card.releaseTitle);
+      const explicitSeason =
+        parsedRange?.season ||
+        extractExplicitSeasonNumber(card.releaseTitle) ||
+        undefined;
+      const episodesCount = parsedRange?.releasedCount || undefined;
+      const totalEpisodesCount = parsedRange?.totalPlanned || undefined;
 
       const existing = byCleanTitle.get(normTitleKey);
       if (!existing) {
@@ -2234,6 +2234,7 @@ async function getKinozalRussianCatalog(params: {
           year: numYear,
           explicitSeason,
           episodesCount,
+          totalEpisodesCount,
           quality: card.quality,
           fhd: true,
           '4k': is4k,
@@ -2259,7 +2260,14 @@ async function getKinozalRussianCatalog(params: {
           explicitSeason: shouldReplaceHash
             ? explicitSeason || existing.explicitSeason
             : existing.explicitSeason || explicitSeason,
-          episodesCount: Math.max(existing.episodesCount || 0, episodesCount || 0) || undefined,
+          episodesCount:
+            Math.max(existing.episodesCount || 0, episodesCount || 0) ||
+            undefined,
+          totalEpisodesCount:
+            Math.max(
+              existing.totalEpisodesCount || 0,
+              totalEpisodesCount || 0
+            ) || undefined,
           ...(shouldReplaceHash
             ? {
                 fid: card.id,

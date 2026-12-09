@@ -17,6 +17,7 @@ export interface IedemVodItem {
   kpId?: number;
   explicitSeason?: number;
   episodesCount?: number;
+  totalEpisodesCount?: number;
   seasonsCount?: number;
   tvShowNetwork?: Exclude<IedemTvShowNetworkId, 'all'>;
   networkBadge?: string;
@@ -1738,6 +1739,7 @@ interface KinozalRawCatalogItem {
   year: number;
   explicitSeason?: number;
   episodesCount?: number;
+  totalEpisodesCount?: number;
   quality?: string;
   fhd: boolean;
   '4k': boolean;
@@ -1772,6 +1774,7 @@ async function fetchKinozalCatalog(params: {
         year: r.year,
         explicitSeason: r.explicitSeason,
         episodesCount: r.episodesCount,
+        totalEpisodesCount: r.totalEpisodesCount,
         fhd: r.fhd,
         '4k': r['4k'],
         networkBadge: r.networkBadge || (r['4k'] ? 'Kinozal 4K' : 'Kinozal FHD'),

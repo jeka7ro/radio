@@ -80,6 +80,9 @@
           this.rect(x, y, w, h);
         };
       }
+      if (typeof window.AbortSignal === 'undefined') {
+        window.AbortSignal = {};
+      }
       if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout !== 'function') {
         AbortSignal.timeout = function (ms) {
           if (typeof AbortController === 'function') {

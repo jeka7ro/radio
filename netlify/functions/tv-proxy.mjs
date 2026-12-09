@@ -380,6 +380,249 @@ async function refreshVkSignedTargetUrl(
 
 const vkMetaCache = new Map();
 
+const IS_SERVERLESS_RUNTIME = Boolean(
+  process.env.NETLIFY ||
+    process.env.AWS_LAMBDA_FUNCTION_NAME ||
+    process.env.AWS_EXECUTION_ENV ||
+    process.env.VERCEL
+);
+
+// Bounded per-host cookie jar for radio pre-roll ad-skipping (HostingRadio / EMGSound hssuid)
+const radioSkipAdCookieJar = new Map();
+
+function getRadioSkipAdCookieKey(urlStr) {
+  try {
+    const h = new URL(urlStr).hostname.toLowerCase();
+    if (h.endsWith('.hostingradio.ru')) return '.hostingradio.ru';
+    if (h.endsWith('.emgsound.ru')) return '.emgsound.ru';
+    if (h.endsWith('.streamr.ru')) return '.streamr.ru';
+    return h;
+  } catch {
+    return '';
+  }
+}
+
+function getRadioSkipAdCookieHeader(urlStr) {
+  const key = getRadioSkipAdCookieKey(urlStr);
+  if (!key) return '';
+  const entry = radioSkipAdCookieJar.get(key);
+  if (!entry || Date.now() - entry.ts > 20 * 60 * 1000) return '';
+  return entry.cookie;
+}
+
+function saveRadioSkipAdCookies(urlStr, headers) {
+  const key = getRadioSkipAdCookieKey(urlStr);
+  if (!key || !headers) return;
+  const rawSetCookie =
+    typeof headers.getSetCookie === 'function'
+      ? headers.getSetCookie()
+      : headers.get('set-cookie')
+        ? [headers.get('set-cookie')]
+        : [];
+  const pairs = [];
+  for (const sc of rawSetCookie) {
+    const first = String(sc || '').split(';')[0].trim();
+    if (first && first.includes('=')) pairs.push(first);
+  }
+  if (pairs.length === 0) return;
+  if (radioSkipAdCookieJar.size > 120) {
+    const oldest = radioSkipAdCookieJar.keys().next().value;
+    if (oldest) radioSkipAdCookieJar.delete(oldest);
+  }
+  radioSkipAdCookieJar.set(key, { ts: Date.now(), cookie: pairs.join('; ') });
+}
+
+const HOSTINGRADIO_AD_SEG_RX = /\ba\d+_[0-9a-f]+\.(?:ts|aac)\b/i;
+
+export function resolveVkStreamWindowConfig({
+  isServerless = IS_SERVERLESS_RUNTIME,
+  isTsSeg = false,
+  hasRange = false,
+  totalBytes = 0,
+}) {
+  if (isTsSeg) {
+    return {
+      maxWindow: 25 * 1024 * 1024,
+      sliceBytes: 196608,
+      maxConc: 16,
+      maxLookahead: 24,
+    };
+  }
+  if (!isServerless) {
+    // On persistent QNAP / LAN Node server (no 6 MB Lambda body cap or 26s timeout):
+    // Serve the ENTIRE remaining file in one unbroken HTTP 206 stream (prevents LG webOS
+    // hardware <video> from misinterpreting a clamped 32 MB 206 window EOF as video.ended!),
+    // paced lazily in 512 KB parallel slices (~19 Mbps) with strict bounded RAM (~8 MB in flight).
+    return {
+      maxWindow: totalBytes > 0 ? totalBytes : Number.MAX_SAFE_INTEGER,
+      sliceBytes: 512 * 1024,
+      maxConc: 12,
+      maxLookahead: 16,
+    };
+  }
+  return {
+    maxWindow: !hasRange && totalBytes > 0 && totalBytes <= 4 * 1024 * 1024 ? totalBytes : 3.5 * 1024 * 1024,
+    sliceBytes: 196608,
+    maxConc: 12,
+    maxLookahead: 20,
+  };
+}
+
+export async function createBackpressuredSliceStream({
+  slices,
+  startByte,
+  endByte,
+  firstSliceBytes = 65536,
+  sliceBytes = 512 * 1024,
+  fetchSlice,
+  maxConc = 5,
+  maxLookahead = 16,
+  abortController,
+}) {
+  const streamAbort = abortController || new AbortController();
+
+  // Compute total slice count & O(1) lazy slice lookup (zero upfront allocation for multi-GB files)
+  let totalSlices = 0;
+  let getSliceRange;
+  if (Array.isArray(slices)) {
+    totalSlices = slices.length;
+    getSliceRange = (idx) => slices[idx];
+  } else {
+    const fromB = Math.max(0, Number(startByte) || 0);
+    const toB = Math.max(fromB, Number(endByte) || fromB);
+    const totalLen = toB - fromB + 1;
+    const firstLen = Math.min(Math.max(1, firstSliceBytes), totalLen);
+    const restLen = Math.max(0, totalLen - firstLen);
+    const stepLen = Math.max(1, sliceBytes);
+    totalSlices = 1 + Math.ceil(restLen / stepLen);
+    getSliceRange = (idx) => {
+      if (idx === 0) return [fromB, fromB + firstLen - 1];
+      const s = fromB + firstLen + (idx - 1) * stepLen;
+      return [s, Math.min(s + stepLen - 1, toB)];
+    };
+  }
+
+  if (totalSlices <= 0) {
+    return new ReadableStream({
+      start(ctrl) {
+        ctrl.close();
+      },
+    });
+  }
+
+  const pendingSlots = new Map();
+  const ensureSlot = (idx) => {
+    let slot = pendingSlots.get(idx);
+    if (!slot) {
+      let resolve;
+      let reject;
+      const promise = new Promise((res, rej) => {
+        resolve = res;
+        reject = rej;
+      });
+      promise.catch(() => {});
+      slot = { promise, resolve, reject };
+      pendingSlots.set(idx, slot);
+    }
+    return slot;
+  };
+
+  let cursor = 0;
+  let readIdx = 0;
+  const waiters = new Set();
+  const notifyWorkers = () => {
+    if (waiters.size === 0) return;
+    for (const wake of waiters) {
+      try {
+        wake();
+      } catch {
+        // ignore
+      }
+    }
+    waiters.clear();
+  };
+  streamAbort.signal.addEventListener('abort', notifyWorkers, { once: true });
+
+  const effectiveLookahead = Math.max(maxConc, maxLookahead);
+  const runWorker = async () => {
+    while (!streamAbort.signal.aborted) {
+      while (
+        cursor - readIdx >= effectiveLookahead &&
+        !streamAbort.signal.aborted
+      ) {
+        await new Promise((r) => waiters.add(r));
+      }
+      if (streamAbort.signal.aborted) return;
+      const idx = cursor++;
+      if (idx >= totalSlices) return;
+      const slot = ensureSlot(idx);
+      const [s, e] = getSliceRange(idx);
+      try {
+        const data = await fetchSlice(s, e, streamAbort.signal);
+        slot.resolve(data);
+      } catch (err) {
+        slot.reject(err);
+        return;
+      }
+    }
+  };
+
+  const firstSlot = ensureSlot(0);
+  const workerCount = Math.min(maxConc, totalSlices);
+  for (let w = 0; w < workerCount; w++) {
+    void runWorker();
+  }
+
+  let firstChunk;
+  try {
+    firstChunk = await firstSlot.promise;
+    pendingSlots.delete(0);
+  } catch (firstErr) {
+    streamAbort.abort();
+    throw firstErr;
+  }
+  readIdx = 1;
+  notifyWorkers();
+
+  return new ReadableStream({
+    start(streamCtrl) {
+      streamCtrl.enqueue(firstChunk);
+      if (readIdx >= totalSlices) {
+        streamCtrl.close();
+      }
+    },
+    async pull(streamCtrl) {
+      if (readIdx >= totalSlices || streamAbort.signal.aborted) {
+        try {
+          streamCtrl.close();
+        } catch {
+          // already closed
+        }
+        return;
+      }
+      const curIdx = readIdx++;
+      notifyWorkers();
+      try {
+        const slot = ensureSlot(curIdx);
+        const chunk = await slot.promise;
+        pendingSlots.delete(curIdx);
+        streamCtrl.enqueue(chunk);
+        if (readIdx >= totalSlices) {
+          streamCtrl.close();
+        }
+      } catch (streamErr) {
+        streamAbort.abort();
+        streamCtrl.error(streamErr);
+      }
+    },
+    cancel() {
+      streamAbort.abort();
+      pendingSlots.clear();
+      notifyWorkers();
+    },
+  });
+}
+
 export default async (req) => {
   if (req.method === 'OPTIONS') {
     return new Response(null, {
@@ -408,6 +651,7 @@ export default async (req) => {
     const vmParam = (reqUrl.searchParams.get('vm') || '').trim();
     const vkQualityParam = Number(reqUrl.searchParams.get('vkq') || 0);
     const rawMode = reqUrl.searchParams.get('raw') === '1';
+    const skipAd = reqUrl.searchParams.get('skipAd') === '1';
     const wantOrigAudio = reqUrl.searchParams.get('orig') === '1';
     const keepAllQualities = reqUrl.searchParams.get('allQualities') === '1';
     const audioIdxParam = reqUrl.searchParams.get('audioIdx');
@@ -485,12 +729,41 @@ export default async (req) => {
       !/\/video\/?$/i.test(parsedTarget.pathname);
 
     if (isVkThrottledBinary) {
+      const originalTargetUrl = targetUrl;
       try {
         const accelCtrl = new AbortController();
-        let meta = vkMetaCache.get(targetUrl);
+        let meta = vkMetaCache.get(originalTargetUrl);
         if (!meta || Date.now() - meta.ts > 10 * 60 * 1000) {
+          // On persistent QNAP/LAN Node server (non-serverless), /api/vod-stream may return an AWS-signed VK URL
+          // (srcIp=3.x / 18.x). Always pre-sign once via warm vkSignedContainerCache for this node's residential IP
+          // BEFORE sending any HEAD or slice requests (eliminates cold Chunk #1 400/mismatch fallback to 1.8 Mbps!).
+          let triedCachedVk = false;
+          if (vkParam) {
+            const existingVkCache = vkSignedContainerCache.get(vkParam);
+            const hasWarmCache = Boolean(
+              existingVkCache &&
+                Date.now() - existingVkCache.ts <= VK_SIGNED_CACHE_TTL_MS
+            );
+            const shouldPreSignForLocalNode =
+              !IS_SERVERLESS_RUNTIME && /[?&]srcIp=/i.test(originalTargetUrl);
+            if (hasWarmCache || shouldPreSignForLocalNode) {
+              const cachedUrl = await refreshVkSignedTargetUrl(
+                vkParam,
+                vkQualityParam,
+                originalTargetUrl,
+                effectiveUa,
+                false
+              );
+              if (cachedUrl && cachedUrl !== targetUrl) {
+                targetUrl = cachedUrl;
+                parsedTarget = new URL(targetUrl);
+                triedCachedVk = hasWarmCache;
+              }
+            }
+          }
+
           const headTimer = setTimeout(() => accelCtrl.abort(), 6500);
-          const headWrap = await fetchSafeUpstream(
+          let activeHeadWrap = await fetchSafeUpstream(
             targetUrl,
             {
               method: 'HEAD',
@@ -504,7 +777,7 @@ export default async (req) => {
             },
             reqHost
           );
-          let headRes = headWrap.res;
+          let headRes = activeHeadWrap.res;
           clearTimeout(headTimer);
 
           if (
@@ -517,14 +790,14 @@ export default async (req) => {
             const healedUrl = await refreshVkSignedTargetUrl(
               vkParam,
               vkQualityParam,
-              targetUrl,
+              originalTargetUrl,
               effectiveUa,
-              true
+              triedCachedVk
             );
             if (healedUrl && healedUrl !== targetUrl) {
               targetUrl = healedUrl;
               parsedTarget = new URL(targetUrl);
-              const healedHead = await fetchSafeUpstream(
+              activeHeadWrap = await fetchSafeUpstream(
                 targetUrl,
                 {
                   method: 'HEAD',
@@ -537,13 +810,13 @@ export default async (req) => {
                 },
                 reqHost
               );
-              headRes = healedHead.res;
+              headRes = activeHeadWrap.res;
             }
           }
 
           let headCt = (headRes.headers.get('content-type') || '').toLowerCase();
           let totalBytes = Number(headRes.headers.get('content-length') || 0);
-          let resolvedMediaUrl = headRes.url || headWrap.finalUrl || targetUrl;
+          let resolvedMediaUrl = headRes.url || activeHeadWrap.finalUrl || targetUrl;
 
           if ((!headRes.ok || totalBytes <= 0) && headRes.status !== 404) {
             const probeWrap = await fetchSafeUpstream(
@@ -590,12 +863,17 @@ export default async (req) => {
               resolvedMediaUrl,
               ts: Date.now(),
             };
-            vkMetaCache.set(targetUrl, meta);
+            // Store under BOTH originalTargetUrl (what TV/browser always sends!) AND healed targetUrl
+            vkMetaCache.set(originalTargetUrl, meta);
+            if (targetUrl !== originalTargetUrl) {
+              vkMetaCache.set(targetUrl, meta);
+            }
           }
         }
 
         if (meta && meta.totalBytes > 0) {
           const { totalBytes, contentType: headCt, resolvedMediaUrl } = meta;
+          targetUrl = resolvedMediaUrl;
           const isTsSeg =
             /\.(ts|m4s|aac)(\?|$)/i.test(parsedTarget.pathname) ||
             headCt.includes('mp2t');
@@ -632,14 +910,16 @@ export default async (req) => {
             }
           }
 
+          let activeMediaUrl = resolvedMediaUrl;
+          let midStreamHealPromise = null;
           const fetchClampedSlice = async (s, e) => {
-            for (let attempt = 0; attempt < 3; attempt++) {
+            for (let attempt = 0; attempt < 5; attempt++) {
               if (streamAbort.signal.aborted) {
                 throw new Error('Client aborted');
               }
               try {
                 const sr = await fetchVkRangeHttp1(
-                  resolvedMediaUrl,
+                  activeMediaUrl,
                   s,
                   e,
                   {
@@ -648,7 +928,7 @@ export default async (req) => {
                     Origin: originHeader,
                     Accept: '*/*',
                   },
-                  8500,
+                  15000,
                   streamAbort.signal
                 );
                 if (
@@ -657,100 +937,69 @@ export default async (req) => {
                 ) {
                   return new Uint8Array(sr.body);
                 }
+                if (sr.status === 400 || sr.status === 403 || sr.status === 410) {
+                  vkMetaCache.delete(originalTargetUrl);
+                  vkMetaCache.delete(activeMediaUrl);
+                  if (vkParam && !midStreamHealPromise) {
+                    midStreamHealPromise = refreshVkSignedTargetUrl(
+                      vkParam,
+                      vkQualityParam,
+                      originalTargetUrl,
+                      effectiveUa,
+                      true
+                    )
+                      .then((freshUrl) => {
+                        if (freshUrl) {
+                          activeMediaUrl = freshUrl;
+                          const refreshedMeta = {
+                            totalBytes,
+                            contentType: headCt || 'video/mp4',
+                            resolvedMediaUrl: freshUrl,
+                            ts: Date.now(),
+                          };
+                          vkMetaCache.set(originalTargetUrl, refreshedMeta);
+                          vkMetaCache.set(freshUrl, refreshedMeta);
+                        }
+                      })
+                      .finally(() => {
+                        midStreamHealPromise = null;
+                      });
+                  }
+                  if (midStreamHealPromise) {
+                    await midStreamHealPromise;
+                  }
+                }
               } catch {
                 if (streamAbort.signal.aborted) throw new Error('Client aborted');
-                await new Promise((r) => setTimeout(r, 150 * (attempt + 1)));
+                await new Promise((r) => setTimeout(r, 200 * (attempt + 1)));
               }
             }
             throw new Error('VK slice mismatch');
           };
 
-          const buildSlicesForRange = (fromByte, toByte, fastFirstChunk) => {
-            const slices = [];
-            let cursor = fromByte;
-            if (fastFirstChunk && cursor <= toByte) {
-              const firstEnd = Math.min(cursor + 65536 - 1, toByte);
-              slices.push([cursor, firstEnd]);
-              cursor = firstEnd + 1;
-            }
-            const step = 196608; // 192 KB HTTP/1.1 parallel slices per socket
-            while (cursor <= toByte) {
-              slices.push([cursor, Math.min(cursor + step - 1, toByte)]);
-              cursor += step;
-            }
-            return slices;
-          };
+          const winCfg = resolveVkStreamWindowConfig({
+            isServerless: IS_SERVERLESS_RUNTIME,
+            isTsSeg,
+            hasRange: Boolean(rangeMatch),
+            totalBytes,
+          });
 
-          const createSlidingWindowStream = async (slices, maxConc = 5) => {
-            const slots = slices.map(() => {
-              let resolve;
-              let reject;
-              const promise = new Promise((res, rej) => {
-                resolve = res;
-                reject = rej;
-              });
-              promise.catch(() => {});
-              return { promise, resolve, reject };
+          const createLazyWindowStream = (
+            fromByte,
+            toByte,
+            maxConc = winCfg.maxConc,
+            maxLookahead = winCfg.maxLookahead
+          ) =>
+            createBackpressuredSliceStream({
+              startByte: fromByte,
+              endByte: toByte,
+              firstSliceBytes: 65536,
+              sliceBytes: winCfg.sliceBytes,
+              fetchSlice: fetchClampedSlice,
+              maxConc,
+              maxLookahead,
+              abortController: streamAbort,
             });
-            let cursor = 0;
-            const runWorker = async () => {
-              while (!streamAbort.signal.aborted) {
-                const idx = cursor++;
-                if (idx >= slices.length) return;
-                const [s, e] = slices[idx];
-                try {
-                  const data = await fetchClampedSlice(s, e);
-                  slots[idx].resolve(data);
-                } catch (err) {
-                  slots[idx].reject(err);
-                  return;
-                }
-              }
-            };
-            const workerCount = Math.min(maxConc, slices.length);
-            for (let w = 0; w < workerCount; w++) {
-              void runWorker();
-            }
-            let firstChunk;
-            try {
-              firstChunk = await slots[0].promise;
-            } catch (firstErr) {
-              streamAbort.abort();
-              throw firstErr;
-            }
-            let readIdx = 1;
-            return new ReadableStream({
-              start(streamCtrl) {
-                streamCtrl.enqueue(firstChunk);
-                if (readIdx >= slots.length) {
-                  streamCtrl.close();
-                }
-              },
-              async pull(streamCtrl) {
-                if (readIdx >= slots.length || streamAbort.signal.aborted) {
-                  try {
-                    streamCtrl.close();
-                  } catch {
-                    // already closed
-                  }
-                  return;
-                }
-                try {
-                  const chunk = await slots[readIdx++].promise;
-                  streamCtrl.enqueue(chunk);
-                  if (readIdx >= slots.length) {
-                    streamCtrl.close();
-                  }
-                } catch (streamErr) {
-                  streamAbort.abort();
-                  streamCtrl.error(streamErr);
-                }
-              },
-              cancel() {
-                streamAbort.abort();
-              },
-            });
-          };
 
           // Small explicit range (e.g. Chrome metadata probing, bytes=0-1000, or <= 512KB):
           // Single direct range fetch with zero slice overhead
@@ -807,8 +1056,7 @@ export default async (req) => {
 
           if (isTsSeg && !rangeMatch && totalBytes <= 25 * 1024 * 1024) {
             clearTimeout(timeoutId);
-            const slices = buildSlicesForRange(0, totalBytes - 1, true);
-            const stream = await createSlidingWindowStream(slices, 16);
+            const stream = await createLazyWindowStream(0, totalBytes - 1, 16, 24);
             return new Response(stream, {
               status: 200,
               headers: {
@@ -825,11 +1073,7 @@ export default async (req) => {
           }
 
           // Progressive MP4 / WebM or explicit Range request: stream chunks via instant-TTFB ReadableStream
-          const maxWindow = isTsSeg
-            ? 25 * 1024 * 1024
-            : !rangeMatch && totalBytes <= 4 * 1024 * 1024
-              ? totalBytes
-              : 3.5 * 1024 * 1024;
+          const maxWindow = winCfg.maxWindow;
           const startByte = rangeMatch ? Number(rangeMatch[1]) : 0;
           if (startByte >= totalBytes) {
             return new Response(null, {
@@ -851,8 +1095,12 @@ export default async (req) => {
           );
           const rangeLen = endByte - startByte + 1;
           clearTimeout(timeoutId);
-          const slices = buildSlicesForRange(startByte, endByte, true);
-          const stream = await createSlidingWindowStream(slices, 12);
+          const stream = await createLazyWindowStream(
+            startByte,
+            endByte,
+            winCfg.maxConc,
+            winCfg.maxLookahead
+          );
           const isFull200Response = !rangeMatch && endByte === totalBytes - 1;
           return new Response(stream, {
             status: isFull200Response ? 200 : 206,
@@ -885,6 +1133,53 @@ export default async (req) => {
       }
     }
 
+    // On persistent local Node/QNAP server, warm HostingRadio / Streamr Icecast sessions 2x with hssuid cookie to skip 15-30s pre-roll ads
+    const isDirectAdProneRadioIcecast =
+      skipAd &&
+      !IS_SERVERLESS_RUNTIME &&
+      !rawMode &&
+      /(?:^|\.)(?:hostingradio\.ru|streamr\.ru)$/i.test(parsedTarget.hostname) &&
+      !/\.(?:m3u8?|ts|m4s|mp4|aac|jpg|jpeg|png|webp|vtt|srt)(\?|$)/i.test(
+        parsedTarget.pathname
+      );
+
+    if (isDirectAdProneRadioIcecast) {
+      for (let warmIdx = 0; warmIdx < 2; warmIdx++) {
+        const warmCtrl = new AbortController();
+        const warmTimer = setTimeout(() => warmCtrl.abort(), 1400);
+        try {
+          const warmCookie = getRadioSkipAdCookieHeader(targetUrl);
+          const warmWrap = await fetchSafeUpstream(
+            targetUrl,
+            {
+              method: 'GET',
+              headers: {
+                'User-Agent': effectiveUa,
+                Referer: refererHeader,
+                Origin: originHeader,
+                Accept: '*/*',
+                ...(warmCookie ? { Cookie: warmCookie } : {}),
+              },
+              signal: warmCtrl.signal,
+            },
+            reqHost
+          );
+          saveRadioSkipAdCookies(targetUrl, warmWrap.res.headers);
+          if (warmWrap.res.body) {
+            const warmReader = warmWrap.res.body.getReader();
+            await warmReader.read().catch(() => {});
+            await warmReader.cancel().catch(() => {});
+          }
+        } catch {
+          // ignore warmup abort
+        } finally {
+          clearTimeout(warmTimer);
+          warmCtrl.abort();
+        }
+      }
+    }
+
+    const activeRadioCookie = skipAd ? getRadioSkipAdCookieHeader(targetUrl) : '';
     const upWrap = await fetchSafeUpstream(
       targetUrl,
       {
@@ -894,6 +1189,7 @@ export default async (req) => {
           Referer: refererHeader,
           Origin: originHeader,
           Accept: '*/*',
+          ...(activeRadioCookie ? { Cookie: activeRadioCookie } : {}),
           ...(rangeHeader ? { Range: rangeHeader } : {}),
         },
         signal: controller.signal,
@@ -902,6 +1198,9 @@ export default async (req) => {
     );
     let upstreamRes = upWrap.res;
     let resolvedUpstreamFinalUrl = upWrap.finalUrl;
+    if (skipAd) {
+      saveRadioSkipAdCookies(resolvedUpstreamFinalUrl || targetUrl, upstreamRes.headers);
+    }
 
     if (
       !upstreamRes.ok &&
@@ -980,8 +1279,8 @@ export default async (req) => {
     }${customUa ? `&ua=${encodeURIComponent(customUa)}` : ''}${
       vkParam ? `&vk=${encodeURIComponent(vkParam)}` : ''
     }${vmParam ? `&vm=${encodeURIComponent(vmParam)}` : ''}${
-      wantOrigAudio ? '&orig=1' : ''
-    }`;
+      skipAd ? '&skipAd=1' : ''
+    }${wantOrigAudio ? '&orig=1' : ''}`;
 
     const buildProxyUrl = (rawUri) => {
       try {
@@ -1022,6 +1321,108 @@ export default async (req) => {
 
     if (isM3u8) {
       let text = await upstreamRes.text();
+
+      // Automatic HLS Radio Pre-Roll Ad-Skipper (HostingRadio / EMGSound a<digits>_<hex>.ts segments):
+      // Cycles the hlssid + hssuid cookie session up to 4x until clean live l0_*.ts segments appear.
+      if (
+        skipAd &&
+        /(?:hostingradio\.ru|emgsound\.ru)/i.test(finalUrl)
+      ) {
+        if (text.includes('#EXT-X-STREAM-INF')) {
+          for (let cycle = 0; cycle < 4; cycle++) {
+            const subRel = text
+              .split(/\r?\n/)
+              .map((l) => l.trim())
+              .find((l) => l && !l.startsWith('#'));
+            if (!subRel) break;
+            try {
+              const subUrl = new URL(subRel, finalUrl).toString();
+              const cHeader = getRadioSkipAdCookieHeader(finalUrl);
+              const subWrap = await fetchSafeUpstream(
+                subUrl,
+                {
+                  headers: {
+                    'User-Agent': effectiveUa,
+                    ...(cHeader ? { Cookie: cHeader } : {}),
+                  },
+                },
+                reqHost
+              );
+              saveRadioSkipAdCookies(finalUrl, subWrap.res.headers);
+              const subTxt = await subWrap.res.text();
+              if (!HOSTINGRADIO_AD_SEG_RX.test(subTxt)) {
+                break;
+              }
+              const nextCookie = getRadioSkipAdCookieHeader(finalUrl);
+              const nextMaster = await fetchSafeUpstream(
+                targetUrl,
+                {
+                  headers: {
+                    'User-Agent': effectiveUa,
+                    ...(nextCookie ? { Cookie: nextCookie } : {}),
+                  },
+                },
+                reqHost
+              );
+              saveRadioSkipAdCookies(finalUrl, nextMaster.res.headers);
+              if (nextMaster.res.ok) {
+                text = await nextMaster.res.text();
+              }
+            } catch {
+              break;
+            }
+          }
+        } else if (HOSTINGRADIO_AD_SEG_RX.test(text)) {
+          const masterUrl = finalUrl.replace(
+            /\/\d+\/playlist\.m3u8.*$/i,
+            '/playlist.m3u8'
+          );
+          for (let cycle = 0; cycle < 4; cycle++) {
+            try {
+              const cHeader = getRadioSkipAdCookieHeader(finalUrl);
+              const mWrap = await fetchSafeUpstream(
+                masterUrl,
+                {
+                  headers: {
+                    'User-Agent': effectiveUa,
+                    ...(cHeader ? { Cookie: cHeader } : {}),
+                  },
+                },
+                reqHost
+              );
+              saveRadioSkipAdCookies(finalUrl, mWrap.res.headers);
+              const mTxt = await mWrap.res.text();
+              const freshSubRel = mTxt
+                .split(/\r?\n/)
+                .map((l) => l.trim())
+                .find((l) => l && !l.startsWith('#'));
+              if (!freshSubRel) break;
+              const freshSubUrl = new URL(freshSubRel, masterUrl).toString();
+              const sWrap = await fetchSafeUpstream(
+                freshSubUrl,
+                {
+                  headers: {
+                    'User-Agent': effectiveUa,
+                    ...(getRadioSkipAdCookieHeader(finalUrl)
+                      ? { Cookie: getRadioSkipAdCookieHeader(finalUrl) }
+                      : {}),
+                  },
+                },
+                reqHost
+              );
+              saveRadioSkipAdCookies(finalUrl, sWrap.res.headers);
+              const sTxt = await sWrap.res.text();
+              if (!HOSTINGRADIO_AD_SEG_RX.test(sTxt)) {
+                text = sTxt;
+                break;
+              }
+            } catch {
+              break;
+            }
+          }
+        }
+      }
+
       if (!text.includes('#EXT-X-')) {
         const firstStreamLine = text
           .split(/\r?\n/)
@@ -1284,7 +1685,11 @@ export default async (req) => {
       contentType.includes('ogg') ||
       contentType.includes('aac') ||
       (!upLen && /\.(?:mp3|aac|aacp|ogg|opus)(\?|$)/i.test(finalUrl));
-    if (finalUrl.startsWith('http://') || mustPipeSignedHttps) {
+    if (
+      finalUrl.startsWith('http://') ||
+      mustPipeSignedHttps ||
+      (isDirectAdProneRadioIcecast && isLiveAudioStream)
+    ) {
       const pipeHeaders = {
         'Access-Control-Allow-Origin': '*',
         'Access-Control-Expose-Headers':

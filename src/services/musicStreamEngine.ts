@@ -5,6 +5,10 @@ import {
   hasLocalLoopbackBridge,
   isDirectLocalHost,
 } from './deviceContinuityService';
+import {
+  isHardwareTvDevice,
+  shouldPrewarmYoutubeMusicIframe,
+} from '../utils/platformCapabilities';
 
 export interface YoutubeMusicCallbacks {
   onProgress: (currentTimeSec: number, durationSec: number) => void;
@@ -756,6 +760,14 @@ async function ensureYoutubePlayerReady(): Promise<YtPlayerInstance | null> {
 
 export function prewarmYoutubeMusicEngine(): void {
   if (typeof window === 'undefined') return;
+  if (
+    !shouldPrewarmYoutubeMusicIframe({
+      canUseDirectAudio: canUseResidentialDirectAudio(),
+      isHardwareTv: isHardwareTvDevice(),
+    })
+  ) {
+    return;
+  }
   void ensureYoutubePlayerReady();
 }
 

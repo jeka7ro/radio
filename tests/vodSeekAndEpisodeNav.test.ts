@@ -9,6 +9,7 @@ import {
   buildFileListSeekUrl,
   evaluateInitialResumeSeek,
   resolveRecoveryPositionSec,
+  isPrematureEndedEvent,
 } from '../src/utils/vodSeekHelpers.ts';
 
 test('episode grid: ArrowRight walks linearly 1->13 and stops at last incomplete row (never jumps up-right)', () => {
@@ -274,4 +275,50 @@ test('resolveRecoveryPositionSec preserves backward seek instead of snapping for
     lastTrackedTimeSec: 2726,
   });
   assert.equal(pos, 604);
+});
+
+test('isPrematureEndedEvent catches LG webOS premature EOF even when video.currentTime snaps to duration-5', () => {
+  // Exact real bug from Кстати S1E100: user was at 139s out of 5747s, then LG webOS snapped currentTime to 5742 and fired ended!
+  assert.equal(
+    isPrematureEndedEvent({
+      lastStableTimeSec: 139,
+      reportedCurrentTimeSec: 5742,
+      durationSec: 5747,
+      isUserPaused: false,
+    }),
+    true
+  );
+
+  // Mid-episode premature EOF where currentTime stayed at 139s
+  assert.equal(
+    isPrematureEndedEvent({
+      lastStableTimeSec: 139,
+      reportedCurrentTimeSec: 139,
+      durationSec: 5747,
+      isUserPaused: false,
+    }),
+    true
+  );
+
+  // Genuine end of episode (within last 3 minutes)
+  assert.equal(
+    isPrematureEndedEvent({
+      lastStableTimeSec: 5620,
+      reportedCurrentTimeSec: 5747,
+      durationSec: 5747,
+      isUserPaused: false,
+    }),
+    false
+  );
+
+  // Short clip (< 5 min) should never trigger premature-EOF recovery
+  assert.equal(
+    isPrematureEndedEvent({
+      lastStableTimeSec: 120,
+      reportedCurrentTimeSec: 200,
+      durationSec: 200,
+      isUserPaused: false,
+    }),
+    false
+  );
 });

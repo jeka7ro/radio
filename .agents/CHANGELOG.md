@@ -6,6 +6,68 @@ Acest fișier ține evidența tuturor modificărilor făcute în proiect, indife
 
 ---
 
+### 2026-12-09 12:48 — Radio Live: afișare „Cine cântă” pe TOATE posturile + eliminare 100% reclame pre-roll la posturile rusești (`radio-meta.mjs`, `radioStreamRules.ts`, `tv-proxy.mjs`, `useAudioPlayer.ts`, `SmartTvCatalogSections.tsx`, `useRadioStore.ts`, `radioBrowserApi.ts`)
+- **Autor:** Antigravity
+- **Ce:**
+  - **1. Metadate live „Cine cântă” pe toate posturile (`netlify/functions/radio-meta.mjs`, `src/components/tv/SmartTvCatalogSections.tsx`, `src/hooks/useAudioPlayer.ts`)**:
+    - Adăugați provideri oficiali/regionali cu cache 35–40s în `/api/radio-meta` pentru toate posturile fără ICY sau pe HLS: **România** (`myradioonline.ro/get-radio-list` 140+ posturi dintr-un singur apel: Radio ZU, Europa FM, Digi FM, ProFM, Virgin Radio, Kiss FM, Magic FM, Rock FM, One FM, Dance FM etc. + fallback oficial Virgin/DigiFM/ProFM), **Rusia** (`radiorecord.ru/api/stations/now/` toate 90+ canalele Radio Record cu copertă nativă, `101.ru/api/channel/getTrackOnAir/` Avtoradio/NRJ/Yumor FM/Relax/Like/Comedy, `top-radio.ru/playlist/` Europa Plus, Русское Радио, Дорожное, Ретро FM, Радио 7, DFM, Хит FM, Новое, Наше, Радио Ваня, Monte Carlo RU etc.) și **Italia** (`myradioonline.it/get-radio-list` + reparare ordine `Artist~Title` pe RMC).
+    - Adăugat endpoint batch `POST /api/radio-meta` (până la 24 posturi într-o singură invocare, protecție anti-SSRF + cache partajat) și reactivat afișarea live a pieselor + coperților pe **toate cardurile vizibile** și în bannerul Hero din `Radio Live` și `Favorite` (`SmartTvCatalogSections.tsx`), cu 1 singur request batch la `65.000 ms` (100% conform Vector 6 Anti-Loop / consum minim Netlify).
+    - Rata de rezolvare live a crescut de la `4/11` (36%) la **`19/20` (95%)** într-un singur apel batch.
+  - **2. Eliminare reclame pre-roll la posturile rusești (`src/utils/radioStreamRules.ts`, `netlify/functions/tv-proxy.mjs`, `src/hooks/useAudioPlayer.ts`, `src/store/useRadioStore.ts`, `src/services/radioBrowserApi.ts`)**:
+    - Creat modulul pur `src/utils/radioStreamRules.ts`: upgrade automat al stream-urilor Icecast rusești cu reclame pre-roll (`ep256/ep128.hostingradio.ru`, `streamr.ru`, `dorognoe`, `retro`, `radio7`, `rusradio`, `dfm`, `dfm-disc90`, `dfm-dfmrusdance`, `hitfm`, `maximum`, `montecarlo`, `chanson`, `radiorecord`) către fluxurile oficiale HTTPS HLS CORS-enabled (`emgsound.ru` / `hls-01-*.hostingradio.ru`) cu fallback automat pe URL-ul original.
+    - Implementat pre-roll ad-skipper browser-nativ (`resolveAdFreeHlsPlaylistInBrowser`) pe Cloud (`filmio.my`) care ciclează `hlssid`/`hssuid` prin CORS + `credentials: 'include'` (~300ms) până la segmente live curate `l0_*.ts` (zero segmente ad `a\d+_*.ts`) + pre-warm 2x pentru Icecast rezidual.
+    - Restaurat complet `skipAd=1` în `netlify/functions/tv-proxy.mjs` (HLS ad-segment cycler cu cookie jar `hssuid` + 2x pre-connect Icecast & direct pipe pe QNAP local), verificat live **`12/12` posturi rusești 100% fără reclame pre-roll**.
+    - Adăugate 6 teste unitare TDD în `tests/radioMetaAndStreams.test.ts` (total `93/93` PASS).
+- **De ce:** Pe versiunea live, în Radio Live nu se afișa cine cântă decât pe postul redat (și chiar și acolo 7/11 posturi favorite întorceau `null`), iar posturile rusești (`hostingradio.ru` / `streamr.ru`) băgau reclame audio pre-roll de 15–30s imediat la pornire după ce `skipAd=1` fusese omis la unificarea proxy-ului.
+- **Fișiere:** `src/utils/radioStreamRules.ts`, `netlify/functions/radio-meta.mjs`, `netlify/functions/tv-proxy.mjs`, `src/hooks/useAudioPlayer.ts`, `src/components/tv/SmartTvCatalogSections.tsx`, `src/store/useRadioStore.ts`, `src/services/radioBrowserApi.ts`, `tests/radioMetaAndStreams.test.ts`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-07 18:48 — Fix oprire prematură la ~2 min + salt automat la episodul următor pe LG webOS (`tv-proxy.mjs`, `VodNativeHlsPlayer.tsx`, `vodSeekHelpers.ts`)
+- **Autor:** Antigravity
+- **Ce:**
+  - În `netlify/functions/tv-proxy.mjs` (`resolveVkStreamWindowConfig` + `createBackpressuredSliceStream` + `fetchClampedSlice`): pe serverul persistent QNAP (`!IS_SERVERLESS_RUNTIME`), eliminat tăierea artificială a răspunsurilor `Range: bytes=X-` la `32 MB` — acum trimite un singur stream `206` continuu până la `totalBytes - 1` (întregul fișier MP4 de 2+ GB) folosind generare lazy de slice-uri `512 KB` într-un `Map` limitat la `16` slice-uri (~8 MB RAM max în zbor) + auto-resemnare live a URL-ului VK dacă expiră în timpul redării. Păstrează limita sigură `3.5 MB` pe Netlify serverless.
+  - În `src/utils/vodSeekHelpers.ts` (`isPrematureEndedEvent`) și `src/components/tv/VodNativeHlsPlayer.tsx`: extinsă protecția anti-EOF prematur în `onEnded` și `onTimeUpdate` pentru **toate** stream-urile (nu doar FileList, ci și VK `/api/tv-proxy` / MP4 / HLS); ignoră salturile artificiale ale `video.currentTime` la `duration - 5` pe `ended` și reia automat de la ultima secundă stabilă (`lastStablePlaybackSecRef`) în loc să marcheze episodul 100% văzut sau să sară la episodul următor.
+  - Adăugate teste unitare TDD în `tests/tvProxyAccelerator.test.ts` și `tests/vodSeekAndEpisodeNav.test.ts`.
+- **De ce:** Pe LG webOS Starfish `<video>`, o fereastră `206` tăiată la `32 MB` (~2 min de video 1080p) era interpretată la capătul ferestrei ca sfârșit de fișier (`EOF`), sărind `currentTime` la final (`5742/5747`), marcând episodul văzut și trecând automat la episodul următor.
+- **Fișiere:** `netlify/functions/tv-proxy.mjs`, `src/utils/vodSeekHelpers.ts`, `src/components/tv/VodNativeHlsPlayer.tsx`, `tests/tvProxyAccelerator.test.ts`, `tests/vodSeekAndEpisodeNav.test.ts`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-07 18:28 — Fix Lag / Opriri la fiecare 30s pe VK Video (`Кстати` / Emisiuni RU) în `tv-proxy.mjs` (`netlify/functions/tv-proxy.mjs`, `tests/tvProxyAccelerator.test.ts`)
+- **Autor:** Antigravity
+- **Ce:**
+  - Reparat bug-ul dublu de cache în `netlify/functions/tv-proxy.mjs`: `vkMetaCache` salva metadatele doar sub URL-ul re-semnat (`healedUrl`) în loc de `originalTargetUrl` (cerut de Smart TV la fiecare `Range`), iar `refreshVkSignedTargetUrl` era chemat cu `forceRefresh = true` — declanșând pe FIECARE chunk de `3.5 MB` câte 3 round-trip-uri inutile (HEAD 400 eșuat + POST ne-cache-uit `vkvideo.ru/al_video.php` + al doilea HEAD → `1.3–1.7s` TTFB mort + rate-limit VK și pauze de 4–10s). Acum `vkMetaCache` indexează sub ambele chei (`originalTargetUrl` + `targetUrl`), reutilizează cache-ul cald `vkSignedContainerCache` înainte de `HEAD` și invalidează curat la `400/403/410`.
+  - Adăugat `resolveVkStreamWindowConfig()` și `createBackpressuredSliceStream()` (sliding-window cu backpressure real + eliberare imediată `slots[idx] = null` pentru GC) + 3 teste unitare TDD în `tests/tvProxyAccelerator.test.ts`: pe serverul persistent QNAP (`!IS_SERVERLESS_RUNTIME`), fereastra continuă urcă de la `3.5 MB` (limita Netlify Lambda) la **`32 MB`** cu slice-uri paralele de **`512 KB`** (12 socket-uri keep-alive, max ~9 MB în zbor, **~20+ Mbps**), păstrând limita sigură `3.5 MB / 192 KB` pe Netlify serverless.
+- **De ce:** La redarea emisiunilor VK Video 1080p pe Smart TV prin QNAP (`Кстати S1:E100`, `2.12 GB`), redarea se oprea la fiecare ~30s timp de 4–10 secunde din cauza rate-limit-ului `al_video.php`, TTFB-ului de ~1.5s pe fiecare 3.5 MB și tăierii conexiunii la fiecare 3.5 MB.
+- **Fișiere:** `netlify/functions/tv-proxy.mjs`, `tests/tvProxyAccelerator.test.ts`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-05 11:15 — Indicator clar „Ieșite 3 din 8” / „Ieșite 8 din 8” și blocare episoade neapărute la seriale (`seriesEpisodeAvailability.ts`, `SmartTvLampaViewCore.tsx`, `smartTvLampaHelpers.ts`, `IedemMediatekaSection.tsx`, `filelistServer.ts`)
+- **Autor:** Antigravity
+- **Ce:**
+  - Creat modulul pur `src/utils/seriesEpisodeAvailability.ts` + 11 teste TDD în `tests/seriesEpisodeAvailability.test.ts`: parsează corect toate notațiile Kinozal/Rutor/FileList (`[01x01-03 из 08]`, `[01х01-09 из 12]` cu `х` chirilic, `[01x01 из 08]`, `[01-08 из 08]`, `(2 сезон: 1-3 серии из 8)`, `S01E03`), detectează episoade cu dată de lansare viitoare (Cinemeta/Kinopoisk) și calculează `SeasonReleaseStatus` (`releasedCount`, `totalCount`, `isPartial`, `isComplete`, `unreleasedEpisodes`) fără a inventa episoade fictive (`15` / `12`) la pachete fără range.
+  - În `src/server/filelistServer.ts` și `src/services/iedemVodService.ts`: extras și transmis atât `episodesCount` (apărute) cât și `totalEpisodesCount` (total sezon) pentru serialele Kinozal; transmis `releaseTitle` și `totalEpisodesCount` la deschiderea cardurilor din `IedemMediatekaSection.tsx`.
+  - În `src/components/tv/IedemMediatekaSection.tsx` și `src/views/smartTvLampaHelpers.ts`: afișat raportul real pe carduri (`3/8 EP` / `Ieșite 3 din 8` în chihlimbar când sezonul e parțial; `8/8 EP` / `8 din 8` când e complet).
+  - În `src/views/SmartTvLampaViewCore.tsx`: reparat parser-ul `seasonsMap` (eliminat padding-ul fals de 15 episoade); adăugat badge-ul `Ieșite 3 din 8` / `Ieșite 8 din 8` în Hero, pe tab-urile de sezon (`3/8` / `8/8`), în header-ul de Sezoane & Episoade și în drawer-ul din player; episoadele neapărute (`ep > releasedCount` sau dată viitoare) sunt marcate clar `Nu a apărut încă`, nu pornesc player-ul la click/Play/Next-Episode și afișează un mesaj discret informativ.
+- **De ce:** La serialele aflate în difuzare (ex. 3 episoade apărute din 8 planificate), UI-ul nu arăta clar câte episoade au ieșit din total și permitea apăsarea pe episodul 4 neapărut (ducând utilizatorul în eroare).
+- **Fișiere:** `src/utils/seriesEpisodeAvailability.ts`, `tests/seriesEpisodeAvailability.test.ts`, `src/server/filelistServer.ts`, `src/services/iedemVodService.ts`, `src/components/tv/IedemMediatekaSection.tsx`, `src/views/smartTvLampaHelpers.ts`, `src/views/SmartTvLampaViewCore.tsx`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-05 10:59 — Fix Smart TV „Muzică” (`/tv`) OOM/GPU Restart & Reload Loop (`musicStreamEngine.ts`, `platformCapabilities.ts`, `SmartTvMusicSpotifySection.tsx`, `index.css`, `index.html`)
+- **Autor:** Antigravity
+- **Ce:**
+  - Adăugat `shouldPrewarmYoutubeMusicIframe()` în `src/utils/platformCapabilities.ts` (+ test unitar TDD în `tests/platformCapabilities.test.ts`) și aplicat guard-ul în `prewarmYoutubeMusicEngine()` (`src/services/musicStreamEngine.ts`): oprește injectarea automată a iframe-ului YouTube (`youtube.com/embed/?autoplay=1` + context WebGL) când `canUseResidentialDirectAudio()` este activ (QNAP local / LAN / Bridge folosește direct `<audio>`) sau pe Smart TV hardware (`LG webOS` / `Samsung Tizen` / `Android TV`). Păstrează prewarm-ul pe iPhone/iPad/Desktop în Cloud fără QNAP.
+  - În `src/index.css`: adăugat `.tahoe-glass`, `.tahoe-emerald-osd`, `.apple-liquid-glass` și `.apple-liquid-glass-clear` în fast-path-ul `html.hardware-tv-gpu` / `html.no-flex-gap` (`backdrop-filter: none !important` + fundal opac curat `rgba(12, 15, 22, 0.96)`), eliminând cele 2 bare sticky 1920px cu `blur(28px)` din `Muzică` pe GPU-ul Smart TV.
+  - În `src/components/tv/SmartTvMusicSpotifySection.tsx`: `loadPlaylist50()` rulează doar când `viewMode === 'playlist'` (nu mai descarcă inutil 50 de piese + fallback 10× iTunes la intrarea pe Home); efectul `suggestedTracks` depinde de string-ul `firstLikedArtist` (nu de referința array-ului `likedTracks`); cardurile Home și bara de jos folosesc `coverSmall || cover` cu `loading="lazy" decoding="async"` (reducere ~11× a memoriei VRAM pentru texturi pe TV).
+  - În `index.html`: inițializare defensivă `window.AbortSignal = {}` înainte de polyfill-ul `AbortSignal.timeout` pentru WebView-uri Smart TV vechi (Chrome < 66).
+- **De ce:** Pe Smart TV conectat la QNAP local, intrarea în tab-ul „Muzică” din `/tv` declanșa simultan un iframe YouTube cu context WebGL, două bare 1920px cu `backdrop-filter: blur(28px)`, un burst de imagini `1000×1000` (~80 MB VRAM) și un fetch de 50 piese, provocând OOM / reset al WebView-ului TV (reîncărcare în buclă).
+- **Fișiere:** `src/utils/platformCapabilities.ts`, `src/services/musicStreamEngine.ts`, `src/components/tv/SmartTvMusicSpotifySection.tsx`, `src/index.css`, `index.html`, `tests/platformCapabilities.test.ts`, `.agents/CHANGELOG.md`
+
+---
+
 ### 2026-12-03 17:52 — Fix Sincronizare Episoade Serial & Auto-Reparare Durată Progres (`continuitySync.mjs`, `SmartTvLampaViewCore.tsx`, `VodNativeHlsPlayer.tsx`)
 - **Autor:** Antigravity
 - **Ce:**

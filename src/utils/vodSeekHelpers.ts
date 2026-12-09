@@ -131,3 +131,27 @@ export function resolveRecoveryPositionSec(input: {
   }
   return Math.max(0, Math.floor(input.lastTrackedTimeSec || 0));
 }
+
+/**
+ * Returns true when a <video> `ended` event fired prematurely mid-episode/movie
+ * (e.g. LG webOS Starfish pipeline firing EOS on a network hiccup or clamped 206 close
+ * and snapping `video.currentTime` to `duration - 5` while > 3 minutes remained).
+ */
+export function isPrematureEndedEvent(input: {
+  lastStableTimeSec: number;
+  reportedCurrentTimeSec: number;
+  durationSec: number;
+  isUserPaused: boolean;
+}): boolean {
+  if (input.isUserPaused) return false;
+  if (!Number.isFinite(input.durationSec) || input.durationSec <= 300) {
+    return false;
+  }
+  const stableSec =
+    Number.isFinite(input.lastStableTimeSec) && input.lastStableTimeSec > 0
+      ? input.lastStableTimeSec
+      : Number.isFinite(input.reportedCurrentTimeSec)
+        ? input.reportedCurrentTimeSec
+        : 0;
+  return stableSec > 5 && input.durationSec - stableSec > 180;
+}

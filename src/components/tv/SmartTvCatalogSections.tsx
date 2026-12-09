@@ -674,14 +674,160 @@ export const SmartTvCatalogSections: React.FC<any> = React.memo(({
 
   React.useEffect(() => {
     if (currentStation?.stationuuid && activeRadioTrack?.title) {
-      setStationLiveTracks((prev) => ({
-        ...prev,
-        [currentStation.stationuuid]: activeRadioTrack,
-      }));
+      setStationLiveTracks((prev) => {
+        const cur = prev[currentStation.stationuuid];
+        if (
+          cur &&
+          cur.title === activeRadioTrack.title &&
+          cur.artist === activeRadioTrack.artist &&
+          cur.coverUrl === activeRadioTrack.coverUrl
+        ) {
+          return prev;
+        }
+        return {
+          ...prev,
+          [currentStation.stationuuid]: activeRadioTrack,
+        };
+      });
     }
   }, [currentStation?.stationuuid, activeRadioTrack]);
 
-  // Live track metadata is synced by useAudioPlayer for the actively playing station (avoids 12x/min idle /api/radio-meta Netlify invocations).
+  // Single-request batched live track metadata for visible Radio Live / Favorites cards (1 POST/65s only while section is active & visible)
+  const visibleRadioMetaPayload = React.useMemo(() => {
+    if (section !== 'radio' && section !== 'saved') return [];
+    const rawPool: any[] =
+      section === 'saved'
+        ? favorites
+        : radioSearchQuery.trim().length > 0
+          ? rankStationsByRelevanceAndRating(
+              [...globalRadioSearchResults, ...favorites, ...radioStations],
+              radioSearchQuery.trim()
+            )
+          : radioCountry === 'FAV'
+            ? favorites
+            : rankStationsByRelevanceAndRating(radioStations, '');
+
+    const out: Array<{ id: string; url: string; name: string; countrycode: string }> = [];
+    const seen = new Set<string>();
+    for (const st of rawPool) {
+      if (!st?.stationuuid || seen.has(st.stationuuid)) continue;
+      const url = String(st.url_resolved || st.url || '').trim();
+      if (!url) continue;
+      seen.add(st.stationuuid);
+      out.push({
+        id: String(st.stationuuid),
+        url,
+        name: String(st.name || ''),
+        countrycode: String(st.countrycode || ''),
+      });
+      if (out.length >= 24) break;
+    }
+    return out;
+  }, [section, radioCountry, radioSearchQuery, favorites, radioStations, globalRadioSearchResults]);
+
+  const visibleRadioMetaRef = React.useRef(visibleRadioMetaPayload);
+  visibleRadioMetaRef.current = visibleRadioMetaPayload;
+  const visibleRadioMetaKey = React.useMemo(
+    () => visibleRadioMetaPayload.map((s) => s.id).join('|'),
+    [visibleRadioMetaPayload]
+  );
+
+  React.useEffect(() => {
+    if ((section !== 'radio' && section !== 'saved') || !visibleRadioMetaKey) {
+      return;
+    }
+    let cancelled = false;
+    let activeAbort: AbortController | null = null;
+
+    const fetchBatchLiveTracks = async () => {
+      if (
+        cancelled ||
+        (typeof document !== 'undefined' && document.visibilityState === 'hidden')
+      ) {
+        return;
+      }
+      const stations = visibleRadioMetaRef.current;
+      if (!stations.length) return;
+
+      if (activeAbort) {
+        try {
+          activeAbort.abort();
+        } catch {
+          // ignore
+        }
+      }
+      const ctrl = new AbortController();
+      activeAbort = ctrl;
+
+      try {
+        const res = await fetch('/api/radio-meta', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ stations, lite: true }),
+          signal: ctrl.signal,
+        });
+        if (!res.ok || cancelled) return;
+        const data = await res.json();
+        const tracksMap = data?.tracks;
+        if (cancelled || !tracksMap || typeof tracksMap !== 'object') return;
+
+        setStationLiveTracks((prev) => {
+          let changed = false;
+          const next = { ...prev };
+          for (const [id, rawTr] of Object.entries(tracksMap as Record<string, any>)) {
+            if (!rawTr?.title) continue;
+            const nextCover = rawTr.coverUrl || rawTr.artistAvatarUrl || undefined;
+            const nextAvatar = rawTr.artistAvatarUrl || rawTr.coverUrl || undefined;
+            const nextArtist = rawTr.artist || undefined;
+            const nextAlbum = rawTr.album || undefined;
+            const cur = prev[id];
+            if (
+              cur &&
+              cur.title === rawTr.title &&
+              cur.artist === nextArtist &&
+              cur.album === nextAlbum &&
+              cur.coverUrl === nextCover &&
+              cur.artistAvatarUrl === nextAvatar
+            ) {
+              continue;
+            }
+            next[id] = {
+              title: rawTr.title,
+              artist: nextArtist,
+              album: nextAlbum,
+              coverUrl: nextCover,
+              artistAvatarUrl: nextAvatar,
+            };
+            changed = true;
+          }
+          return changed ? next : prev;
+        });
+      } catch {
+        // ignore transient batch metadata error or abort
+      }
+    };
+
+    const initialDelay = radioSearchQuery.trim().length > 0 ? 350 : 0;
+    const initTimer = window.setTimeout(() => {
+      void fetchBatchLiveTracks();
+    }, initialDelay);
+    const intervalId = window.setInterval(() => {
+      void fetchBatchLiveTracks();
+    }, 65_000);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(initTimer);
+      window.clearInterval(intervalId);
+      if (activeAbort) {
+        try {
+          activeAbort.abort();
+        } catch {
+          // ignore
+        }
+      }
+    };
+  }, [section, visibleRadioMetaKey]);
 
   // 4K UHD Dedicated Section State & Fetcher (Movies + Series in 4K, newest first, with LG TV optimized search)
   const [uhdMediaFilter, setUhdMediaFilter] = React.useState<'all' | 'movie' | 'series'>('all');
@@ -2064,9 +2210,11 @@ export const SmartTvCatalogSections: React.FC<any> = React.memo(({
                         isSameRadioStation(f, activeStation)
                       );
                       const trackInfo =
-                        currentStation?.stationuuid === activeStation.stationuuid
+                        (currentStation?.stationuuid === activeStation.stationuuid
                           ? activeRadioTrack
-                          : null;
+                          : null) ||
+                        stationLiveTracks[activeStation.stationuuid] ||
+                        null;
                       const effectiveVolPct = Math.round(
                         (isMuted ? 0 : volume) * 100
                       );

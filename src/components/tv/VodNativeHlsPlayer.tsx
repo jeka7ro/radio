@@ -73,6 +73,7 @@ import {
   buildFileListSeekUrl,
   evaluateInitialResumeSeek,
   resolveRecoveryPositionSec,
+  isPrematureEndedEvent,
 } from '../../utils/vodSeekHelpers';
 
 export type TvSubFontSize = 'normal' | 'large' | 'xlarge';
@@ -569,6 +570,7 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
   const [apiNoIntro, setApiNoIntro] = useState<boolean>(false);
   const [isIntroApiSettled, setIsIntroApiSettled] = useState<boolean>(false);
   const hasAutoFocusedSkipIntroRef = useRef<string | null>(null);
+  const lastStablePlaybackSecRef = useRef<number>(startAtSeconds || 0);
 
   const [torrentLiveStats, setTorrentLiveStats] = useState<{
     downloadSpeedText: string;
@@ -599,6 +601,7 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
     streamOffsetRef.current = nextOffset;
     setStreamOffsetSec(nextOffset);
     setCurrentTimeSec(safeStart);
+    lastStablePlaybackSecRef.current = safeStart;
     appliedStartRef.current = false;
     userHasSeekedRef.current = false;
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -6023,6 +6026,9 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
             hideFrozenFrame();
             const vid = e.currentTarget;
             const effTime = streamOffsetRef.current + (vid.currentTime || 0);
+            if (!vid.ended && Number.isFinite(effTime) && effTime >= 0) {
+              lastStablePlaybackSecRef.current = effTime;
+            }
             const floorCur = Math.floor(effTime);
             const dur = Math.floor(
               videoDurationSecRef.current ||
@@ -6223,6 +6229,19 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
               return;
             }
             const effectiveTime = streamOffsetRef.current + vid.currentTime;
+            // Guard against LG webOS / hardware pipeline premature EOF snapping currentTime straight to duration-5
+            if (
+              vid.ended &&
+              !vid.seeking &&
+              lastStablePlaybackSecRef.current > 5 &&
+              effectiveDurationSec > 300 &&
+              effectiveTime - lastStablePlaybackSecRef.current > 60
+            ) {
+              return;
+            }
+            if (!vid.ended && !vid.seeking && Number.isFinite(effectiveTime) && effectiveTime > 0) {
+              lastStablePlaybackSecRef.current = effectiveTime;
+            }
             if (Math.abs(effectiveTime - lastTimeUpdateMediaSecRef.current) >= 0.15) {
               lastTimeUpdateMediaSecRef.current = effectiveTime;
               lastTimeUpdateWallMsRef.current = Date.now();
@@ -6301,14 +6320,54 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
             }
           }}
           onEnded={() => {
+            const v = videoRef.current;
             if (
-              isFileListStream &&
-              remainingTimeSec > 180 &&
-              currentTimeSec > 5 &&
-              !userIntentionallyPausedRef.current &&
-              videoRef.current
+              v &&
+              isPrematureEndedEvent({
+                lastStableTimeSec: lastStablePlaybackSecRef.current,
+                reportedCurrentTimeSec: currentTimeSec,
+                durationSec: effectiveDurationSec,
+                isUserPaused: userIntentionallyPausedRef.current,
+              })
             ) {
-              resumeOrRecoverPlayback(videoRef.current, false);
+              if (isFileListStream) {
+                resumeOrRecoverPlayback(v, false);
+                return;
+              }
+              const recoverSec = Math.max(
+                0,
+                Math.floor(lastStablePlaybackSecRef.current || currentTimeSec || 0)
+              );
+              lastTimeUpdateWallMsRef.current = Date.now();
+              if (hlsRef.current) {
+                try {
+                  hlsRef.current.startLoad(recoverSec);
+                  v.currentTime = recoverSec;
+                  v.play().catch(() => { });
+                } catch {
+                  // ignore
+                }
+                return;
+              }
+              try {
+                const activeSrc = v.currentSrc || v.src || hlsUrl || '';
+                startAtSecondsRef.current = recoverSec;
+                appliedStartRef.current = false;
+                userHasSeekedRef.current = false;
+                setCurrentTimeSec(recoverSec);
+                if (activeSrc) {
+                  v.pause();
+                  v.src = activeSrc;
+                  v.load();
+                  v.currentTime = recoverSec;
+                  v.play().catch(() => { });
+                } else {
+                  v.currentTime = recoverSec;
+                  v.play().catch(() => { });
+                }
+              } catch {
+                // ignore
+              }
               return;
             }
             const endDur = Math.max(

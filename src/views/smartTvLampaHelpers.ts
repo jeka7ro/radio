@@ -50,6 +50,10 @@ import {
   type GenericWatchProgressEntry,
 } from "../shared/continuitySync.mjs";
 import { isRomanianVodItemShared } from "../shared/vodOriginPolicy.mjs";
+import {
+  isEpisodeFutureAirDate,
+  parseTorrentSeasonEpisodeRange,
+} from "../utils/seriesEpisodeAvailability";
 
 export type StreamingPlatformId =
   | 'netflix'
@@ -151,6 +155,7 @@ export interface CinemetaItem {
   slogan?: string;
   seasonsCount?: number;
   episodesCount?: number;
+  totalEpisodesCount?: number;
   savedAt?: number;
   klubnichkaRawId?: string;
   klubnichkaEmbedUrl?: string;
@@ -162,6 +167,8 @@ export interface SeriesEpisodeStats {
   seasonsCount: number;
   episodesCount: number;
   episodesBySeason?: Record<number, number>;
+  releasedEpisodesCount?: number;
+  plannedEpisodesCount?: number;
 }
 
 const SERIES_EP_STATS_MEM_CACHE = new Map<string, SeriesEpisodeStats>();
@@ -246,25 +253,45 @@ export function getCachedSeriesEpisodeStats(
   if (mem && mem.episodesCount > 0) return mem;
 
   if (typeof itemOrId === 'object' && itemOrId) {
+    const rawTitle = `${itemOrId.releaseTitle || ''} ${itemOrId.name || ''}`;
+    const parsedRange = parseTorrentSeasonEpisodeRange(
+      rawTitle,
+      itemOrId.seasonsCount || 1
+    );
+    if (parsedRange && parsedRange.releasedCount > 0) {
+      const planned = Math.max(
+        parsedRange.totalPlanned || 0,
+        itemOrId.totalEpisodesCount || 0
+      );
+      const released = Math.max(
+        parsedRange.releasedCount,
+        itemOrId.episodesCount || 0
+      );
+      return {
+        seasonsCount: Math.max(itemOrId.seasonsCount || 1, parsedRange.season),
+        episodesCount: planned > 0 ? Math.max(planned, released) : released,
+        ...(planned > 0
+          ? {
+              releasedEpisodesCount: Math.min(released, planned),
+              plannedEpisodesCount: planned,
+            }
+          : {}),
+      };
+    }
     if (itemOrId.episodesCount && itemOrId.episodesCount > 0) {
+      const planned = itemOrId.totalEpisodesCount || 0;
       return {
         seasonsCount: itemOrId.seasonsCount || 1,
-        episodesCount: itemOrId.episodesCount,
-      };
-    }
-    const rawTitle = `${itemOrId.releaseTitle || ''} ${itemOrId.name || ''}`;
-    const rangeMatch = rawTitle.match(/(\d+)\s*[-–]\s*(\d+)\s*(?:сери|ep|еп)/i);
-    if (rangeMatch && Number(rangeMatch[2]) > 0) {
-      return {
-        seasonsCount: 1,
-        episodesCount: Number(rangeMatch[2]),
-      };
-    }
-    const seMatch = rawTitle.match(/\bS(\d{1,2})[.\s_-]*E(\d{1,3})\b/i);
-    if (seMatch && Number(seMatch[2]) > 0) {
-      return {
-        seasonsCount: Number(seMatch[1]) || 1,
-        episodesCount: Number(seMatch[2]),
+        episodesCount:
+          planned > 0
+            ? Math.max(planned, itemOrId.episodesCount)
+            : itemOrId.episodesCount,
+        ...(planned > 0
+          ? {
+              releasedEpisodesCount: Math.min(itemOrId.episodesCount, planned),
+              plannedEpisodesCount: planned,
+            }
+          : {}),
       };
     }
   }
@@ -370,21 +397,45 @@ export async function resolveSeriesEpisodeStats(
           const videos = d?.meta?.videos;
           if (Array.isArray(videos) && videos.length > 0) {
             const episodesBySeason: Record<number, number> = {};
+            const airedBySeason: Record<number, number> = {};
             let totalEps = 0;
+            let hasFutureDate = false;
             for (const v of videos) {
               const sNum = Number(v?.season);
               const eNum = Number(v?.episode ?? v?.number);
               if (sNum > 0 && eNum > 0) {
                 episodesBySeason[sNum] = (episodesBySeason[sNum] || 0) + 1;
                 totalEps++;
+                if (isEpisodeFutureAirDate(v?.released || v?.firstAired)) {
+                  hasFutureDate = true;
+                } else {
+                  airedBySeason[sNum] = (airedBySeason[sNum] || 0) + 1;
+                }
               }
             }
-            const seasonsCount = Object.keys(episodesBySeason).length;
+            const seasonNums = Object.keys(episodesBySeason)
+              .map(Number)
+              .sort((a, b) => a - b);
+            const seasonsCount = seasonNums.length;
+            const latestSeason = seasonNums[seasonNums.length - 1] || 1;
+            const latestPlanned = episodesBySeason[latestSeason] || 0;
+            const latestAired = airedBySeason[latestSeason] || 0;
             if (totalEps > 0) {
               considerStats({
                 seasonsCount: Math.max(1, seasonsCount),
                 episodesCount: totalEps,
                 episodesBySeason,
+                ...(hasFutureDate && latestPlanned > 0 && latestAired > 0 && latestAired < latestPlanned
+                  ? {
+                      releasedEpisodesCount: latestAired,
+                      plannedEpisodesCount: latestPlanned,
+                    }
+                  : seasonsCount === 1 && latestPlanned > 0
+                    ? {
+                        releasedEpisodesCount: latestPlanned,
+                        plannedEpisodesCount: latestPlanned,
+                      }
+                    : {}),
               });
               if (!rawKp && !isRussianVodItem(item) && bestStats) {
                 storeSeriesEpStatsCache(
@@ -414,25 +465,73 @@ export async function resolveSeriesEpisodeStats(
           const kpSeasons = await kpRes.json().catch(() => null);
           if (Array.isArray(kpSeasons?.items) && kpSeasons.items.length > 0) {
             const episodesBySeason: Record<number, number> = {};
+            const airedBySeason: Record<number, number> = {};
             let totalEps = 0;
+            let hasFutureDate = false;
             for (const sObj of kpSeasons.items) {
               const sNum = Number(sObj?.number) || 1;
-              const epLen = Array.isArray(sObj?.episodes)
-                ? sObj.episodes.length
-                : 0;
+              const epArr = Array.isArray(sObj?.episodes) ? sObj.episodes : [];
+              const epLen = epArr.length;
               if (sNum > 0 && epLen > 0) {
                 episodesBySeason[sNum] = epLen;
                 totalEps += epLen;
+                let airedInSeason = 0;
+                for (const epObj of epArr) {
+                  if (isEpisodeFutureAirDate(epObj?.releaseDate)) {
+                    hasFutureDate = true;
+                  } else {
+                    airedInSeason++;
+                  }
+                }
+                airedBySeason[sNum] = airedInSeason;
               }
             }
             if (totalEps > 0) {
+              const seasonNums = Object.keys(episodesBySeason)
+                .map(Number)
+                .sort((a, b) => a - b);
+              const latestSeason = seasonNums[seasonNums.length - 1] || 1;
+              const latestPlanned = episodesBySeason[latestSeason] || 0;
+              const latestAired = airedBySeason[latestSeason] || 0;
+              const parsedTitleRange = parseTorrentSeasonEpisodeRange(
+                `${item.releaseTitle || ''} ${item.name || ''}`,
+                latestSeason
+              );
+              const explicitPartialFromTitle =
+                parsedTitleRange &&
+                parsedTitleRange.totalPlanned !== null &&
+                parsedTitleRange.releasedCount < parsedTitleRange.totalPlanned
+                  ? parsedTitleRange
+                  : null;
               considerStats({
                 seasonsCount: Math.max(
                   1,
-                  Object.keys(episodesBySeason).length || Number(kpSeasons.total) || 1
+                  seasonNums.length || Number(kpSeasons.total) || 1
                 ),
                 episodesCount: totalEps,
                 episodesBySeason,
+                ...(explicitPartialFromTitle
+                  ? {
+                      releasedEpisodesCount: explicitPartialFromTitle.releasedCount,
+                      plannedEpisodesCount: Math.max(
+                        explicitPartialFromTitle.totalPlanned!,
+                        latestPlanned
+                      ),
+                    }
+                  : hasFutureDate &&
+                      latestPlanned > 0 &&
+                      latestAired > 0 &&
+                      latestAired < latestPlanned
+                    ? {
+                        releasedEpisodesCount: latestAired,
+                        plannedEpisodesCount: latestPlanned,
+                      }
+                    : seasonNums.length === 1 && latestPlanned > 0
+                      ? {
+                          releasedEpisodesCount: latestPlanned,
+                          plannedEpisodesCount: latestPlanned,
+                        }
+                      : {}),
               });
             }
           }
@@ -506,6 +605,40 @@ export function formatSeriesCardBadgeText(
   const eff = stats || getCachedSeriesEpisodeStats(item);
   if (!eff || eff.episodesCount <= 0) {
     return tr('SERIAL', 'SERIES', 'СЕРИАЛ');
+  }
+  const hasPartialRatio = Boolean(
+    eff.releasedEpisodesCount &&
+      eff.plannedEpisodesCount &&
+      eff.releasedEpisodesCount > 0 &&
+      eff.releasedEpisodesCount < eff.plannedEpisodesCount
+  );
+  const hasCompleteRatio = Boolean(
+    eff.seasonsCount <= 1 &&
+      eff.releasedEpisodesCount &&
+      eff.plannedEpisodesCount &&
+      eff.releasedEpisodesCount > 0 &&
+      eff.releasedEpisodesCount >= eff.plannedEpisodesCount
+  );
+  if (hasPartialRatio) {
+    if (eff.seasonsCount > 1) {
+      return tr(
+        `${eff.seasonsCount}S • ${eff.releasedEpisodesCount}/${eff.plannedEpisodesCount}E`,
+        `${eff.seasonsCount}S • ${eff.releasedEpisodesCount}/${eff.plannedEpisodesCount}E`,
+        `${eff.seasonsCount}С • ${eff.releasedEpisodesCount}/${eff.plannedEpisodesCount}С`
+      );
+    }
+    return tr(
+      `${eff.releasedEpisodesCount}/${eff.plannedEpisodesCount} EP`,
+      `${eff.releasedEpisodesCount}/${eff.plannedEpisodesCount} EP`,
+      `${eff.releasedEpisodesCount}/${eff.plannedEpisodesCount} СЕР`
+    );
+  }
+  if (hasCompleteRatio) {
+    return tr(
+      `${eff.releasedEpisodesCount}/${eff.plannedEpisodesCount} EP`,
+      `${eff.releasedEpisodesCount}/${eff.plannedEpisodesCount} EP`,
+      `${eff.releasedEpisodesCount}/${eff.plannedEpisodesCount} СЕР`
+    );
   }
   if (eff.seasonsCount > 1) {
     return tr(
@@ -916,6 +1049,40 @@ export function formatSeriesCardSubtitleText(
   const eff = stats || getCachedSeriesEpisodeStats(item);
   if (!eff || eff.episodesCount <= 0) {
     return `${yearStr} • ${tr('Serial', 'TV Series', 'Сериал')}`;
+  }
+  const hasPartialRatio = Boolean(
+    eff.releasedEpisodesCount &&
+      eff.plannedEpisodesCount &&
+      eff.releasedEpisodesCount > 0 &&
+      eff.releasedEpisodesCount < eff.plannedEpisodesCount
+  );
+  const hasCompleteRatio = Boolean(
+    eff.seasonsCount <= 1 &&
+      eff.releasedEpisodesCount &&
+      eff.plannedEpisodesCount &&
+      eff.releasedEpisodesCount > 0 &&
+      eff.releasedEpisodesCount >= eff.plannedEpisodesCount
+  );
+  if (hasPartialRatio) {
+    if (eff.seasonsCount > 1) {
+      return `${yearStr} • ${tr(
+        `${eff.seasonsCount} Sez. (Ieșite ${eff.releasedEpisodesCount} din ${eff.plannedEpisodesCount})`,
+        `${eff.seasonsCount} Seasons (${eff.releasedEpisodesCount} of ${eff.plannedEpisodesCount} released)`,
+        `${eff.seasonsCount} Сез. (Вышло ${eff.releasedEpisodesCount} из ${eff.plannedEpisodesCount})`
+      )}`;
+    }
+    return `${yearStr} • ${tr(
+      `Ieșite ${eff.releasedEpisodesCount} din ${eff.plannedEpisodesCount}`,
+      `${eff.releasedEpisodesCount} of ${eff.plannedEpisodesCount} released`,
+      `Вышло ${eff.releasedEpisodesCount} из ${eff.plannedEpisodesCount}`
+    )}`;
+  }
+  if (hasCompleteRatio) {
+    return `${yearStr} • ${tr(
+      `Serial • ${eff.releasedEpisodesCount} din ${eff.plannedEpisodesCount}`,
+      `Series • ${eff.releasedEpisodesCount} of ${eff.plannedEpisodesCount}`,
+      `Сериал • ${eff.releasedEpisodesCount} из ${eff.plannedEpisodesCount}`
+    )}`;
   }
   if (eff.seasonsCount > 1) {
     return `${yearStr} • ${tr(

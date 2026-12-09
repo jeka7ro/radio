@@ -17,6 +17,7 @@ import {
   loadSharedActiveProfileId,
   canProfileAccessAdult,
 } from '../services/deviceContinuityService';
+import { upgradeRussianAdPrerollStreamUrl } from '../utils/radioStreamRules';
 
 function detectInitialAdultAccess(): boolean {
   try {
@@ -223,8 +224,8 @@ export const DEFAULT_SMART_FAVORITE_RADIO_STATIONS: Station[] = [
   {
     stationuuid: 'fav-radio-europaplus-ru',
     name: 'Европа Плюс (Europa Plus)',
-    url: 'https://ep256.hostingradio.ru:8052/europaplus256.mp3',
-    url_resolved: 'https://ep256.hostingradio.ru:8052/europaplus256.mp3',
+    url: 'https://hls-02-europaplus.emgsound.ru/11/playlist.m3u8',
+    url_resolved: 'https://hls-02-europaplus.emgsound.ru/11/playlist.m3u8',
     homepage: 'https://europaplus.ru',
     favicon: 'https://top-radio.ru/assets/image/radio/180/europa-plus.png',
     tags: 'pop,dance,hits,top 40',
@@ -232,20 +233,22 @@ export const DEFAULT_SMART_FAVORITE_RADIO_STATIONS: Station[] = [
     countrycode: 'RU',
     language: 'russian',
     votes: 9500,
-    codec: 'MP3',
-    bitrate: 256,
-    hls: 0,
+    codec: 'AAC',
+    bitrate: 112,
+    hls: 1,
     clickcount: 7900,
   },
 ];
 
 export function normalizeRadioStreamKey(rawUrl?: string): string {
   if (!rawUrl) return '';
-  return rawUrl
+  const base = rawUrl
     .trim()
-    .toLowerCase()
     .replace(/^http:\/\/edge\.radiomontecarlo\.net\//i, 'https://icy.unitedradio.it/')
-    .replace(/\/\/live7digi\.antenaplay\.ro\//gi, '//live4ro.antenaplay.ro/')
+    .replace(/\/\/live7digi\.antenaplay\.ro\//gi, '//live4ro.antenaplay.ro/');
+  const upgraded = upgradeRussianAdPrerollStreamUrl(base);
+  return (upgraded.upgraded ? upgraded.url : base)
+    .toLowerCase()
     .replace(/^http:\/\//i, 'https://')
     .replace(/\?listening-from-radio-garden=.*$/i, '')
     .replace(/\/+$/, '');
@@ -265,12 +268,16 @@ export function isSameRadioStation(
 }
 
 function migrateRadioStationEntry(st: Station): Station {
-  const fixUrl = (u?: string) =>
-    (u || '')
+  const fixUrl = (u?: string) => {
+    const cleaned = (u || '')
       .replace(/^http:\/\/edge\.radiomontecarlo\.net\//i, 'https://icy.unitedradio.it/')
       .replace(/\/\/live7digi\.antenaplay\.ro\//gi, '//live4ro.antenaplay.ro/');
+    const upgraded = upgradeRussianAdPrerollStreamUrl(cleaned);
+    return upgraded.upgraded ? upgraded.url : cleaned;
+  };
   const nextUrl = fixUrl(st.url);
   const nextResolved = fixUrl(st.url_resolved || st.url);
+  const isNowHls = /\.m3u8?(\?|$)/i.test(nextResolved);
   const isRmcHits =
     /\brmc\s*hits\b/i.test(st.name || '') ||
     /\/rmcweb001\b/i.test(nextResolved);
@@ -278,6 +285,7 @@ function migrateRadioStationEntry(st: Station): Station {
     ...st,
     url: nextUrl,
     url_resolved: nextResolved,
+    hls: isNowHls ? 1 : st.hls,
     favicon: isRmcHits && !st.favicon ? RMC_HITS_STATION.favicon : st.favicon,
   };
 }
