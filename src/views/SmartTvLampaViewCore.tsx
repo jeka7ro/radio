@@ -244,6 +244,7 @@ import { setActiveTvPlaylistContext } from '../components/tv/TvOsdChannelList';
 import { RadioPipPlayer } from '../components/player/RadioPipPlayer';
 import { MusicPipPlayer, toggleMusicPip } from '../components/player/MusicPipPlayer';
 import { useAudioPlayer } from '../hooks/useAudioPlayer';
+import { useFilmioRemoteReceiver } from '../hooks/useFilmioRemoteReceiver';
 import {
   resolveEpisodeGridNavigation,
   inferGridColumnCount,
@@ -374,6 +375,7 @@ import {
   formatSeasonCompactRatio,
   formatSeasonReleaseProgressLabel,
   parseTorrentSeasonEpisodeRange,
+  resolveValidSeriesResumeTarget,
   type SeasonReleaseStatus,
 } from "../utils/seriesEpisodeAvailability";
 
@@ -386,6 +388,8 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
   const currentTvChannel = useRadioStore((state) => state.currentTvChannel);
   const playTvChannel = useRadioStore((state) => state.playTvChannel);
   const closeTvPlayer = useRadioStore((state) => state.closeTvPlayer);
+  const playNextTvChannel = useRadioStore((state) => state.playNextTvChannel);
+  const playPreviousTvChannel = useRadioStore((state) => state.playPreviousTvChannel);
   const favoriteTvChannels = useRadioStore((state) => state.favoriteTvChannels);
   const toggleFavoriteTvChannel = useRadioStore(
     (state) => state.toggleFavoriteTvChannel
@@ -11163,12 +11167,10 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
     useManualOnlineSub,
   ]);
 
-  // Auto-clamp stale/polluted saved season or episode numbers on series (guarded against active stream discovery)
+  // Auto-clamp & self-heal stale/polluted saved season or episode numbers on series (e.g. S4E1 on 1-season miniseries -> restores real S1E7 @ 623s)
   useEffect(() => {
     if (!activeVodItem || activeVodItem.type !== 'series') return;
     if (isRussianTvShowItem(activeVodItem) || isRussianVodItem(activeVodItem)) return;
-    if (isFileListStreamLoading || isDirectStreamLoading) return;
-    if (resolvedFileListStream?.ok && resolvedFileListStream.streamUrl) return;
 
     const metaVideos = Array.isArray(detailedMeta?.videos)
       ? detailedMeta.videos.filter((v) => Number(v.season) > 0)
@@ -11190,28 +11192,84 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
 
     if (validSeasons.length === 0) return;
 
-    if (!validSeasons.includes(selectedSeason)) {
-      setSelectedSeason(validSeasons[0]);
-      setSelectedEpisode(1);
-      return;
+    // If authoritative metadata proves selectedSeason doesn't exist, heal IMMEDIATELY without waiting for dead stream lookups.
+    const isSeasonInvalid = !validSeasons.includes(selectedSeason);
+    if (!isSeasonInvalid) {
+      if (isFileListStreamLoading || isDirectStreamLoading) return;
+      if (resolvedFileListStream?.ok && resolvedFileListStream.streamUrl) return;
     }
 
-    const validEpisodes =
-      metaVideos.length > 0
-        ? metaVideos
-          .filter((v) => Number(v.season) === selectedSeason && Number(v.episode) > 0)
-          .map((v) => Number(v.episode))
-          .sort((a, b) => a - b)
-        : (
-          directSeasons.find((s) => Number(s.season) === selectedSeason)
-            ?.episodes || []
-        )
-          .map((ep) => Number(ep.episode))
-          .filter((n) => n > 0)
-          .sort((a, b) => a - b);
+    const validEpisodesBySeason = new Map<number, number[]>();
+    if (metaVideos.length > 0) {
+      for (const s of validSeasons) {
+        const eps = Array.from(
+          new Set(
+            metaVideos
+              .filter((v) => Number(v.season) === s && Number(v.episode) > 0)
+              .map((v) => Number(v.episode))
+          )
+        ).sort((a, b) => a - b);
+        if (eps.length > 0) validEpisodesBySeason.set(s, eps);
+      }
+    } else {
+      for (const ds of directSeasons) {
+        const s = Number(ds.season);
+        const eps = Array.from(
+          new Set(
+            (ds.episodes || [])
+              .map((ep) => Number(ep.episode))
+              .filter((n) => n > 0)
+          )
+        ).sort((a, b) => a - b);
+        if (eps.length > 0) validEpisodesBySeason.set(s, eps);
+      }
+    }
 
-    if (validEpisodes.length > 0 && !validEpisodes.includes(selectedEpisode)) {
-      setSelectedEpisode(validEpisodes[0] || 1);
+    const saved =
+      findWatchProgressEntry(watchProgressMapRef.current, activeVodItem) ||
+      findWatchProgressEntry(watchProgressMap, activeVodItem);
+    const healed = resolveValidSeriesResumeTarget({
+      selectedSeason,
+      selectedEpisode,
+      validSeasons,
+      validEpisodesBySeason,
+      episodeProgressMap: saved?.episodeProgressMap,
+    });
+    if (!healed) return;
+
+    // Scrub poisoned out-of-range season keys from saved episodeProgressMap so fake seasons disappear permanently
+    if (isSeasonInvalid && saved?.episodeProgressMap) {
+      const validSet = new Set(validSeasons);
+      let scrubbed = false;
+      const cleanedEpMap: NonNullable<VodWatchProgressEntry['episodeProgressMap']> = {};
+      for (const [k, v] of Object.entries(saved.episodeProgressMap)) {
+        const m = k.match(/^S(\d+)E(\d+)$/i);
+        if (m && !validSet.has(Number(m[1]))) {
+          scrubbed = true;
+          continue;
+        }
+        cleanedEpMap[k] = v;
+      }
+      if (scrubbed) {
+        saved.episodeProgressMap = cleanedEpMap;
+      }
+    }
+
+    userSelectedFlTorrentIdRef.current = null;
+    lastPlaybackTimeRef.current = null;
+    setSelectedSeason(healed.season);
+    setSelectedEpisode(healed.episode);
+    setResumeStartSeconds(healed.startSec);
+    if (isSeasonInvalid) {
+      updateWatchProgress(
+        activeVodItem,
+        healed.season,
+        healed.episode,
+        healed.startSec,
+        saved?.duration && saved.duration > 60 ? saved.duration : 2700,
+        undefined,
+        true
+      );
     }
   }, [
     activeVodItem,
@@ -11220,6 +11278,7 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
     resolvedFileListStream?.ok,
     resolvedFileListStream?.streamUrl,
     isFileListStreamLoading,
+    isDirectStreamLoading,
     selectedSeason,
     selectedEpisode,
   ]);
@@ -12034,36 +12093,44 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
     }
 
     if (activeVodItem?.type === 'series') {
-      const savedProg = findWatchProgressEntry(watchProgressMapRef.current, activeVodItem);
-      const progSeasons = Object.keys(savedProg?.episodeProgressMap || {}).map(
-        (k) => Number(k.match(/^S(\d+)E/i)?.[1] || 0)
-      );
-      const knownMaxSeason = Math.min(
-        50,
-        Math.max(
-          selectedSeason || 1,
-          Number(activeVodItem.seasonsCount || 0),
-          Number(savedProg?.totalSeasons || 0),
-          Number(savedProg?.season || 0),
-          ...progSeasons
-        )
-      );
-      for (let sIdx = 1; sIdx <= knownMaxSeason; sIdx++) {
-        if (!map.has(sIdx)) {
-          const epMax =
-            sIdx === selectedSeason
-              ? Math.min(120, Math.max(1, selectedEpisode || 1))
-              : 1;
-          const list: SeriesEpisode[] = [];
-          for (let ep = 1; ep <= epMax; ep++) {
-            list.push({
-              id: `pending_${sIdx}_${ep}`,
-              name: '',
-              season: sIdx,
-              episode: ep,
-            });
+      const hasAuthoritativeMetaSeasons =
+        !isRussianTvShowItem(activeVodItem) &&
+        !isRussianVodItem(activeVodItem) &&
+        Array.isArray(detailedMeta?.videos) &&
+        detailedMeta.videos.some((v) => Number(v.season) > 0) &&
+        map.size > 0;
+      if (!hasAuthoritativeMetaSeasons) {
+        const savedProg = findWatchProgressEntry(watchProgressMapRef.current, activeVodItem);
+        const progSeasons = Object.keys(savedProg?.episodeProgressMap || {}).map(
+          (k) => Number(k.match(/^S(\d+)E/i)?.[1] || 0)
+        );
+        const knownMaxSeason = Math.min(
+          50,
+          Math.max(
+            selectedSeason || 1,
+            Number(activeVodItem.seasonsCount || 0),
+            Number(savedProg?.totalSeasons || 0),
+            Number(savedProg?.season || 0),
+            ...progSeasons
+          )
+        );
+        for (let sIdx = 1; sIdx <= knownMaxSeason; sIdx++) {
+          if (!map.has(sIdx)) {
+            const epMax =
+              sIdx === selectedSeason
+                ? Math.min(120, Math.max(1, selectedEpisode || 1))
+                : 1;
+            const list: SeriesEpisode[] = [];
+            for (let ep = 1; ep <= epMax; ep++) {
+              list.push({
+                id: `pending_${sIdx}_${ep}`,
+                name: '',
+                season: sIdx,
+                episode: ep,
+              });
+            }
+            map.set(sIdx, list);
           }
-          map.set(sIdx, list);
         }
       }
 
@@ -12687,6 +12754,331 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
     }
   }, [isCarMode, isMobilePhone]);
 
+  // Filmio Super Smart Remote (/remote) live receiver & telemetry bridge
+  const remoteVodMeta = useMemo(() => {
+    if (!activeVodItem || activeVodItem.isAdultKlubnichka || activeVodItem.id.startsWith('klub_')) {
+      return null;
+    }
+    const seasonEps = seasonsMap.get(selectedSeason) || [];
+    const relStatus = seasonReleaseStatusMap.get(selectedSeason);
+    const savedEntry =
+      findWatchProgressEntry(watchProgressMapRef.current, activeVodItem) ||
+      findWatchProgressEntry(watchProgressMap, activeVodItem);
+    const resolvedImdb = activeVodItem.id.startsWith('tt')
+      ? activeVodItem.id
+      : detailedMeta?.imdbId || activeVodItem.imdbId || '';
+    const isRuSeriesEp = isRussianVodItem(activeVodItem);
+    const seriesFallbackThumb =
+      detailedMeta?.background ||
+      activeVodItem.background ||
+      detailedMeta?.poster ||
+      activeVodItem.poster ||
+      undefined;
+    const episodesInSeason = seasonEps.slice(0, 120).map((ep) => {
+      const epKey = `S${selectedSeason}E${ep.episode}`;
+      const epProg = savedEntry?.episodeProgressMap?.[epKey];
+      const dur = epProg?.duration && epProg.duration > 60 ? epProg.duration : 2700;
+      const pct =
+        epProg && epProg.currentTime > 10
+          ? Math.min(100, Math.max(5, Math.round((epProg.currentTime / dur) * 100)))
+          : 0;
+      const epThumb =
+        ep.thumbnail ||
+        (!isRuSeriesEp && resolvedImdb
+          ? `https://episodes.metahub.space/${resolvedImdb}/${selectedSeason}/${ep.episode}/w780.jpg`
+          : '') ||
+        seriesFallbackThumb;
+      const epSynopsis = (ep.overview || ep.description || '').trim();
+      return {
+        season: selectedSeason,
+        episode: ep.episode,
+        title: ep.name || undefined,
+        thumbnail: epThumb || undefined,
+        overview: epSynopsis ? epSynopsis.slice(0, 180) : undefined,
+        released: ep.released ? String(ep.released).slice(0, 10) : undefined,
+        unreleased: Boolean(relStatus?.unreleasedEpisodes.has(ep.episode)),
+        watched: Boolean(epProg?.isWatched || pct >= 92),
+        progressPct: pct,
+      };
+    });
+    const flTorrents = (resolvedFileListStream?.torrents || []).slice(0, 12).map((t) => ({
+      id: Number(t.id),
+      title: String(t.releaseTitle || t.name || `Torrent #${t.id}`).slice(0, 96),
+      quality: t.quality || undefined,
+      size:
+        typeof t.sizeBytes === 'number' && t.sizeBytes > 0
+          ? `${(t.sizeBytes / (1024 * 1024 * 1024)).toFixed(1)} GB`
+          : undefined,
+      seeders: typeof t.seeders === 'number' ? t.seeders : undefined,
+      active: Number(t.id) === Number(resolvedFileListStream?.torrentId || 0),
+    }));
+    const serverOptions = [
+      ...(isLocalHomeServer()
+        ? [
+            {
+              id: 'filelist_torrent',
+              label: isRussianVodItem(activeVodItem) ? 'Kinozal / Torrent QNAP' : 'FileList / QNAP 4K',
+              active: activeServer === 'filelist_torrent',
+            },
+          ]
+        : []),
+      {
+        id: 'kinogram_hls',
+        label: 'Direct HLS / Cloud',
+        active: activeServer === 'kinogram_hls',
+      },
+    ];
+    return {
+      id: activeVodItem.id,
+      imdbId: activeVodItem.imdbId,
+      kpId: activeVodItem.kpId,
+      iedemFid: activeVodItem.iedemFid,
+      name: activeVodItem.name,
+      type: activeVodItem.type,
+      poster: activeVodItem.poster || detailedMeta?.poster,
+      backdrop: detailedMeta?.background || activeVodItem.background,
+      year: String(activeVodItem.releaseInfo || detailedMeta?.releaseInfo || '').slice(0, 16) || undefined,
+      season: activeVodItem.type === 'series' ? selectedSeason : undefined,
+      episode: activeVodItem.type === 'series' ? selectedEpisode : undefined,
+      availableSeasons: activeVodItem.type === 'series' ? availableSeasons : undefined,
+      episodesInSeason: activeVodItem.type === 'series' ? episodesInSeason : undefined,
+      releasedCount: relStatus?.releasedCount,
+      totalCount: relStatus?.totalCount,
+      qualityBadge:
+        liveVodResolution?.badgeLabel ||
+        resolvedFileListStream?.selectedTorrent?.quality ||
+        undefined,
+      activeServer,
+      serverOptions,
+      torrents: flTorrents.length > 0 ? flTorrents : undefined,
+      hasPrevEpisode: Boolean(prevEpisodeInfo),
+      hasNextEpisode: Boolean(nextEpisodeInfo),
+      isLoading: Boolean(isFileListStreamLoading || isDirectStreamLoading),
+      fallbackCurrentTime: lastPlaybackTimeRef.current?.cur || resumeStartSeconds || 0,
+      fallbackDuration: lastPlaybackTimeRef.current?.dur || 0,
+    };
+  }, [
+    activeVodItem,
+    detailedMeta?.poster,
+    detailedMeta?.releaseInfo,
+    seasonsMap,
+    selectedSeason,
+    selectedEpisode,
+    seasonReleaseStatusMap,
+    watchProgressMap,
+    availableSeasons,
+    resolvedFileListStream,
+    activeServer,
+    liveVodResolution?.badgeLabel,
+    prevEpisodeInfo,
+    nextEpisodeInfo,
+    isFileListStreamLoading,
+    isDirectStreamLoading,
+    resumeStartSeconds,
+  ]);
+
+  const remoteLiveTvState = useMemo(() => {
+    if (!currentTvChannel) return null;
+    const epg = resolveChannelEpg(currentTvChannel);
+    return {
+      id: currentTvChannel.id,
+      name: currentTvChannel.name,
+      logo: currentTvChannel.logo,
+      group: currentTvChannel.group,
+      url: currentTvChannel.url,
+      epgTitle: epg?.now?.title || undefined,
+      epgNext: epg?.next?.title || undefined,
+    };
+  }, [currentTvChannel]);
+
+  const remoteRadioState = useMemo(() => {
+    if (!currentStation || playerStatus === 'idle') return null;
+    const np =
+      nowPlayingMeta?.artist && nowPlayingMeta?.title
+        ? `${nowPlayingMeta.artist} — ${nowPlayingMeta.title}`
+        : nowPlayingMeta?.rawTitle || nowPlayingTitle || undefined;
+    return {
+      stationuuid: currentStation.stationuuid,
+      name: currentStation.name,
+      favicon: currentStation.favicon,
+      country: currentStation.country,
+      nowPlaying: np,
+      paused: playerStatus === 'paused',
+    };
+  }, [currentStation, playerStatus, nowPlayingMeta?.artist, nowPlayingMeta?.title, nowPlayingMeta?.rawTitle, nowPlayingTitle]);
+
+  const remoteMusicState = useMemo(() => {
+    if (!currentMusicTrack) return null;
+    return {
+      id: currentMusicTrack.id,
+      title: currentMusicTrack.title,
+      artist: currentMusicTrack.artist || 'Filmio Music',
+      album: currentMusicTrack.album,
+      artwork: currentMusicTrack.cover || currentMusicTrack.coverSmall,
+      currentTime: musicElapsedSec,
+      duration: musicDurationSec || currentMusicTrack.durationSec || 0,
+      paused: !isMusicPlaying,
+    };
+  }, [currentMusicTrack, musicElapsedSec, musicDurationSec, isMusicPlaying]);
+
+  useFilmioRemoteReceiver({
+    enabled: true,
+    profileId: activeProfileId || 'p1',
+    profileName: activeProfile?.name || 'JEKA',
+    section,
+    isPlayingVod,
+    vodMeta: remoteVodMeta,
+    liveTv: remoteLiveTvState,
+    radio: remoteRadioState,
+    music: remoteMusicState,
+    handlers: {
+      onOpenVod: ({ item, season, episode, autoPlay, startSec }) => {
+        if (playerStatus === 'playing' || playerStatus === 'loading') {
+          stopRadio();
+        }
+        const typedItem = item as unknown as CinemetaItem;
+        handleOpenVod(typedItem, autoPlay !== false, season, episode);
+        if (typeof startSec === 'number' && startSec > 5) {
+          setResumeStartSeconds(startSec);
+        }
+      },
+      onSelectEpisode: (seasonNum, epNum) => {
+        if (!activeVodItem) return;
+        const authoritativeMetaSeasons =
+          !isRussianVodItem(activeVodItem) &&
+          !isRussianTvShowItem(activeVodItem) &&
+          Array.isArray(detailedMeta?.videos)
+            ? Array.from(
+                new Set(
+                  detailedMeta.videos
+                    .map((v) => Number(v.season))
+                    .filter((s) => s > 0)
+                )
+              )
+            : [];
+        if (
+          authoritativeMetaSeasons.length > 0 &&
+          !authoritativeMetaSeasons.includes(seasonNum)
+        ) {
+          return;
+        }
+        const targetSeasonStatus = seasonReleaseStatusMapRef.current.get(seasonNum);
+        if (targetSeasonStatus?.unreleasedEpisodes.has(epNum)) {
+          return;
+        }
+        if (isPlayingVodRef.current) {
+          flushPlaybackOnCloseRef.current();
+        }
+        lastPlaybackTimeRef.current = null;
+        userSelectedFlTorrentIdRef.current = null;
+        setSelectedSeason(seasonNum);
+        setSelectedEpisode(epNum);
+        const epKey = `S${seasonNum}E${epNum}`;
+        const epProg = (
+          findWatchProgressEntry(watchProgressMapRef.current, activeVodItem) ||
+          findWatchProgressEntry(watchProgressMap, activeVodItem)
+        )?.episodeProgressMap?.[epKey];
+        const epDur = epProg?.duration && epProg.duration > 60 ? epProg.duration : 2700;
+        const epPct =
+          epProg && epProg.currentTime > 10
+            ? Math.min(100, Math.max(5, Math.round((epProg.currentTime / epDur) * 100)))
+            : 0;
+        const startAt = epProg && epProg.currentTime > 10 && epPct < 92 ? epProg.currentTime : 0;
+        handleStartVodPlayback(startAt);
+      },
+      onNextEpisode: () => {
+        if (!nextEpisodeInfo) return;
+        userSelectedFlTorrentIdRef.current = null;
+        if (nextEpisodeInfo.season !== selectedSeason) {
+          setSelectedSeason(nextEpisodeInfo.season);
+        }
+        setSelectedEpisode(nextEpisodeInfo.episode);
+        setResumeStartSeconds(0);
+      },
+      onPrevEpisode: () => {
+        if (!prevEpisodeInfo) return;
+        userSelectedFlTorrentIdRef.current = null;
+        if (prevEpisodeInfo.season !== selectedSeason) {
+          setSelectedSeason(prevEpisodeInfo.season);
+        }
+        setSelectedEpisode(prevEpisodeInfo.episode);
+        setResumeStartSeconds(0);
+      },
+      onSelectServer: (srvId) => {
+        if (srvId === 'filelist_torrent' || srvId === 'kinogram_hls') {
+          userManuallySelectedServerRef.current = true;
+          const curPos = Math.floor(lastPlaybackTimeRef.current?.cur || resumeStartSeconds || 0);
+          if (curPos > 5) setResumeStartSeconds(curPos);
+          setActiveServer(srvId);
+        }
+      },
+      onSelectTorrent: (torrentId) => {
+        handleSelectFileListTorrent(torrentId, undefined, true);
+      },
+      onClosePlayer: () => {
+        handleCloseVodPlayerBack();
+      },
+      onPlayTvChannel: (ch) => {
+        if (playerStatus === 'playing' || playerStatus === 'loading') {
+          stopRadio();
+        }
+        playTvChannel(ch as unknown as TvChannel, tvChannels.length > 0 ? tvChannels : undefined);
+      },
+      onStepTvChannel: (delta) => {
+        if (delta > 0) playNextTvChannel();
+        else playPreviousTvChannel();
+      },
+      onCloseTvPlayer: () => {
+        closeTvPlayer();
+      },
+      onPlayRadioStation: (st) => {
+        playStation(st as unknown as Station, radioStations.length > 0 ? radioStations : undefined);
+      },
+      onToggleRadioPlayPause: () => {
+        if (currentStation) {
+          playStation(currentStation, radioStations.length > 0 ? radioStations : undefined);
+        }
+      },
+      onStopRadio: () => {
+        stopRadio();
+      },
+      onPlayMusicTrack: (trk) => {
+        handlePlayMusicTrack(trk as unknown as SpotifyTrackItem);
+      },
+      onMusicTransport: (act) => {
+        if (act === 'next') handleNextMusicTrack();
+        else if (act === 'prev') handlePrevMusicTrack();
+        else handleToggleMusicPlayPause();
+      },
+      onNavigateSection: (sec) => {
+        setActiveVodItem(null);
+        setIsPlayingVod(false);
+        if (sec === 'klubnichka') {
+          if (!isPinLockRequired && isAdminJekaProfile(activeProfile)) {
+            setSection('torrents');
+            window.setTimeout(() => {
+              window.dispatchEvent(new CustomEvent('aether:open-klubnichka'));
+            }, 60);
+          }
+          return;
+        }
+        setSection(sec as TvSectionId);
+      },
+      onRemoteSearchText: (text) => {
+        setActiveVodItem(null);
+        setIsPlayingVod(false);
+        setSection('search');
+        setSearchQuery(text);
+      },
+      onSwitchProfile: (pid) => {
+        handleSelectProfile(pid, { pinVerified: true });
+      },
+      onSelectAudioZone: (zoneId) => {
+        handleSelectAudioZone(zoneId);
+      },
+    },
+  });
+
   // Real-time Cross-Device Playback Heartbeat & Watch Progress Tracking while a video is playing on this device
   useEffect(() => {
     if (!isPlayingVod || !activeVodItem) return;
@@ -12694,13 +13086,6 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
     const activeId = getVodCanonicalKey(activeVodItem) || activeVodItem.id;
     const curDevName = detectCurrentDeviceName();
     const curDevId = getOrCreateCurrentDeviceId();
-
-    // Ensure watch progress entry exists immediately when playback starts (e.g. searched shows like Comedy Club or any VOD)
-    const initialSec = Math.max(5, Math.floor(resumeStartSeconds || 0));
-    const estimatedDur = activeVodItem.type === 'series' ? 2700 : 5400;
-    if (!findWatchProgressEntry(watchProgressMapRef.current, activeVodItem)) {
-      updateWatchProgress(activeVodItem, selectedSeason, selectedEpisode, initialSec, estimatedDur);
-    }
 
     const isNativeHls = (activeServer === 'filelist_torrent' && resolvedFileListStream?.ok && resolvedFileListStream.streamUrl) ||
       Boolean(matchedOfflineVodItem) ||
@@ -12711,14 +13096,22 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
           resolvedDirectStream.proxyHlsUrl)
       );
 
-    let iframeElapsed = initialSec;
+    // Ensure watch progress entry exists ONLY once a playable stream is actually resolved (never pollute progress while stuck on loader)
+    const initialSec = Math.max(5, Math.floor(resumeStartSeconds || 0));
+    const estimatedDur = activeVodItem.type === 'series' ? 2700 : 5400;
+    if (isNativeHls && !findWatchProgressEntry(watchProgressMapRef.current, activeVodItem)) {
+      updateWatchProgress(activeVodItem, selectedSeason, selectedEpisode, initialSec, estimatedDur);
+    }
 
     const markPlayingState = (playing: boolean, fromHeartbeat = false) => {
+      if (!isNativeHls) {
+        return;
+      }
       const latestMap = watchProgressMapRef.current;
       const cur = findWatchProgressEntry(latestMap, activeVodItem);
       if (!cur) {
         if (playing) {
-          updateWatchProgress(activeVodItem, selectedSeason, selectedEpisode, iframeElapsed, estimatedDur);
+          updateWatchProgress(activeVodItem, selectedSeason, selectedEpisode, initialSec, estimatedDur);
         }
         return;
       }
@@ -12728,11 +13121,6 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
         cur.isPlayingNow &&
         Date.now() - (cur.updatedAt || 0) < 12000
       ) {
-        return;
-      }
-      if (!isNativeHls && playing && fromHeartbeat) {
-        iframeElapsed += 15;
-        updateWatchProgress(activeVodItem, selectedSeason, selectedEpisode, iframeElapsed, cur.duration || estimatedDur);
         return;
       }
       const next: Record<string, VodWatchProgressEntry> = {};

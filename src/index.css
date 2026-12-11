@@ -1665,11 +1665,14 @@ html.smart-tv-sub1080 [data-vod-card="true"] {
   -webkit-overflow-scrolling: touch;
 }
 
-/* Unlock 100% native 120Hz ProMotion iPadOS / iOS Safari / Desktop scrolling on /hifi
+/* Unlock 100% native 120Hz ProMotion iPadOS / iOS Safari / Desktop scrolling on /hifi & /remote
    (avoids html overflow-x: hidden scroll-container trap & smart-tv-mode fixed lock). */
 html.hifi-mode:not(.ios-pwa-standalone),
 html.hifi-mode:not(.ios-pwa-standalone) body,
-html.hifi-mode:not(.ios-pwa-standalone) #root {
+html.hifi-mode:not(.ios-pwa-standalone) #root,
+html.remote-mode:not(.ios-pwa-standalone),
+html.remote-mode:not(.ios-pwa-standalone) body,
+html.remote-mode:not(.ios-pwa-standalone) #root {
   position: relative !important;
   height: auto !important;
   overflow-x: clip !important;
@@ -1678,12 +1681,169 @@ html.hifi-mode:not(.ios-pwa-standalone) #root {
   -webkit-overflow-scrolling: touch;
 }
 
-html.ios-pwa-standalone .apple-hifi-root {
+html.ios-pwa-standalone .apple-hifi-root,
+html.ios-pwa-standalone .filmio-remote-root {
   height: 100%;
   max-height: var(--ios-pwa-app-height, 100dvh);
   overflow-y: auto;
   overscroll-behavior-y: contain;
   -webkit-overflow-scrolling: touch;
+}
+
+.filmio-remote-root {
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Inter", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  background-color: #000000;
+  color: rgba(255, 255, 255, 0.94);
+  touch-action: manipulation;
+}
+
+/* Hide chunky desktop scrollbar bars on horizontal pill strips & poster rails in /remote */
+.filmio-remote-root .overflow-x-auto,
+.filmio-remote-root .remote-no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.filmio-remote-root .overflow-x-auto::-webkit-scrollbar,
+.filmio-remote-root .remote-no-scrollbar::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+/* Apple HIG 2026 Light Appearance for Filmio Super Smart Remote (/remote) */
+.filmio-remote-root[data-remote-theme="light"] {
+  background-color: #F3F3F7 !important;
+  color: #111217 !important;
+}
+
+.filmio-remote-root[data-remote-theme="light"] .apple-liquid-glass {
+  background: rgba(255, 255, 255, 0.84) !important;
+  -webkit-backdrop-filter: blur(28px) saturate(1.65);
+  backdrop-filter: blur(28px) saturate(1.65);
+  border-color: rgba(17, 18, 23, 0.1) !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.9),
+    0 12px 32px rgba(17, 18, 23, 0.08) !important;
+}
+
+.filmio-remote-root[data-remote-theme="light"] .bg-\[\#121318\],
+.filmio-remote-root[data-remote-theme="light"] .bg-\[\#121318\]\/95,
+.filmio-remote-root[data-remote-theme="light"] [data-mini-remote-card="true"],
+.filmio-remote-root[data-remote-theme="light"] .bg-\[\#16161C\]\/90,
+.filmio-remote-root[data-remote-theme="light"] [data-apple-grouped-zones="true"] {
+  background-color: #FFFFFF !important;
+  border-color: rgba(17, 18, 23, 0.1) !important;
+  box-shadow: 0 12px 36px rgba(17, 18, 23, 0.12) !important;
+}
+
+.filmio-remote-root[data-remote-theme="light"] [data-audio-zones-modal="true"] .bg-\[\#1C1C22\]\/85 {
+  background-color: rgba(255, 255, 255, 0.92) !important;
+  border-color: rgba(17, 18, 23, 0.08) !important;
+}
+
+.filmio-remote-root[data-remote-theme="light"] .divide-white\/\[0\.07\] > :not([hidden]) ~ :not([hidden]) {
+  border-color: rgba(17, 18, 23, 0.08) !important;
+}
+
+.filmio-remote-root[data-remote-theme="light"] .text-white\/95,
+.filmio-remote-root[data-remote-theme="light"] .text-white\/92 {
+  color: #111217 !important;
+}
+
+.filmio-remote-root[data-remote-theme="light"] .text-white\/58 {
+  color: rgba(17, 18, 23, 0.58) !important;
+}
+
+.filmio-remote-root[data-remote-theme="light"] .text-\[\#D4A853\],
+.filmio-remote-root[data-remote-theme="light"] .text-\[\#E8C476\] {
+  color: #A67B28 !important;
+}
+
+.filmio-remote-root[data-remote-theme="light"] .text-rose-300 {
+  color: #BE123C !important;
+}
+
+.filmio-remote-root[data-remote-theme="light"] .bg-\[\#1A1C24\],
+.filmio-remote-root[data-remote-theme="light"] .bg-white\/\[0\.04\],
+.filmio-remote-root[data-remote-theme="light"] .bg-white\/\[0\.05\],
+.filmio-remote-root[data-remote-theme="light"] .bg-white\/\[0\.07\],
+.filmio-remote-root[data-remote-theme="light"] .bg-white\/\[0\.06\],
+.filmio-remote-root[data-remote-theme="light"] .bg-white\/\[0\.08\],
+.filmio-remote-root[data-remote-theme="light"] .bg-white\/10,
+.filmio-remote-root[data-remote-theme="light"] .bg-black\/35,
+.filmio-remote-root[data-remote-theme="light"] .bg-black\/50 {
+  background-color: #EBEBF0 !important;
+  border-color: rgba(17, 18, 23, 0.08) !important;
+}
+
+.filmio-remote-root[data-remote-theme="light"] .hover\:bg-\[\#191B23\]:hover,
+.filmio-remote-root[data-remote-theme="light"] .hover\:bg-white\/10:hover,
+.filmio-remote-root[data-remote-theme="light"] .hover\:bg-white\/12:hover,
+.filmio-remote-root[data-remote-theme="light"] .hover\:bg-white\/\[0\.13\]:hover,
+.filmio-remote-root[data-remote-theme="light"] .hover\:bg-white\/\[0\.14\]:hover,
+.filmio-remote-root[data-remote-theme="light"] .hover\:bg-white\/20:hover {
+  background-color: #DFDFE7 !important;
+}
+
+.filmio-remote-root[data-remote-theme="light"] .text-white {
+  color: #111217 !important;
+}
+
+.filmio-remote-root[data-remote-theme="light"] .text-white\/90,
+.filmio-remote-root[data-remote-theme="light"] .text-white\/85,
+.filmio-remote-root[data-remote-theme="light"] .text-white\/80,
+.filmio-remote-root[data-remote-theme="light"] .text-white\/75 {
+  color: rgba(17, 18, 23, 0.84) !important;
+}
+
+.filmio-remote-root[data-remote-theme="light"] .text-white\/70,
+.filmio-remote-root[data-remote-theme="light"] .text-white\/65,
+.filmio-remote-root[data-remote-theme="light"] .text-white\/60,
+.filmio-remote-root[data-remote-theme="light"] .text-white\/55,
+.filmio-remote-root[data-remote-theme="light"] .text-white\/50 {
+  color: rgba(17, 18, 23, 0.58) !important;
+}
+
+.filmio-remote-root[data-remote-theme="light"] .text-white\/45,
+.filmio-remote-root[data-remote-theme="light"] .text-white\/40,
+.filmio-remote-root[data-remote-theme="light"] .text-white\/30,
+.filmio-remote-root[data-remote-theme="light"] .text-white\/25 {
+  color: rgba(17, 18, 23, 0.42) !important;
+}
+
+.filmio-remote-root[data-remote-theme="light"] .text-\[\#E2BE74\],
+.filmio-remote-root[data-remote-theme="light"] .text-\[\#E2BE74\]\/90 {
+  color: #A67B28 !important;
+}
+
+.filmio-remote-root[data-remote-theme="light"] .bg-white.text-black {
+  background-color: #111217 !important;
+  color: #FFFFFF !important;
+}
+
+.filmio-remote-root[data-remote-theme="light"] .text-red-300 {
+  color: #C81E1E !important;
+}
+
+.filmio-remote-root[data-remote-theme="light"] .text-emerald-300,
+.filmio-remote-root[data-remote-theme="light"] .text-emerald-200 {
+  color: #047857 !important;
+}
+
+.filmio-remote-root[data-remote-theme="light"] input::placeholder {
+  color: rgba(17, 18, 23, 0.42) !important;
+}
+
+.filmio-remote-root[data-remote-theme="light"] .border-white\/\[0\.08\],
+.filmio-remote-root[data-remote-theme="light"] .border-white\/\[0\.09\],
+.filmio-remote-root[data-remote-theme="light"] .border-white\/\[0\.1\],
+.filmio-remote-root[data-remote-theme="light"] .border-white\/\[0\.12\],
+.filmio-remote-root[data-remote-theme="light"] .border-white\/10,
+.filmio-remote-root[data-remote-theme="light"] .border-white\/15,
+.filmio-remote-root[data-remote-theme="light"] .border-white\/20 {
+  border-color: rgba(17, 18, 23, 0.1) !important;
 }
 
 .apple-liquid-glass {
@@ -1756,4 +1916,67 @@ html.ios-pwa-standalone .apple-hifi-root {
     transition-duration: 0.01ms !important;
     animation-duration: 0.01ms !important;
   }
+}
+
+/* Filmio Remote — Bold, touch-friendly progress scrubber on Mobile, iPad & Desktop */
+.filmio-remote-scrubber {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 14px;
+  border-radius: 9999px;
+  outline: none;
+  touch-action: manipulation;
+}
+
+@media (min-width: 640px) and (max-width: 1279px) {
+  .filmio-remote-scrubber {
+    height: 16px;
+  }
+}
+
+@media (min-width: 1280px) {
+  .filmio-remote-scrubber {
+    height: 11px;
+  }
+}
+
+.filmio-remote-scrubber::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 26px;
+  height: 26px;
+  border-radius: 9999px;
+  background: #E2BE74;
+  border: 2.5px solid #0B0C10;
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.6), 0 0 0 2px rgba(226, 190, 116, 0.3);
+  cursor: pointer;
+  transition: transform 0.14s ease;
+}
+
+.filmio-remote-scrubber::-webkit-slider-thumb:active {
+  transform: scale(1.14);
+}
+
+.filmio-remote-scrubber::-moz-range-thumb {
+  width: 26px;
+  height: 26px;
+  border-radius: 9999px;
+  background: #E2BE74;
+  border: 2.5px solid #0B0C10;
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.6);
+  cursor: pointer;
+}
+
+@media (min-width: 1280px) {
+  .filmio-remote-scrubber::-webkit-slider-thumb,
+  .filmio-remote-scrubber::-moz-range-thumb {
+    width: 20px;
+    height: 20px;
+  }
+}
+
+.filmio-remote-root[data-remote-theme="light"] .filmio-remote-scrubber::-webkit-slider-thumb,
+.filmio-remote-root[data-remote-theme="light"] .filmio-remote-scrubber::-moz-range-thumb {
+  border-color: #FFFFFF;
+  box-shadow: 0 2px 8px rgba(17, 18, 23, 0.25);
 }

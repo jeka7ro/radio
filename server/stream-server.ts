@@ -12,6 +12,7 @@ import {
 import { handleYouTubeRequest } from '../src/server/youtubeServer.ts';
 import { handleAudioZonesRequest } from '../src/server/audioZonesServer.ts';
 import { handleMusicLibraryRequest } from '../src/server/musicLibraryServer.ts';
+import { handleRemoteControlRequest } from '../src/server/remoteControlServer.ts';
 import {
   getRequestPublicOrigin,
   invokeWebHandlerOnNodeHttp,
@@ -52,6 +53,10 @@ const MIME_BY_EXT: Record<string, string> = {
   '.webp': 'image/webp',
   '.ico': 'image/x-icon',
   '.woff2': 'font/woff2',
+  '.m4a': 'audio/mp4',
+  '.mp3': 'audio/mpeg',
+  '.wav': 'audio/wav',
+  '.aac': 'audio/aac',
   '.woff': 'font/woff',
   '.txt': 'text/plain; charset=utf-8',
   '.xml': 'application/xml; charset=utf-8',
@@ -287,15 +292,58 @@ function tryServeStaticApp(
   let filePath = cleanRel ? path.resolve(DIST_DIR, cleanRel) : path.join(DIST_DIR, 'index.html');
   if (!filePath.startsWith(DIST_DIR)) return false;
 
+  // Smart TVs (LG webOS / Samsung Tizen / MSX) aggressively cache index.html across QNAP deploys.
+  // Self-unregister any stale Service Worker on Smart TVs and map stale /assets/index-*.js or style-*.css
+  // hashes directly to the current live bundle so the TV NEVER freezes on the Filmio splash screen!
+  if (decodedPath === '/sw.js') {
+    const ua = String(req.headers['user-agent'] || '');
+    const isSmartTvUa = /Web0S|WebOS|NetCast|SmartTV|SMART-TV|Tizen|Large Screen|MSX/i.test(ua);
+    if (isSmartTvUa) {
+      res.writeHead(200, {
+        'Content-Type': 'application/javascript; charset=utf-8',
+        'Cache-Control': 'no-store, no-cache, must-revalidate',
+      });
+      res.end(
+        "self.addEventListener('install',function(){self.skipWaiting()});self.addEventListener('activate',function(e){e.waitUntil(caches.keys().then(function(k){return Promise.all(k.map(function(n){return caches.delete(n)}))}).then(function(){return self.registration.unregister()}))});"
+      );
+      return true;
+    }
+  }
+
+  let isStaleAssetFallback = false;
+  if ((!fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) && decodedPath.startsWith('/assets/')) {
+    const assetsDir = path.join(DIST_DIR, 'assets');
+    if (fs.existsSync(assetsDir)) {
+      const files = fs.readdirSync(assetsDir);
+      if (decodedPath.endsWith('.js')) {
+        const currentJs = files.find((f) => f.startsWith('index-') && f.endsWith('.js'));
+        if (currentJs) {
+          filePath = path.join(assetsDir, currentJs);
+          isStaleAssetFallback = true;
+        }
+      } else if (decodedPath.endsWith('.css')) {
+        const currentCss = files.find((f) => f.startsWith('style-') && f.endsWith('.css'));
+        if (currentCss) {
+          filePath = path.join(assetsDir, currentCss);
+          isStaleAssetFallback = true;
+        }
+      }
+    }
+  }
+
   let isFallbackIndex = false;
   const lowerPathname = pathname.toLowerCase();
   const isHiFiRoute = lowerPathname === '/hifi' || lowerPathname.startsWith('/hifi/');
+  const isRemoteRoute = lowerPathname === '/remote' || lowerPathname.startsWith('/remote/');
   if (!fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
-    // Only SPA-fallback for routes without a file extension (e.g. /, /tv, /radio, /hifi)
+    // Only SPA-fallback for routes without a file extension (e.g. /, /tv, /radio, /hifi, /remote)
     if (path.extname(cleanRel)) return false;
     const hifiIndexPath = path.join(DIST_DIR, 'hifi', 'index.html');
+    const remoteIndexPath = path.join(DIST_DIR, 'remote', 'index.html');
     if (isHiFiRoute && fs.existsSync(hifiIndexPath)) {
       filePath = hifiIndexPath;
+    } else if (isRemoteRoute && fs.existsSync(remoteIndexPath)) {
+      filePath = remoteIndexPath;
     } else {
       filePath = path.join(DIST_DIR, 'index.html');
     }
@@ -305,16 +353,36 @@ function tryServeStaticApp(
 
   const isHiFiIndex =
     isFallbackIndex && isHiFiRoute && path.basename(path.dirname(filePath)) !== 'hifi';
+  const isRemoteIndex =
+    isFallbackIndex && isRemoteRoute && path.basename(path.dirname(filePath)) !== 'remote';
   const ext = path.extname(filePath).toLowerCase();
   const mime = MIME_BY_EXT[ext] || 'application/octet-stream';
   const stat = fs.statSync(filePath);
   const cacheControl =
-    !isFallbackIndex && pathname.startsWith('/assets/')
+    !isFallbackIndex && !isStaleAssetFallback && pathname.startsWith('/assets/')
       ? 'public, max-age=31536000, immutable'
-      : 'no-cache';
+      : 'no-store, no-cache, must-revalidate';
 
   const readServedBuffer = (): Buffer => {
     const raw = fs.readFileSync(filePath);
+    if (isRemoteIndex) {
+      const html = raw
+        .toString('utf8')
+        .replace('href="/manifest.webmanifest"', 'href="/remote-manifest.webmanifest"')
+        .replace(/href="\/apple-touch-icon\.png"/g, 'href="/icons/remote-180.png"')
+        .replace(/href="\/favicon\.ico"/g, 'href="/icons/remote-192.png"')
+        .replace(/href="\/icons\/favicon-32x32\.png"/g, 'href="/icons/remote-192.png"')
+        .replace(/href="\/icons\/favicon\.svg"/g, 'href="/icons/remote-favicon.svg"')
+        .replace(/href="\/icons\/icon-192\.png"/g, 'href="/icons/remote-192.png"')
+        .replace(/href="\/icons\/icon-512\.png"/g, 'href="/icons/remote-512.png"')
+        .replace(/content="\/icons\/icon-512\.png"/g, 'content="/icons/remote-512.png"')
+        .replace(/content="\/icons\/icon-192\.png"/g, 'content="/icons/remote-192.png"')
+        .replace(/src="\/icons\/icon-192\.svg"/g, 'src="/icons/remote-favicon.svg"')
+        .replace(/content="#080b12"/g, 'content="#000000"')
+        .replace(/content="Filmio"/g, 'content="Filmio Remote"')
+        .replace('<title>Filmio</title>', '<title>Filmio Remote</title>');
+      return Buffer.from(html, 'utf8');
+    }
     if (!isHiFiIndex) return raw;
     const html = raw
       .toString('utf8')
@@ -341,7 +409,11 @@ function tryServeStaticApp(
     /\bgzip\b/i.test(acceptEncoding);
 
   if (canGzip) {
-    const cacheKey = isHiFiIndex ? `${filePath}#hifi` : filePath;
+    const cacheKey = isRemoteIndex
+      ? `${filePath}#remote`
+      : isHiFiIndex
+        ? `${filePath}#hifi`
+        : filePath;
     let cached = staticGzipCache.get(cacheKey);
     if (!cached || cached.mtimeMs !== stat.mtimeMs) {
       const raw = readServedBuffer();
@@ -366,7 +438,7 @@ function tryServeStaticApp(
     return true;
   }
 
-  if (isHiFiIndex) {
+  if (isHiFiIndex || isRemoteIndex) {
     const buf = readServedBuffer();
     res.writeHead(200, {
       'Content-Type': mime,
@@ -381,8 +453,40 @@ function tryServeStaticApp(
     return true;
   }
 
+  // Full HTTP 206 Range support for static media assets (mandatory for iOS/iPadOS Safari AVPlayer)
+  const rangeHeader = String(req.headers.range || '');
+  if (rangeHeader && /^bytes=/i.test(rangeHeader) && stat.size > 0) {
+    const parts = rangeHeader.replace(/^bytes=/i, '').split(',')[0].trim().split('-');
+    const startRaw = parts[0] ? parseInt(parts[0], 10) : 0;
+    const endRaw = parts[1] ? parseInt(parts[1], 10) : stat.size - 1;
+    const start = Number.isFinite(startRaw) ? Math.max(0, startRaw) : 0;
+    const end = Number.isFinite(endRaw)
+      ? Math.min(stat.size - 1, Math.max(start, endRaw))
+      : stat.size - 1;
+    if (start >= stat.size) {
+      res.writeHead(416, { 'Content-Range': `bytes */${stat.size}` });
+      res.end();
+      return true;
+    }
+    const chunkSize = end - start + 1;
+    res.writeHead(206, {
+      'Content-Type': mime,
+      'Content-Range': `bytes ${start}-${end}/${stat.size}`,
+      'Accept-Ranges': 'bytes',
+      'Content-Length': String(chunkSize),
+      'Cache-Control': cacheControl,
+    });
+    if (req.method === 'HEAD') {
+      res.end();
+      return true;
+    }
+    fs.createReadStream(filePath, { start, end }).pipe(res);
+    return true;
+  }
+
   res.writeHead(200, {
     'Content-Type': mime,
+    'Accept-Ranges': 'bytes',
     'Content-Length': String(stat.size),
     'Cache-Control': cacheControl,
   });
@@ -471,6 +575,11 @@ const handleRequest = async (
 
     if (pathname.startsWith('/api/music-library')) {
       const handled = await handleMusicLibraryRequest(req, res);
+      if (handled) return;
+    }
+
+    if (pathname.startsWith('/api/remote')) {
+      const handled = await handleRemoteControlRequest(req, res);
       if (handled) return;
     }
 

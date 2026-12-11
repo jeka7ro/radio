@@ -1,5 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
+  Bluetooth,
+  Cable,
   Check,
   Laptop,
   Link2,
@@ -20,12 +22,15 @@ import {
   type SignalPathGrade,
   type SignalPathSummary,
   buildLocalDeviceSignalPath,
+  formatDevialetSourceLabel,
   groupAudioZones,
   refreshAudioZones,
+  resolveSonosGroupHost,
   saveManualAudioZone,
   setAudioZoneMute,
   setAudioZoneVolume,
   setDevialetNightMode,
+  setDevialetSource,
   useAudioZones,
 } from '../../services/audioZonesClient';
 
@@ -35,7 +40,11 @@ export function getSignalGradeColor(grade?: SignalPathGrade): string {
   return '#34D399';
 }
 
-function formatCleanZoneSubtitle(zone: AudioZoneInfo, isGrouped: boolean): string {
+function formatCleanZoneSubtitle(
+  zone: AudioZoneInfo,
+  isGrouped: boolean,
+  coordinatorName?: string
+): string {
   const raw = (zone.subtitle || '').trim();
   const cleanName = (zone.name || '').trim().toLowerCase();
   const parts = raw
@@ -45,7 +54,19 @@ function formatCleanZoneSubtitle(zone: AudioZoneInfo, isGrouped: boolean): strin
   const base =
     parts.join(' · ') ||
     (zone.kind === 'devialet' ? 'Hi-Res 24-bit / 192 kHz' : zone.model || 'Difuzor rețea');
-  return isGrouped ? `${base} · Grup (${zone.groupMemberIds.length})` : base;
+  if (zone.airplaySyncGrouped) {
+    const count = zone.airplaySyncMemberIds?.length || 2;
+    return `${base} · AirPlay 2 Sync (${count})`;
+  }
+  if (zone.kind === 'devialet') {
+    const srcLabel = formatDevialetSourceLabel(zone.devialetSourceType);
+    return srcLabel ? `${base} · ${srcLabel}` : base;
+  }
+  if (!isGrouped) return base;
+  if (!zone.isCoordinator && coordinatorName && coordinatorName !== zone.name) {
+    return `${base} · Grup cu ${coordinatorName}`;
+  }
+  return `${base} · Grup (${zone.groupMemberIds.length})`;
 }
 
 interface SignalPathCardProps {
@@ -123,13 +144,22 @@ export const AudioZonesListPanel: React.FC<AudioZonesListPanelProps> = ({
   showSignalPath = true,
   compact = false,
 }) => {
-  const { zones, activeZoneId, isLoading, error, lanIp } = useAudioZones(true);
+  const {
+    zones,
+    activeZoneId,
+    airplaySyncAvailable,
+    airplaySyncMemberIds,
+    isLoading,
+    error,
+    lanIp,
+  } = useAudioZones(true);
   const [busyActionId, setBusyActionId] = useState<string | null>(null);
   const [showAddIp, setShowAddIp] = useState(false);
   const [manualIp, setManualIp] = useState('');
   const [manualName, setManualName] = useState('Devialet 108 dB');
   const [manualError, setManualError] = useState<string | null>(null);
   const [scanNotice, setScanNotice] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   const handleFullScan = async () => {
     const subnetHint = lanIp ? `${lanIp.split('.').slice(0, 3).join('.')}.x` : 'LAN';
@@ -153,27 +183,61 @@ export const AudioZonesListPanel: React.FC<AudioZonesListPanelProps> = ({
   };
 
   const onlineSonosZones = zones.filter((z) => z.kind === 'sonos' && z.online);
+  const onlineAirPlayZones = zones.filter(
+    (z) => z.online && (z.kind === 'devialet' || z.kind === 'sonos')
+  );
+  const isAirPlaySyncActive = airplaySyncMemberIds.length >= 2;
+  const sonosGroupHost = resolveSonosGroupHost(zones, activeZoneId);
   const activeHardware = zones.find((z) => z.id === activeZoneId) || null;
   const effectiveSignalPath =
     currentSignalPath ||
     activeHardware?.signalPath ||
+    (isAirPlaySyncActive
+      ? zones.find((z) => z.airplaySyncGrouped && z.signalPath)?.signalPath || null
+      : null) ||
     buildLocalDeviceSignalPath({ title: currentTrackTitle });
 
-  const canGroupAllSonos =
-    onlineSonosZones.length >= 2 &&
-    new Set(onlineSonosZones.map((z) => z.coordinatorId)).size > 1;
+  const canGroupAllSonos = isAirPlaySyncActive
+    ? onlineAirPlayZones.length > airplaySyncMemberIds.length
+    : onlineSonosZones.length >= 2 &&
+      Boolean(sonosGroupHost) &&
+      new Set(onlineSonosZones.map((z) => z.coordinatorId)).size > 1;
 
   const handleGroupAction = async (
     key: string,
     payload: {
-      action: 'join' | 'ungroup' | 'group_all';
+      action: 'join' | 'ungroup' | 'group_all' | 'sync_all' | 'sync_clear';
+      mode?: 'sonos' | 'airplay';
       coordinatorId?: string;
       memberId?: string;
     }
   ) => {
     setBusyActionId(key);
+    setActionError(null);
     try {
       await groupAudioZones(payload);
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : 'Nu am putut actualiza grupul audio.'
+      );
+    } finally {
+      setBusyActionId(null);
+    }
+  };
+
+  const handleDevialetSourceAction = async (
+    zoneId: string,
+    sourceType: 'optical' | 'bluetooth'
+  ) => {
+    const key = `devsrc_${zoneId}_${sourceType}`;
+    setBusyActionId(key);
+    setActionError(null);
+    try {
+      await setDevialetSource(zoneId, sourceType);
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : `Nu am putut comuta Phantom pe ${sourceType}.`
+      );
     } finally {
       setBusyActionId(null);
     }
@@ -206,11 +270,11 @@ export const AudioZonesListPanel: React.FC<AudioZonesListPanelProps> = ({
   const renderZoneRow = (zone: AudioZoneInfo) => {
     const isSelected = activeZoneId === zone.id;
     const isGrouped = zone.groupMemberIds.length > 1;
-    const groupHost =
-      onlineSonosZones.find((z) => z.id === activeZoneId) || onlineSonosZones[0];
+    const groupHost = sonosGroupHost;
+    const coordinatorZone = zones.find((z) => z.id === zone.coordinatorId);
     const isJoinedToHost =
-      Boolean(groupHost) && zone.coordinatorId === groupHost.coordinatorId;
-    const cleanSubtitle = formatCleanZoneSubtitle(zone, isGrouped);
+      Boolean(groupHost) && zone.coordinatorId === groupHost?.coordinatorId;
+    const cleanSubtitle = formatCleanZoneSubtitle(zone, isGrouped, coordinatorZone?.name);
 
     return (
       <div
@@ -266,7 +330,61 @@ export const AudioZonesListPanel: React.FC<AudioZonesListPanelProps> = ({
 
           {/* Trailing row accessories (Apple HIG: capsule controls + active checkmark) */}
           <div className="shrink-0 flex items-center gap-2">
-            {zone.kind === 'sonos' && zone.online && onlineSonosZones.length >= 2 && (
+            {/* Cross-Brand AirPlay 2 PTP Multi-Room Sync (Devialet Phantom + Sonos simultaneously!) */}
+            {zone.online &&
+            airplaySyncAvailable &&
+            onlineAirPlayZones.length >= 2 &&
+            (zone.kind === 'devialet' || isAirPlaySyncActive) ? (
+              zone.airplaySyncGrouped ? (
+                <button
+                  type="button"
+                  disabled={busyActionId !== null}
+                  onClick={() =>
+                    void handleGroupAction(`ap_ungroup_${zone.id}`, {
+                      action: 'ungroup',
+                      mode: 'airplay',
+                      memberId: zone.id,
+                    })
+                  }
+                  className="min-h-[34px] px-3 rounded-full text-[12px] font-medium bg-[#D4A853]/20 hover:bg-[#D4A853]/30 text-[#E8C476] inline-flex items-center gap-1.5 cursor-pointer transition-all active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D4A853]/70"
+                  style={{ touchAction: 'manipulation' }}
+                  title="Scoate boxa din grupul AirPlay 2 Sync"
+                >
+                  {busyActionId === `ap_ungroup_${zone.id}` ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Unlink2 className="w-3.5 h-3.5" />
+                  )}
+                  <span>Separă</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={busyActionId !== null}
+                  onClick={() =>
+                    void handleGroupAction(`ap_join_${zone.id}`, {
+                      action: 'join',
+                      mode: 'airplay',
+                      coordinatorId:
+                        (isAirPlaySyncActive ? airplaySyncMemberIds[0] : undefined) ||
+                        sonosGroupHost?.coordinatorId ||
+                        onlineAirPlayZones.find((z) => z.id !== zone.id)?.id,
+                      memberId: zone.id,
+                    })
+                  }
+                  className="min-h-[34px] px-3 rounded-full text-[12px] font-medium bg-white/[0.08] hover:bg-white/[0.15] text-white/90 inline-flex items-center gap-1.5 cursor-pointer transition-all active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D4A853]/70"
+                  style={{ touchAction: 'manipulation' }}
+                  title="Grupează sincronizat prin AirPlay 2 (Muzică Hi-Fi & Radio)"
+                >
+                  {busyActionId === `ap_join_${zone.id}` ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Link2 className="w-3.5 h-3.5" />
+                  )}
+                  <span>Grupează</span>
+                </button>
+              )
+            ) : zone.kind === 'sonos' && zone.online && onlineSonosZones.length >= 2 ? (
               <>
                 {isGrouped && !zone.isCoordinator ? (
                   <button
@@ -313,25 +431,7 @@ export const AudioZonesListPanel: React.FC<AudioZonesListPanelProps> = ({
                   </button>
                 ) : null}
               </>
-            )}
-
-            {zone.kind === 'devialet' && zone.online && zone.supportsNightMode && (
-              <button
-                type="button"
-                aria-pressed={Boolean(zone.nightMode)}
-                onClick={() => void setDevialetNightMode(zone.id, !zone.nightMode)}
-                className={`min-h-[34px] px-3 rounded-full text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer transition-all active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D4A853]/70 ${
-                  zone.nightMode
-                    ? 'bg-[#D4A853]/20 text-[#E8C476]'
-                    : 'bg-white/[0.08] text-white/75 hover:bg-white/[0.14] hover:text-white'
-                }`}
-                style={{ touchAction: 'manipulation' }}
-                title="Devialet Night Mode"
-              >
-                <Moon className="w-3.5 h-3.5" />
-                <span>Night</span>
-              </button>
-            )}
+            ) : null}
 
             {isSelected && (
               <span
@@ -343,6 +443,82 @@ export const AudioZonesListPanel: React.FC<AudioZonesListPanelProps> = ({
             )}
           </div>
         </div>
+
+        {/* Devialet Phantom Quick Controls Strip (Optical / Bluetooth / Night) */}
+        {zone.kind === 'devialet' && zone.online && (
+          <div
+            className={`${compact ? 'px-3.5 pb-2.5' : 'px-4 pb-2.5'} flex items-center gap-1.5 flex-wrap`}
+          >
+            {(() => {
+              const curSrc = String(zone.devialetSourceType || '').toLowerCase();
+              const isOptical = curSrc === 'optical' || curSrc.startsWith('optical');
+              const isBluetooth = curSrc === 'bluetooth';
+              return (
+                <>
+                  <button
+                    type="button"
+                    disabled={busyActionId !== null}
+                    aria-pressed={isOptical}
+                    onClick={() => void handleDevialetSourceAction(zone.id, 'optical')}
+                    className={`min-h-[34px] px-3 rounded-full text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer transition-all active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D4A853]/70 ${
+                      isOptical
+                        ? 'bg-[#D4A853]/20 text-[#E8C476]'
+                        : 'bg-white/[0.08] text-white/75 hover:bg-white/[0.14] hover:text-white'
+                    }`}
+                    style={{ touchAction: 'manipulation' }}
+                    title="Comută intrarea Phantom pe Optical (TV / Sonos Port)"
+                  >
+                    {busyActionId === `devsrc_${zone.id}_optical` ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Cable className="w-3.5 h-3.5" />
+                    )}
+                    <span>Optical</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={busyActionId !== null}
+                    aria-pressed={isBluetooth}
+                    onClick={() => void handleDevialetSourceAction(zone.id, 'bluetooth')}
+                    className={`min-h-[34px] px-3 rounded-full text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer transition-all active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D4A853]/70 ${
+                      isBluetooth
+                        ? 'bg-[#D4A853]/20 text-[#E8C476]'
+                        : 'bg-white/[0.08] text-white/75 hover:bg-white/[0.14] hover:text-white'
+                    }`}
+                    style={{ touchAction: 'manipulation' }}
+                    title="Comută intrarea Phantom pe Bluetooth"
+                  >
+                    {busyActionId === `devsrc_${zone.id}_bluetooth` ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Bluetooth className="w-3.5 h-3.5" />
+                    )}
+                    <span>Bluetooth</span>
+                  </button>
+
+                  {zone.supportsNightMode && (
+                    <button
+                      type="button"
+                      aria-pressed={Boolean(zone.nightMode)}
+                      onClick={() => void setDevialetNightMode(zone.id, !zone.nightMode)}
+                      className={`min-h-[34px] px-3 rounded-full text-[12px] font-medium inline-flex items-center gap-1.5 cursor-pointer transition-all active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D4A853]/70 ${
+                        zone.nightMode
+                          ? 'bg-[#D4A853]/20 text-[#E8C476]'
+                          : 'bg-white/[0.08] text-white/75 hover:bg-white/[0.14] hover:text-white'
+                      }`}
+                      style={{ touchAction: 'manipulation' }}
+                      title="Devialet Night Mode"
+                    >
+                      <Moon className="w-3.5 h-3.5" />
+                      <span>Night</span>
+                    </button>
+                  )}
+                </>
+              );
+            })()}
+          </div>
+        )}
 
         {/* Inline Precision Volume Strip (Apple Control Center inspired, tactile steppers + slider) */}
         {zone.online && (
@@ -427,20 +603,20 @@ export const AudioZonesListPanel: React.FC<AudioZonesListPanelProps> = ({
           <h3 className="text-[12px] font-semibold uppercase tracking-[0.06em] text-white/50">
             Difuzoare și dispozitive
           </h3>
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1.5 flex-wrap">
             {canGroupAllSonos && (
               <button
                 type="button"
                 disabled={busyActionId !== null}
                 onClick={() =>
                   void handleGroupAction('group_all', {
-                    action: 'group_all',
+                    action: isAirPlaySyncActive ? 'sync_all' : 'group_all',
+                    mode: isAirPlaySyncActive ? 'airplay' : 'sonos',
                     coordinatorId:
-                      onlineSonosZones.find((z) => z.id === activeZoneId)?.coordinatorId ||
-                      onlineSonosZones[0].coordinatorId,
+                      sonosGroupHost?.coordinatorId || onlineSonosZones[0]?.coordinatorId,
                   })
                 }
-                className="min-h-[34px] px-3 rounded-full text-[12px] font-medium bg-white/[0.08] hover:bg-white/[0.14] text-white/90 inline-flex items-center gap-1.5 cursor-pointer transition-all active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D4A853]/70"
+                className="min-h-[34px] px-3 rounded-full text-[12px] font-medium bg-white/[0.08] hover:bg-white/[0.14] text-white/90 inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-all active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D4A853]/70"
                 style={{ touchAction: 'manipulation' }}
               >
                 {busyActionId === 'group_all' ? (
@@ -451,11 +627,33 @@ export const AudioZonesListPanel: React.FC<AudioZonesListPanelProps> = ({
                 <span>Grupează toate</span>
               </button>
             )}
+            {isAirPlaySyncActive && (
+              <button
+                type="button"
+                disabled={busyActionId !== null}
+                onClick={() =>
+                  void handleGroupAction('sync_clear', {
+                    action: 'sync_clear',
+                    mode: 'airplay',
+                  })
+                }
+                className="min-h-[34px] px-3 rounded-full text-[12px] font-medium bg-[#D4A853]/20 hover:bg-[#D4A853]/30 text-[#E8C476] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-all active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D4A853]/70"
+                style={{ touchAction: 'manipulation' }}
+                title="Dezactivează grupul AirPlay 2 Multi-Room"
+              >
+                {busyActionId === 'sync_clear' ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Unlink2 className="w-3.5 h-3.5" />
+                )}
+                <span>Separă ({airplaySyncMemberIds.length})</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => void handleFullScan()}
               disabled={isLoading}
-              className="min-h-[34px] px-3 rounded-full text-[12px] font-medium bg-white/[0.08] hover:bg-white/[0.14] text-white/90 disabled:opacity-60 inline-flex items-center gap-1.5 cursor-pointer transition-all active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D4A853]/70"
+              className="min-h-[34px] px-3 rounded-full text-[12px] font-medium bg-white/[0.08] hover:bg-white/[0.14] text-white/90 disabled:opacity-60 inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-all active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D4A853]/70"
               style={{ touchAction: 'manipulation' }}
             >
               <RefreshCw className={`w-3.5 h-3.5 ${isLoading ? 'animate-spin text-[#D4A853]' : ''}`} />
@@ -473,12 +671,12 @@ export const AudioZonesListPanel: React.FC<AudioZonesListPanelProps> = ({
           </div>
         )}
 
-        {error && (
+        {(actionError || error) && (
           <div
             role="alert"
             className="text-[13px] text-amber-300 bg-amber-500/12 rounded-2xl px-4 py-2.5 leading-snug"
           >
-            {error}
+            {actionError || error}
           </div>
         )}
 

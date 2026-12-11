@@ -14,6 +14,8 @@ import { isSmartTvUserAgent } from '../utils/platformCapabilities.ts';
 import {
   extractExplicitSeasonNumber,
   parseTorrentSeasonEpisodeRange,
+  matchesSeriesSeasonReleaseTitle,
+  compareSeriesTorrentsForPlayback,
 } from '../utils/seriesEpisodeAvailability.ts';
 import { isRomanianVodTitleOrImdb } from '../shared/vodOriginPolicy.mjs';
 import {
@@ -2023,26 +2025,17 @@ async function fetchKinozalRussianTorrents(
           : hdPool.length > 0
             ? hdPool
             : rawPool
-    ).sort(
-      (a, b) =>
-        (b.seeders > 0 ? 1 : 0) - (a.seeders > 0 ? 1 : 0) ||
-        getKzQualityScore(b.quality) - getKzQualityScore(a.quality) ||
-        b.seeders - a.seeders
+    ).sort((a, b) =>
+      type === 'series'
+        ? compareSeriesTorrentsForPlayback(a, b)
+        : (b.seeders > 0 ? 1 : 0) - (a.seeders > 0 ? 1 : 0) ||
+          getKzQualityScore(b.quality) - getKzQualityScore(a.quality) ||
+          b.seeders - a.seeders
     );
 
     if (type === 'series' && season) {
-      const sPad = `S${String(season).padStart(2, '0')}`;
-      const seasonRegex = new RegExp(
-        `(\\[${sPad}|\\b${sPad}(?:E\\d+|\\b)|\\[0*${season}[xх]\\d+|\\b0*${season}\\s*сезон)`,
-        'i'
-      );
-      const seasonMatches = pool.filter(
-        (t) =>
-          seasonRegex.test(t.releaseTitle) ||
-          (season === 1 &&
-            !/\[S0*[2-9]|\[S[1-9]\d|\bS0*[2-9](?:E\d+|\b)|\[0*[2-9][xх]|\[[1-9]\d[xх]|\b(?:[2-9]|[1-9]\d)\s*сезон/i.test(
-              t.releaseTitle
-            ))
+      const seasonMatches = pool.filter((t) =>
+        matchesSeriesSeasonReleaseTitle(t.releaseTitle, season)
       );
       if (seasonMatches.length === 0) {
         return [];
@@ -4314,6 +4307,9 @@ export async function handleFileListRequest(
               : 1;
       const sortByQualityAndSeeders = (list: FileListTorrentCard[]) =>
         [...list].sort((a, b) => {
+          if (typeParam === 'series') {
+            return compareSeriesTorrentsForPlayback(a, b);
+          }
           if (a.seeders >= 1 && b.seeders >= 1) {
             const qa = getQualityScore(a.quality);
             const qb = getQualityScore(b.quality);
@@ -4456,10 +4452,11 @@ export async function handleFileListRequest(
       if (hdMatching.length > 0) {
         matchingTorrents = hdMatching;
       }
-      matchingTorrents.sort(
-        (a, b) =>
-          getQualityScore(b.quality) - getQualityScore(a.quality) ||
-          b.seeders - a.seeders
+      matchingTorrents.sort((a, b) =>
+        typeParam === 'series'
+          ? compareSeriesTorrentsForPlayback(a, b)
+          : getQualityScore(b.quality) - getQualityScore(a.quality) ||
+            b.seeders - a.seeders
       );
 
       const strictIdParam = parsedUrl.searchParams.get('strictId') === '1';
@@ -4588,11 +4585,18 @@ export async function handleFileListRequest(
         category: targetTorrentId < 0 ? 'Kinozal / Torrentio P2P' : 'FileList.io',
       };
 
-      // If it's a pure Torrentio magnet (< 0 without direct .torrent rutorId) and the user hasn't explicitly requested this ID yet, return the stream list immediately (< 600ms)
+      // Fast-path ONLY for single-file Torrentio magnets (or when Torrentio already provided an exact fileIdx).
+      // For multi-episode Kinozal/JacRed series packs, ALWAYS start the torrent engine so we resolve the exact episode fileIdx
+      // (episode 1 is often NOT fileIdx 0!) and automatically fail over across altCandidates if a magnet has dead peers.
+      const isMultiEpisodeMagnetWithoutFileIdx =
+        typeParam === 'series' &&
+        Boolean(effectiveSeason && effectiveEpisode) &&
+        typeof magnetMetaById.get(targetTorrentId)?.fileIdx !== 'number';
       if (
         targetTorrentId < 0 &&
         !idParam &&
-        !magnetMetaById.get(targetTorrentId)?.rutorId
+        !magnetMetaById.get(targetTorrentId)?.rutorId &&
+        !isMultiEpisodeMagnetWithoutFileIdx
       ) {
         const magnetPresetIdx = magnetMetaById.get(targetTorrentId)?.fileIdx ?? 0;
         res.writeHead(200, {
@@ -4646,7 +4650,7 @@ export async function handleFileListRequest(
                   t.id !== targetTorrentId &&
                   (t.id > 0 || t.provider === 'kinozal')
               )
-              .slice(0, 2)
+              .slice(0, 3)
               .map((t) => t.id),
           ];
       for (const candidateId of altCandidates) {
@@ -5153,12 +5157,27 @@ export async function handleFileListRequest(
       let bytesEmitted = 0;
       let lastTouchMs = Date.now();
       let ffStderrTail = '';
+      // Startup stall watchdog: if a dead/22 KB/s torrent emits 0 bytes for 12s during live playback,
+      // abort ffmpeg and close res cleanly so the client immediately fails over to the next release.
+      const startupStallTimer = !isOfflineDownload
+        ? setTimeout(() => {
+            if (bytesEmitted === 0 && !cleanedUp) {
+              console.warn(
+                `[FileList-Stream-StartupStall] id=${id} fileIdx=${fileIdx} emitted 0 bytes in 12s -> aborting for failover`
+              );
+              cleanup();
+            }
+          }, 12_000)
+        : null;
       ff.stderr?.on('data', (d: Buffer) => {
         if (ffStderrTail.length < 800) {
           ffStderrTail += d.toString();
         }
       });
       ff.stdout.on('data', (chunk: Buffer) => {
+        if (bytesEmitted === 0 && startupStallTimer) {
+          clearTimeout(startupStallTimer);
+        }
         bytesEmitted += chunk.length;
         const nowTouch = Date.now();
         if (nowTouch - lastTouchMs > 2000) {
@@ -5207,6 +5226,9 @@ export async function handleFileListRequest(
       const cleanup = () => {
         if (cleanedUp) return;
         cleanedUp = true;
+        if (startupStallTimer) {
+          clearTimeout(startupStallTimer);
+        }
         if (isOfflineDownload) {
           entry.activeDownloads = Math.max(0, (entry.activeDownloads || 1) - 1);
         }

@@ -3,6 +3,7 @@ import {
   Clock,
   Compass,
   Disc3,
+  Download,
   HardDrive,
   Heart,
   Home,
@@ -35,6 +36,7 @@ import {
 } from '../components/hifi/RoonNowPlayingView';
 import { RoonBottomBar } from '../components/hifi/RoonBottomBar';
 import { MusicPipPlayer, toggleMusicPip } from '../components/player/MusicPipPlayer';
+import { usePwaInstallPrompt } from '../hooks/usePwaInstallPrompt';
 import {
   type AudioZoneTrackSnapshot,
   LOCAL_AUDIO_ZONE_ID,
@@ -359,6 +361,8 @@ export const HiFiRoonView: React.FC<HiFiRoonViewProps> = () => {
     readCachedHiFiSession()
   );
   const { zones, activeZoneId, coreAvailable, lanIp, isLoading: isZonesLoading } = useAudioZones(true);
+  const { canInstall: canInstallHiFiPwa, promptInstall: handleInstallHiFiPwa } =
+    usePwaInstallPrompt();
   const activeHardwareZone = useMemo(
     () =>
       activeZoneId !== LOCAL_AUDIO_ZONE_ID
@@ -2232,8 +2236,21 @@ export const HiFiRoonView: React.FC<HiFiRoonViewProps> = () => {
               </form>
             </div>
 
-            {/* Trailing: Profile Switcher (Desktop) + Zone Pill (Mobile/Tablet) */}
+            {/* Trailing: Install PWA + Profile Switcher (Desktop) + Zone Pill (Mobile/Tablet) */}
             <div className="flex items-center gap-2 shrink-0">
+              {canInstallHiFiPwa && (
+                <button
+                  type="button"
+                  aria-label="Instalează aplicația Filmio Hi-Fi"
+                  title="Instalează Filmio Hi-Fi ca aplicație"
+                  onClick={() => void handleInstallHiFiPwa()}
+                  style={{ touchAction: 'manipulation' }}
+                  className="min-h-[40px] px-3.5 rounded-full bg-[#D4A853] hover:bg-[#e2be74] active:scale-95 text-black text-[13px] font-bold inline-flex items-center gap-1.5 cursor-pointer transition whitespace-nowrap shadow-sm"
+                >
+                  <Download className="w-4 h-4 shrink-0" />
+                  <span>Instalează</span>
+                </button>
+              )}
               {profiles.length > 0 && (
                 <div className="relative hidden lg:block">
                   <button

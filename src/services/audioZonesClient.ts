@@ -13,9 +13,12 @@ import {
   type SignalPathGrade,
   type SignalPathSummary,
   computeZoneVolumeUpdate,
+  formatDevialetSourceLabel,
+  resolveSonosGroupHost,
 } from '../server/audioZonesProtocol';
 
 export type { AudioZoneInfo, AudioZoneTrackSnapshot, SignalPathGrade, SignalPathSummary };
+export { formatDevialetSourceLabel, resolveSonosGroupHost };
 
 export const LOCAL_AUDIO_ZONE_ID = 'local';
 const ACTIVE_ZONE_STORAGE_KEY = 'filmio_active_audio_zone_v2';
@@ -25,6 +28,8 @@ export interface AudioZonesClientState {
   coreName: string;
   lanIp: string;
   coreAvailable: boolean;
+  airplaySyncAvailable: boolean;
+  airplaySyncMemberIds: string[];
   isLoading: boolean;
   error: string | null;
   zones: AudioZoneInfo[];
@@ -58,6 +63,8 @@ let state: AudioZonesClientState = {
   coreName: 'QNAP Filmio Core',
   lanIp: '',
   coreAvailable: false,
+  airplaySyncAvailable: false,
+  airplaySyncMemberIds: [],
   isLoading: false,
   error: null,
   zones: [],
@@ -206,6 +213,8 @@ export async function refreshAudioZones(force = false): Promise<AudioZoneInfo[]>
         ok?: boolean;
         coreName?: string;
         lanIp?: string;
+        airplaySyncAvailable?: boolean;
+        airplaySyncMemberIds?: string[];
         zones?: AudioZoneInfo[];
         error?: string;
       };
@@ -214,6 +223,13 @@ export async function refreshAudioZones(force = false): Promise<AudioZoneInfo[]>
       }
 
       const zones = mergeZonesPreservingLocalVolume(data.zones);
+      const derivedSyncMembers = Array.isArray(data.airplaySyncMemberIds)
+        ? data.airplaySyncMemberIds
+        : zones.filter((z) => z.airplaySyncGrouped).map((z) => z.id);
+      const syncAvail =
+        typeof data.airplaySyncAvailable === 'boolean'
+          ? data.airplaySyncAvailable
+          : zones.some((z) => z.supportsAirPlaySync);
       let nextActiveId = state.activeZoneId;
       if (
         nextActiveId !== LOCAL_AUDIO_ZONE_ID &&
@@ -230,6 +246,8 @@ export async function refreshAudioZones(force = false): Promise<AudioZoneInfo[]>
         coreAvailable: true,
         coreName: data.coreName || 'QNAP Filmio Core',
         lanIp: data.lanIp || '',
+        airplaySyncAvailable: syncAvail,
+        airplaySyncMemberIds: derivedSyncMembers,
         zones,
         activeZoneId: nextActiveId,
         isLoading: false,
@@ -543,17 +561,24 @@ export async function setAudioZoneMute(
 }
 
 export async function groupAudioZones(payload: {
-  action: 'join' | 'ungroup' | 'group_all';
+  action: 'join' | 'ungroup' | 'group_all' | 'sync_all' | 'sync_clear';
+  mode?: 'sonos' | 'airplay';
   coordinatorId?: string;
   memberId?: string;
 }): Promise<AudioZoneInfo[]> {
-  const res = await postAudioZoneApi<{ zones?: AudioZoneInfo[] }>(
-    '/api/audio-zones/group',
-    payload,
-    12_000
-  );
+  const res = await postAudioZoneApi<{
+    zones?: AudioZoneInfo[];
+    airplaySyncMemberIds?: string[];
+  }>('/api/audio-zones/group', payload, 18_000);
   if (Array.isArray(res.zones)) {
-    setState({ zones: res.zones, lastUpdatedAt: Date.now() });
+    const syncMembers = Array.isArray(res.airplaySyncMemberIds)
+      ? res.airplaySyncMemberIds
+      : res.zones.filter((z) => z.airplaySyncGrouped).map((z) => z.id);
+    setState({
+      zones: res.zones,
+      airplaySyncMemberIds: syncMembers,
+      lastUpdatedAt: Date.now(),
+    });
     return res.zones;
   }
   return refreshAudioZones(true);
@@ -567,6 +592,37 @@ export async function setDevialetNightMode(
     zones: state.zones.map((z) => (z.id === zoneId ? { ...z, nightMode } : z)),
   });
   await postAudioZoneApi('/api/audio-zones/devialet-settings', { zoneId, nightMode }, 6000);
+}
+
+export async function setDevialetSource(
+  zoneId: string,
+  sourceType: 'optical' | 'bluetooth'
+): Promise<AudioZoneInfo | null> {
+  const prevZones = state.zones;
+  setState({
+    zones: state.zones.map((z) =>
+      z.id === zoneId ? { ...z, devialetSourceType: sourceType } : z
+    ),
+  });
+  try {
+    const res = await postAudioZoneApi<{ zone?: AudioZoneInfo }>(
+      '/api/audio-zones/devialet-settings',
+      { zoneId, sourceType },
+      7000
+    );
+    if (res.zone) {
+      const updated = res.zone;
+      setState({
+        zones: state.zones.map((z) => (z.id === updated.id ? { ...z, ...updated } : z)),
+        lastUpdatedAt: Date.now(),
+      });
+      return updated;
+    }
+    return null;
+  } catch (err) {
+    setState({ zones: prevZones });
+    throw err;
+  }
 }
 
 export async function saveManualAudioZone(payload: {

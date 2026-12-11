@@ -6,6 +6,309 @@ Acest fișier ține evidența tuturor modificărilor făcute în proiect, indife
 
 ---
 
+### 2026-12-10 23:00 — **Filmio Remote (`/remote`): Mutat controlul Apple Control Center în iconiță compactă lângă Mini Player (eliminat rândul de jos din card)** (`FilmioRemoteView.tsx`)
+- **Autor:** Antigravity
+- **Ce:**
+  - Eliminat bara/rândul întreg de jos din cardul Now Playing și mutat comutatorul Apple Control Center (`Airplay` `44×44px` cu punct verde luminos când e `ON`, auriu în `AUTO`, estompat în `OFF`) ca iconiță compactă direct lângă butonul **Mini Player** în colțul dreapta-sus al cardului (`top-4 right-4`), fără a consuma spațiu vertical suplimentar.
+- **De ce:** Utilizatorul a cerut ca butonul Apple Control Center să fie o iconiță compactă lângă Mini Player, fără să ocupe un rând întreg pe card.
+- **Fișiere:** `src/views/FilmioRemoteView.tsx`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-10 23:00 — **Filmio Remote (`/remote`): Mutat controlul Apple Control Center în iconiță compactă lângă Mini Player (eliminat rândul de jos din card)** (`FilmioRemoteView.tsx`)
+- **Autor:** Antigravity
+- **Ce:**
+  - Eliminat bara/rândul întreg de jos din cardul Now Playing și mutat comutatorul Apple Control Center (`Airplay` `44×44px` cu punct verde luminos când e `ON`, auriu în `AUTO`, estompat în `OFF`) ca iconiță compactă direct lângă butonul **Mini Player** în colțul dreapta-sus al cardului (`top-4 right-4`), fără a consuma spațiu vertical suplimentar.
+- **De ce:** Utilizatorul a cerut ca butonul Apple Control Center să fie o iconiță compactă lângă Mini Player, fără să ocupe un rând întreg pe card.
+- **Fișiere:** `src/views/FilmioRemoteView.tsx`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-10 22:55 — **Filmio Remote (`/remote`): Bară de căutare conținut direct în bara de sus (`<header>`)** (`FilmioRemoteView.tsx`)
+- **Autor:** Antigravity
+- **Ce:**
+  - Adăugat bara de căutare persistentă în bara Liquid Glass de sus din `src/views/FilmioRemoteView.tsx`: centrată inline pe iPad & Desktop (`>= 640px`, `text-[16px]` anti-zoom Safari) și pill compact dedicat în `<header>` pe iPhone (`< 640px`), cu suport complet Obsidian Dark + Light Mode.
+  - Legat direct la căutarea unificată de conținut (potriviri instant din Biblioteca proprie + Kinopoisk + Cinemeta Filme/Seriale + iEdem/Kinozal RU + FileList local), eliminând bara dublată din tab-ul `Caută & Catalog` și restaurând automat tab-ul anterior la ștergerea căutării (`X` / `Escape`).
+  - Click pe orice rezultat deschide cardul complet de detalii (`RemoteVodDetailModal`) fără să întrerupă redarea de pe TV.
+- **De ce:** Utilizatorul a cerut o bară de căutare conținut direct în bara de sus din `/remote`.
+- **Fișiere:** `src/views/FilmioRemoteView.tsx`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-10 22:48 — **Filmio Remote (`/remote`): Activare automată Panou de Control Apple & Lock Screen la prima atingere oriunde în pagină** (`appleControlCenterHelpers.ts`, `useAppleControlCenterBridge.ts`, `FilmioRemoteView.tsx`, `remoteControl.test.ts`)
+- **Autor:** Antigravity
+- **Ce:**
+  - Adăugat preferința persistentă `filmio_apple_cc_auto_v1` (`readAppleControlCenterAutoPref` / `writeAppleControlCenterAutoPref` în `src/utils/appleControlCenterHelpers.ts`, implicit `true` = Auto-activat).
+  - Extins `src/hooks/useAppleControlCenterBridge.ts` să încerce automat o dată la apariția redării pe TV și să armeze un listener global pasiv (`touchend` / `click` / `keydown` în faza capture) care deblochează sincron sesiunea audio iPadOS/iOS Safari la **orice primă atingere oriunde în `/remote`**, fără să mai fie nevoie de apăsarea dedicată pe butonul din card.
+  - Păstrat controlul explicit pe card cu 3 stări clare (`ON`, `AUTO`, `OFF`): oprirea manuală (`OFF`) se salvează în `localStorage` și dezactivează auto-activarea până la reactivarea explicită; întreruperile externe (Spotify/YouTube/apel) nu fură focusul în fundal.
+  - Adăugat test unitar dedicat în `tests/remoteControl.test.ts`.
+- **De ce:** Utilizatorul a întrebat de ce Panoul de Control Apple apărea doar după apăsarea butonului din card și a vrut activare automată (respectând restricția Apple WebKit de autoplay până la primul gest tactil).
+- **Fișiere:** `src/utils/appleControlCenterHelpers.ts`, `src/hooks/useAppleControlCenterBridge.ts`, `src/views/FilmioRemoteView.tsx`, `tests/remoteControl.test.ts`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-10 22:18 — **Filmio Remote (`/remote`): Panou de Control Apple & Lock Screen (`Media Session API` opt-in ON/OFF)** (`appleControlCenterHelpers.ts`, `useAppleControlCenterBridge.ts`, `FilmioRemoteView.tsx`, `remoteControl.test.ts`)
+- **Autor:** Antigravity
+- **Ce:**
+  - Creat `src/utils/appleControlCenterHelpers.ts` + `public/audio/remote-keepalive.m4a` (AAC 44.1 kHz stereo silențios `-90 dBFS`, codat nativ Apple CoreAudio) + suport HTTP `206 Partial Content` (`Accept-Ranges: bytes` + MIME `.m4a/.mp3/.wav`) în `server/stream-server.ts`, plus `src/hooks/useAppleControlCenterBridge.ts` cu element `<audio>` montat real în DOM (preloaded, `volume=1.0`, `navigator.audioSession.type='playback'`, re-aplicare `navigator.mediaSession` după evenimentul `playing` și loop seamless înainte de EOF — eliminând blocajele WebKit pe iPadOS/iOS Safari).
+  - Adăugat butonul dedicat **`Panou Control Apple & Lock Screen` (`ON` / `OFF`)** pe cardul Now Playing din `src/views/FilmioRemoteView.tsx` (activat sincron la tap, compatibil iOS/iPadOS Safari PWA, Apple Watch, macOS Now Playing și AirPods).
+  - Adăugat teste unitare în `tests/remoteControl.test.ts` (`111/111` teste).
+- **De ce:** Utilizatorul a cerut ca redarea controlată prin `/remote` să apară în Panoul de Control Apple / Lock Screen cu buton dedicat ON/OFF.
+- **Fișiere:** `src/utils/appleControlCenterHelpers.ts`, `src/hooks/useAppleControlCenterBridge.ts`, `src/views/FilmioRemoteView.tsx`, `tests/remoteControl.test.ts`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-10 21:55 — **Filmio Remote (`/remote`): Card Now Playing & Bară Progres mărite pe Mobil/iPad + Detalii Film/Serial + Cataloage navigabile cu Căutare în Sidebar** (`RemoteVodDetailModal.tsx`, `RemoteCatalogBrowser.tsx`, `FilmioRemoteView.tsx`, `index.css`)
+- **Autor:** Antigravity
+- **Ce:**
+  - Mărit substanțial cardul **Now Playing** pe Mobil, iPad și Desktop (poster `106×158` mobil/desktop / `122×182` iPad, titlu `24–28px`, padding generos `p-6 sm:p-7`, glow ambiental de fundal și coloană Telecomandă lărgită `432–456px`) și **bara de progres / scrubber** (`.filmio-remote-scrubber` `14–16px` grosime, thumb `26px` auriu, timpi `15–16px`), plus barele top/bottom mai confortabile.
+  - Compactat cardul de glisare **Touchpad / Săgeți** (`h-44` → `h-28`, `p-3`, D-pad `h-11` cu ținte tactile `>= 44px`) pentru a echilibra vizual deck-ul telecomenzii sub cardul mare Now Playing.
+  - Făcut cardul **Now Playing** (și Mini-Dock-ul de jos) **clicabil** pentru a deschide instant cardul complet de detalii al filmului/serialului activ.
+  - Creat [RemoteVodDetailModal.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/components/remote/RemoteVodDetailModal.tsx): modal bogat de detalii (`overflow-x-hidden` fără scroll orizontal, backdrop, poster, notă IMDb, an, durată, acordeon restrâns implicit **Despre titlu & Distribuție** cu preview de 1 linie și extindere la click, buton **Favorite**, selector complet de **Sezoane & Episoade** cu click direct pe cardul episodului fără buton Play redundant, marcaje **`✓ Vizionat`** și bare de progres per episod sincronizate din `episodeProgressMap` + thumbnail fix `114×64`, și CTA explicit **`Redă pe TV`** / **`Continuă Sx:Ey`**). Sincronizat și cu sheet-ul `Episoade` din `FilmioRemoteView.tsx`.
+  - Creat [RemoteCatalogBrowser.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/components/remote/RemoteCatalogBrowser.tsx): toate categoriile din Sidebar (**Acasă**, **Filme**, **Top IMDb**, **Seriale**, **4K UHD**, **Kinozal RU**, **Emisiuni RU**) se deschid acum ca pagini reale de catalog cu **bară de căutare**, filtre de gen/rețea și grid de postere în `/remote`, fără să întrerupă TV-ul.
+  - Flux **Detalii înainte de Play** în toată aplicația `/remote` (Sidebar, Căutare, Cinema 18+, Bibliotecă, Now Playing): click pe orice titlu deschide întâi cardul de detalii; redarea pe TV pornește **exclusiv** la apăsarea explicită a butonului **`Redă pe TV`** (sau a unui episod / butonului explicit `▶`).
+- **De ce:** Utilizatorul a cerut cardul și status bar-ul mai mari pe mobil/iPad, deschiderea cardului filmului/serialului la click pe Now Playing, și navigare/căutare prin sidebar cu vizualizarea detaliilor înainte de a decide pornirea redării pe TV.
+- **Fișiere:** `src/components/remote/RemoteVodDetailModal.tsx`, `src/components/remote/RemoteCatalogBrowser.tsx`, `src/views/FilmioRemoteView.tsx`, `src/index.css`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-10 17:34 — **Curățare placeholder-uri bare de căutare în Filmio Remote** (`FilmioRemoteView.tsx`)
+- **Autor:** Antigravity
+- **Ce:** Eliminat exemplele aglomerate (`(ex: Innocent, Kstati)...`, `(ex: Love, Spartacus...)`, `(ex: 4k, sensual...)`, `Ex: Полярный...`) din toate barele de căutare din `src/views/FilmioRemoteView.tsx`, lăsând placeholder-uri curate în stil Apple HIG (`Caută`, `Caută filme, seriale...`, `Caută pe TV...`).
+- **De ce:** Utilizatorul a cerut eliminarea textului urât din bara de căutare.
+- **Fișiere:** `src/views/FilmioRemoteView.tsx`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-10 17:28 — **PWA Installabilitate nativă completă pentru Filmio Hi-Fi & Filmio Remote** (izolare SW `/remote`, subdomenii dedicate `hifi.filmio.my` & `remote.filmio.my`, buton nativ `Instalează`) (`sw.js`, `main.tsx`, `App.tsx`, `index.html`, `vite.config.ts`, `netlify.toml`, `_ssrfGuard.mjs`, `usePwaInstallPrompt.ts`, `FilmioRemoteView.tsx`, `HiFiRoonView.tsx`, `hifi-app-manifest.webmanifest`, `remote-app-manifest.webmanifest`)
+- **Autor:** Antigravity
+- **Ce:**
+  - Izolat cache-ul de navigare `/remote` în `public/sw.js` (`aether-radio-v81`, separat de `/index.html` și `/hifi`), astfel încât navigarea pe `/remote` să nu mai suprascrie shell-ul offline Filmio și să treacă curat criteriile PWA.
+  - Extins înregistrarea Service Worker în `src/main.tsx` pentru `/remote`, `hifi.filmio.my` și `remote.filmio.my`.
+  - Adăugat manifesturi root-scoped dedicate (`public/hifi-app-manifest.webmanifest` și `public/remote-app-manifest.webmanifest`), generare statică `dist/hifi-app/index.html` & `dist/remote-app/index.html` în `vite.config.ts`, routing dedicat pe subdomenii în `netlify.toml`, `src/App.tsx`, `index.html` și `netlify/functions/_ssrfGuard.mjs` — eliminând complet coliziunea Chrome `scope: "/"` când `Filmio` (`https://filmio.my`) este deja instalat.
+  - Creat hook-ul `src/hooks/usePwaInstallPrompt.ts` și adăugat buton nativ `Instalează` (1-click `beforeinstallprompt`) în barele de sus din `FilmioRemoteView.tsx` și `HiFiRoonView.tsx` (alături de iconița nativă de instalare din bara de adrese Chrome).
+- **De ce:** Utilizatorul a semnalat că iconița nativă de instalare Chrome apare pentru Filmio, dar lipsește pentru Remote și Hi-Fi (cauzată de accesul pe `http://192.168.2.92:8769` fără HTTPS + coliziunea Chrome nested-scope când `filmio.my` cu `scope: "/"` este deja instalat + lipsa izolării `/remote` în `sw.js`).
+- **Fișiere:** `public/hifi-app-manifest.webmanifest`, `public/remote-app-manifest.webmanifest`, `public/sw.js`, `src/hooks/usePwaInstallPrompt.ts`, `src/main.tsx`, `src/App.tsx`, `src/views/FilmioRemoteView.tsx`, `src/views/HiFiRoonView.tsx`, `index.html`, `vite.config.ts`, `netlify.toml`, `netlify/functions/_ssrfGuard.mjs`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-10 17:12 — **Filmio Remote (`/remote`): Mini Player Detașabil** (plutitor drag-and-drop + fereastră separată Always-on-Top / `/remote?mini=1`) (`FilmioRemoteView.tsx`, `index.css`)
+- **Autor:** Antigravity
+- **Ce:**
+  - Adăugat **Mini Player Detașabil** în `src/views/FilmioRemoteView.tsx`: butonul **`Mini Player` (`PictureInPicture2`)** din bara de sus și din cardul Now Playing deschide direct **fereastră separată detașabilă în afara paginii** (Document Picture-in-Picture *Always-on-Top* pe HTTPS Chrome/Edge/Arc, fereastră Popup dedicată `/remote?mini=1` pe HTTP LAN / Safari desktop, cu fallback plutitor drag-and-drop doar pe mobil/iPad PWA unde OS-ul blochează ferestre popup).
+  - Adăugat suport Light Mode pentru `[data-mini-remote-card="true"]` în `src/index.css`.
+- **De ce:** Utilizatorul a cerut un mini player detașabil pentru `/remote` (pentru control rapid fără să țină ocupată toată pagina).
+- **Fișiere:** `src/views/FilmioRemoteView.tsx`, `src/index.css`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-10 17:04 — **AirPlay 2 Multi-Room Sync PTP (Devialet Phantom + Sonos simultan)** nativ pe QNAP (`airplaySyncEngine.ts`, `audioZonesProtocol.ts`, `audioZonesServer.ts`, `audioZonesClient.ts`, `AudioZonesDrawer.tsx`, `FilmioRemoteView.tsx`, `audioZonesProtocol.test.ts`)
+- **Autor:** Antigravity
+- **Ce:**
+  - Instalat nativ pe QNAP (`/share/CACHEDEV6_DATA/filmio-native/bin/cliairplay-run` cu runtime glibc 2.36 izolat în `bin/lib/`, zero Docker / zero modificări OS) binarul **`cliairplay v0.5.24`** (`music-assistant/airplay-cli`) cu ceas comun **IEEE 1588 gPTP Grandmaster** (UDP 319/320 + `/dev/shm/cliairplay-ptp`), verificat live pe **`Phantom Ultimate 108 dB` (`192.168.2.96`) + `Sonos` (`192.168.2.19`)** cu același `START_UNIX_MS` la milisecundă.
+  - Creat motorul dedicat `src/server/airplaySyncEngine.ts`: pornește/oprește automat `--ptp-daemon`, face fan-out PCM `44.1 kHz / 16-bit` dintr-un singur FFmpeg către toate boxele din grup (cu backpressure și guard anti-blocare), suportă `VOLUME`, `MUTE`, `PAUSE`, `PLAY`, `STOP`, `SEEK`, scoatere live din grup (`removeAirPlaySyncMember`) și auto-next în coada Hi-Fi.
+  - Adăugat `computeAirPlaySyncGroupMutation()` și `buildAirPlaySyncSignalPath()` în `src/server/audioZonesProtocol.ts` + teste TDD în `tests/audioZonesProtocol.test.ts` (`109/109` teste trecute).
+  - Integrat în `src/server/audioZonesServer.ts`, `src/services/audioZonesClient.ts`, `src/components/hifi/AudioZonesDrawer.tsx` și `src/views/FilmioRemoteView.tsx`:
+    - Cardul **`Phantom Ultimate 108 dB`** are acum buton direct **`Grupează`** (și **`Separă`**) pentru grupare sincronizată **AirPlay 2 PTP** cu orice boxă **Sonos** (`Living Room`, `Living Room 2`, `Roam 2`) pentru **Muzică Hi-Fi** și **Radio Live**, fără să afecteze gruparea nativă Sonos pentru TV HDMI eARC.
+    - În `/remote → Radio Live` apare chip-ul **`Grup Sync (N boxe)`** când grupul AirPlay 2 este activ, pornind instant postul radio sincronizat pe **Phantom + Sonos**.
+- **De ce:** Utilizatorul a cerut o soluție reală prin rețea pentru a grupa și **Devialet Phantom Ultimate 108 dB** împreună cu boxele **Sonos**.
+- **Fișiere:** `src/server/airplaySyncEngine.ts`, `src/server/audioZonesProtocol.ts`, `src/server/audioZonesServer.ts`, `src/services/audioZonesClient.ts`, `src/components/hifi/AudioZonesDrawer.tsx`, `src/views/FilmioRemoteView.tsx`, `tests/audioZonesProtocol.test.ts`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-10 16:45 — **Devialet Phantom (`Optical` / `Bluetooth`)** + **Radio Live direct pe Phantom / Sonos** din `/remote` (inclusiv transcodare automată HLS `.m3u8` / `.aacp`) (`audioZonesProtocol.ts`, `audioZonesServer.ts`, `audioZonesClient.ts`, `AudioZonesDrawer.tsx`, `FilmioRemoteView.tsx`, `audioZonesProtocol.test.ts`)
+- **Autor:** Antigravity
+- **Ce:**
+  - Adăugat în `src/server/audioZonesProtocol.ts` câmpul `devialetSourceType`, plus helper-ele testate unitar `isHlsRadioStreamUrl()` și `formatDevialetSourceLabel()` + teste TDD în `tests/audioZonesProtocol.test.ts` (`108/108` teste trecute).
+  - Extins `src/server/audioZonesServer.ts`:
+    - `probeDevialetDos2()` și `hydrateZoneLiveState()` citesc intrarea activă DOS2 (`optical`, `bluetooth`, `upnp`, `airplay2` etc.) de pe Devialet Phantom (`192.168.2.96`).
+    - `POST /api/audio-zones/devialet-settings` suportă acum comutarea reală a intrărilor **`optical`** și **`bluetooth`** via DOS2 IP Control (`POST /ipcontrol/v1/groups/current/sources/{sourceId}/playback/play`).
+    - Stream-ul `radio-proxy` transcodează automat posturile HLS `.m3u8` (ex. `Radio ZU`) și `AAC+` (ex. `Kiss FM`, `Europa FM`) prin FFmpeg în `audio/mpeg` 256k stereo pentru compatibilitate 100% pe **Devialet Phantom** și **Sonos**, păstrând passthrough zero-CPU pentru Icecast MP3.
+  - Adăugat `setDevialetSource()` în `src/services/audioZonesClient.ts` și controalele rapide Apple HIG **`Optical`**, **`Bluetooth`** și **`Night`** + eticheta intrării active pe cardul Phantom din `src/components/hifi/AudioZonesDrawer.tsx`.
+  - Legat **Radio Live** din `src/views/FilmioRemoteView.tsx` direct pe **Phantom Ultimate 108 dB** / **Sonos** (sau **Smart TV**): bară **`Redă Radio pe`** cu chip-uri pentru TV și toate boxele LAN online, mini-bară live Play/Pause/Stop pentru Radio pe boxă și transfer automat de post la schimbarea boxei.
+- **De ce:** Utilizatorul a cerut atât comutarea intrărilor (`Optical` / `Bluetooth`) pe cardul **Devialet Phantom**, cât și redarea **Radio Live** direct pe **Phantom / Sonos** din `/remote`.
+- **Fișiere:** `src/server/audioZonesProtocol.ts`, `src/server/audioZonesServer.ts`, `src/services/audioZonesClient.ts`, `src/components/hifi/AudioZonesDrawer.tsx`, `src/views/FilmioRemoteView.tsx`, `tests/audioZonesProtocol.test.ts`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-10 16:30 — Fix grupare multi-room Sonos (`Roam 2` + `Living Room` TV HDMI eARC) din `/remote` și Hi-Fi (`audioZonesProtocol.ts`, `audioZonesServer.ts`, `AudioZonesDrawer.tsx`, `FilmioRemoteView.tsx`, `audioZonesProtocol.test.ts`)
+- **Autor:** Antigravity
+- **Ce:**
+  - Adăugat helper-ul pur și testat unitar `resolveSonosGroupHost()` în `src/server/audioZonesProtocol.ts` + test TDD în `tests/audioZonesProtocol.test.ts` (`107/107` teste trecute): prioritate strictă pentru coordonatorul Sonos care **redă activ (`PLAYING`)** (ex. `Living Room` Sonos Arc pe TV HDMI eARC), astfel încât selectarea unei boxe oprite (`Roam 2`) să nu mai deturneze niciodată grupul către boxa fără sunet.
+  - Actualizat `src/components/hifi/AudioZonesDrawer.tsx` să folosească `resolveSonosGroupHost()` atât pentru butonul **`Grupează`** de pe fiecare boxă cât și pentru **`Grupează toate`**, să afișeze `· Grup cu Living Room` pentru membrii grupați și să raporteze erorile de grupare vizibil.
+  - Îmbunătățit `src/server/audioZonesServer.ts`: propagă `transportState` (`PLAYING` → `● Redă`) de la coordonator către membrii grupați Sonos și adaugă settle-wait (`450ms` + retry `650ms`) după `SetAVTransportURI(x-rincon:...)` / `BecomeCoordinatorOfStandaloneGroup` în `POST /api/audio-zones/group` pentru ca mesh-ul Sonos S2 (inclusiv `Roam 2` pe Wi-Fi) să returneze instant topologia actualizată.
+  - Actualizat `handleSelectAudioZone()` din `src/views/FilmioRemoteView.tsx`: atunci când TV-ul redă film/serial/TV Live prin Sonos (`Living Room`), atingerea directă a unei alte boxe Sonos (`Roam 2` / `Living Room 2`) o grupează automat în grupul activ (`Living Room`) ca sunetul TV să pornească instant și pe ea; pentru Devialet în timpul TV HDMI afișează mesaj onest că e activ pentru Hi-Fi / Radio.
+- **De ce:** Când utilizatorul a apăsat pe `Roam 2` în `/remote` în timp ce TV-ul reda prin `Living Room` (Sonos Arc HDMI eARC), `Roam 2` devenea `activeZoneId` (STOPPED), luând rolul de `groupHost` și fără să grupeze `Roam 2` în `Living Room`, deci sunetul rămânea doar pe `Living Room`.
+- **Fișiere:** `src/server/audioZonesProtocol.ts`, `src/services/audioZonesClient.ts`, `src/server/audioZonesServer.ts`, `src/components/hifi/AudioZonesDrawer.tsx`, `src/views/FilmioRemoteView.tsx`, `tests/audioZonesProtocol.test.ts`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-10 16:22 — Filmio Remote (`/remote`): **Surse Audio & Scanare rețea LAN** (paritate completă cu Filmio Hi-Fi) + reparare live `The Innocent` (`S4E1` → `S1E7 @ 10:23`) (`FilmioRemoteView.tsx`, `remoteControlProtocol.ts`, `useFilmioRemoteReceiver.ts`, `SmartTvLampaViewCore.tsx`, `index.css`)
+- **Autor:** Antigravity
+- **Ce:**
+  - Integrat complet modulul Hi-Fi **Surse Audio & Scanare rețea LAN** (`useAudioZones`, `AudioZonesListPanel`, `AudioZonesModal` din `src/components/hifi/AudioZonesDrawer.tsx`) direct în `src/views/FilmioRemoteView.tsx`:
+    - Buton 1-tap **`Boxe (N)` / `Surse Audio`** în bara de sus a `/remote` (deschide sheet-ul complet **Ieșire audio** cu status `QNAP Core`, buton **`Scanează rețeaua`** pentru Sonos / Devialet / UPnP, **`Grupează toate`** / **`Grupează`** / **`Separă`**, **Devialet Night Mode**, **`+ Adaugă boxă după IP…`**, volum cu `-` / slider / `+` / Mute, **Cale semnal** live și shortcut **`Deschide Hi-Fi`**).
+    - Panou complet inline **`Surse Audio`** disponibil direct și din Sidebar (`Live & Audio → Surse Audio`) și din sub-tab-ul `TV Live & Radio → Surse Audio (N)`.
+  - Adăugat comanda remote `'select_audio_zone'` end-to-end (`src/utils/remoteControlProtocol.ts`, `src/hooks/useFilmioRemoteReceiver.ts`, `src/views/SmartTvLampaViewCore.tsx`), astfel încât selecția unei boxe din `/remote` sincronizează și ieșirea audio activă pe TV / Hi-Fi.
+  - Adăugat stiluri Apple HIG Light Mode pentru panoul/modalul de zone audio în `src/index.css` sub `.filmio-remote-root[data-remote-theme="light"]`.
+  - Curățat definitiv intrarea coruptă `S4E1` de pe **`The Innocent` (`tt10147644`)** live atât în Netlify Cloud cât și pe QNAP (`DELETE` + `POST` cu cheile reale `S1E1..S1E7`, restaurat la **`S1:E7 · 10:23`**).
+  - Deploy curat pe QNAP (`dist/` fără `._*`) și verificat vizual cu Playwright pe `iPad 1180×820` (Dark & Light) și `iPhone 390×844` (`4` boxe LAN descoperite live: `Phantom Ultimate 108 dB`, `Living Room`, `Living Room 2`, `Roam 2`; `/api/audio-zones/list?refresh=1` `200 OK`; `0` erori consolă; `0px` overflow; `The Innocent` afișat `S1:E7 · 10:23`).
+- **De ce:** Utilizatorul a cerut surse audio și scanare de rețea în `/remote` la fel ca în Filmio Hi-Fi, precum și dispariția definitivă a `S4:E1` de pe `The Innocent`.
+- **Fișiere:** `src/views/FilmioRemoteView.tsx`, `src/utils/remoteControlProtocol.ts`, `src/hooks/useFilmioRemoteReceiver.ts`, `src/views/SmartTvLampaViewCore.tsx`, `src/index.css`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-09 20:46 — Fix blocaj redare seriale cu sezon corupt (`The Innocent` S4E1 → auto-vindecare `S1E7 @ 10:23`) + fallback stale-hash `/assets/` pe QNAP (`seriesEpisodeAvailability.ts`, `SmartTvLampaViewCore.tsx`, `useFilmioRemoteReceiver.ts`, `FilmioRemoteView.tsx`, `stream-server.ts`)
+- **Autor:** Antigravity
+- **Ce:**
+  - Adăugat helper-ul testat unitar `resolveValidSeriesResumeTarget()` în `src/utils/seriesEpisodeAvailability.ts` + test TDD în `tests/seriesEpisodeAvailability.test.ts` (`106/106` teste trecute): atunci când un serial are un sezon invalid salvat în progres (ex. `S4E1` pe `The Innocent` care are doar `1` sezon), auto-vindecă instant către ultimul episod real nevizionat (`S1E7 @ 623s`) și curăță cheile invalide `S4E*` din `episodeProgressMap`.
+  - Reparat `useEffect`-ul de auto-clamp din `src/views/SmartTvLampaViewCore.tsx` (adăugat `isDirectStreamLoading` lipsă în dependențe + clamp imediat la sosirea `detailedMeta.videos`), oprit inventarea de sezoane false (`[1,2,3,4]`) în `seasonsMap` când Cinemeta are sezoane autoritative și oprit scrierea de timp fals (`iframeElapsed += 15`) din heartbeat cât timp nu există stream video activ.
+  - Adăugat validare `vodId` + sezon autoritativ pe comanda `select_episode` (`FilmioRemoteView.tsx` → `useFilmioRemoteReceiver.ts` → `SmartTvLampaViewCore.tsx`) pentru a preveni definitiv coruperea între seriale din telecomandă.
+  - Portat în `server/stream-server.ts` fallback-ul pentru hash-uri vechi `/assets/index-*.js` / `style-*.css`, kill-switch-ul `/sw.js` pentru Smart TV și `Cache-Control: no-store, no-cache, must-revalidate` pentru HTML, astfel încât LG webOS să nu mai rămână niciodată blocat pe un `index.html` din cache după un update pe QNAP.
+  - Recompilat și urcat live pe QNAP atât `dist/` cât și `dist-stream/server.mjs` + `fastTorrentEngine.cjs` (fără fișiere `._*`); verificat live `HTTP 200` pe `/assets/index-OLDHASH.js` și `8.6 MB / 3s` pe `The Innocent S1E7`.
+- **De ce:** `The Innocent` (`tt10147644`) rămăsese blocat pe iconița Filmio (`FilmioStartupLoader`) pe LG TV deoarece avea `season: 4` în progres (`s=4&e=1` nu există), iar auto-clamp-ul nu re-rula la terminarea `isDirectStreamLoading`.
+- **Fișiere:** `src/utils/seriesEpisodeAvailability.ts`, `tests/seriesEpisodeAvailability.test.ts`, `src/views/SmartTvLampaViewCore.tsx`, `src/hooks/useFilmioRemoteReceiver.ts`, `src/views/FilmioRemoteView.tsx`, `server/stream-server.ts`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-09 18:13 — Filmio Remote (`/remote`): fix `position: sticky` (eliminat spațiul negru gol la scroll via `overflow-x-clip`) + pagină completă full-width pentru **Cinema 18+** (`6` col.) & **Klubnichka** (`4` col.) cu bară flotantă Mini-Telecomandă (`FilmioRemoteView.tsx`)
+- **Autor:** Antigravity
+- **Ce:**
+  - Înlocuit `overflow-x-hidden` cu `overflow-x-clip` pe `.filmio-remote-root` în `src/views/FilmioRemoteView.tsx`, reparând `position: sticky` pe Top Header, Sidebar și Remote Deck (nu mai dispar la scroll și nu mai rămâne gol negru în stânga).
+  - Transformat vizualizarea pe desktop/iPad pentru **Cinema 18+** și **Klubnichka** în **pagină completă de conținut pe toată lățimea** (`max-w-[1440px]`, grilă `2→6` coloane de postere pentru Cinema 18+ și `1→4` coloane 16:9 pentru Klubnichka, sidebar sticky fără scrollbar gri, buton `← Telecomandă` sus).
+  - Adăugat **Mini-Telecomandă flotantă Liquid Glass** în partea de jos pe paginile de catalog full-width (Now Playing, `-15s`, Play/Pause, `+15s`, Episoade, Subtitrări, buton `Telecomandă`).
+  - Verificat live pe QNAP (`192.168.2.92:8769/remote`) cu Playwright pe `1440×900` atât sus cât și după scroll (`scrollY: 850` → `headerTop: 0`, `asideTop: 80`, `6` coloane curate, `0` overflow).
+- **De ce:** `overflow-x-hidden` bloca `position: sticky` (lăsând jumătatea stângă neagră la scroll), iar Cinema 18+ / Klubnichka erau înghesuite într-o coloană îngustă lângă telecomandă în loc să fie pagini reale de conținut.
+- **Fișiere:** `src/views/FilmioRemoteView.tsx`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-09 18:08 — Filmio Remote (`/remote`): secțiunea privată **Klubnichka** adăugată jos în Sidebar sub `Cinema 18+` (`FilmioRemoteView.tsx`, `SmartTvLampaViewCore.tsx`)
+- **Autor:** Antigravity
+- **Ce:**
+  - Adăugat butonul **`Klubnichka`** (`4K`, exclusiv pentru profilul admin `JEKA` / `isAdminJekaProfile`) jos în sidebar-ul `/remote` sub secțiunea **Separat**, chiar sub **`Cinema 18+`**.
+  - Implementat panoul dedicat `activeTab === 'klubnichka'` în `src/views/FilmioRemoteView.tsx`: surse (`Mix 4K & HD`, `Eporner 4K`, `XVideos`, `XNXX`, `FileList XXX`), sortare (`Top Săpt.`, `Noi`, `Populare`, `Rating`, `Lungi`), toate categoriile `KLUBNICHKA_CATEGORIES`, căutare dedicată, grilă 16:9 cu durată/calitate/rating, paginare (`Încarcă mai multe clipuri`) și lansare directă pe TV (fără a salva în istoric).
+  - Adăugat suport pentru `navigate_section: 'klubnichka'` în receiver-ul TV (`src/views/SmartTvLampaViewCore.tsx`, protejat strict pe profilul admin `JEKA` fără PIN blocat) pentru butonul **`Deschide pe TV`**.
+  - Verificat live pe QNAP (`192.168.2.92:8769/remote`) cu Playwright pe `iPad 1180×820` și `iPhone 390×844` (`85 clipuri` încărcate, `0` erori, `0` suprapuneri, `0` overflow).
+- **De ce:** Utilizatorul a cerut să aibă și **Klubnichka** jos în sidebar-ul telecomenzii, lângă **Cinema 18+**.
+- **Fișiere:** `src/views/FilmioRemoteView.tsx`, `src/views/SmartTvLampaViewCore.tsx`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-09 18:02 — Filmio Remote (`/remote`): catalog complet **Cinema 18+** (filme, seriale, filtre, căutare, paginare + istoric separat) accesibil din Sidebar (`SmartTvAdult18Section.tsx`, `FilmioRemoteView.tsx`)
+- **Autor:** Antigravity
+- **Ce:**
+  - Exportat helper-ul reutilizabil de catalog Cinema 18+ (`fetchAdult18CatalogPage`, `sortAdult18CatalogItems`, `mergeAdult18CatalogItems`, `getItemEroticPct`, `resolveTmdbExternalImdbId`) din `src/components/tv/SmartTvAdult18Section.tsx` fără duplicare de cod și fără schimbări pe interfața TV.
+  - Transformăt intrarea separată **`Cinema 18+`** din sidebar-ul `/remote` (`src/views/FilmioRemoteView.tsx`) într-un tab dedicat (`activeTab === 'adult_18'`, strict separat de `Continuă & Favorite` / `Recente`) care afișează **întregul conținut Cinema 18+**: căutare dedicată 18+, filtre `Toate / Filme / Seriale / Istoric 18+`, sortare (`Intens %`, `Populare`, `IMDb`, `Noi`), genuri (`Erotic`, `Thriller`, `Dramă`, `Romantic`, `Comedie`), banda orizontală **Continuă Cinema 18+**, grilă 2:3 de postere cu procent de intensitate + rating IMDb + paginare (`Încarcă mai multe`) și lansare directă pe TV (cu rezolvare TMDB → IMDb ID și marcaj `isAdult18: true`).
+  - Verificat live pe QNAP (`192.168.2.92:8769/remote`) cu Playwright pe `iPad Landscape 1180×820` (Dark & Light) și `iPhone 390×844` (`119 titluri` încărcate, `0` scurgeri în biblioteca normală, `0` erori, `0` overflow).
+- **De ce:** Utilizatorul a cerut ca în sidebar-ul telecomenzii să existe secțiunea **Cinema 18+** cu tot conținutul (filme & seriale), nu doar istoricul vizionat.
+- **Fișiere:** `src/components/tv/SmartTvAdult18Section.tsx`, `src/views/FilmioRemoteView.tsx`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-09 17:47 — Filmio Remote (`/remote`): fix suprapunere butoane sezoane (`Sezonul 6` peste `1→N`) și eliminare bare gri de scrollbar din foaia Episoade și rafturile orizontale (`FilmioRemoteView.tsx`, `index.css`)
+- **Autor:** Antigravity
+- **Ce:**
+  - Mutat butonul de sortare `1 → N / N → 1` în header-ul foii **Episoade** lângă `×` și trecut pilulele de sezoane pe `flex-wrap`, astfel încât toate sezoanele (`Sezonul 1..6`) să fie vizibile curat fără trunchiere sau suprapunere peste butoane.
+  - Adăugat `scrollbar-width: none` / `::-webkit-scrollbar { display: none }` pentru `.filmio-remote-root .overflow-x-auto` în `src/index.css` (elimină bara gri groasă de scrollbar de sub pilule și rafturile orizontale pe desktop/macOS).
+- **De ce:** Pe desktop/iPad cu 6 sezoane (`The Territory` / `Полярный`), butonul `Sezonul 6` se suprapunea sub butonul `1 → N`, iar sub sezoane apărea o bară gri de scrollbar orizontal.
+- **Fișiere:** `src/views/FilmioRemoteView.tsx`, `src/index.css`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-09 17:43 — Filmio Remote (`/remote`): izolare strictă `Cinema 18+` din istoric/Continuă/Favorite + Sidebar pliabil cu categorii (afișabil / ascuns pe desktop & slide-in drawer pe mobil) (`FilmioRemoteView.tsx`)
+- **Autor:** Antigravity
+- **Ce:**
+  - Filtrat strict toate titlurile **Cinema 18+ / Erotic / Klubnichka** (`isAdult18WatchItem`, ex. `The Idiots`, `Fuck Me`, `Secretary`, `Romance` etc.) din `continueItems`, `savedItems`, `Recente`, `Toate`, `Filme`, `Seriale` și `Favorite`.
+  - Izolat titlurile 18+ în starea separată `adult18Items`, accesibilă **exclusiv** pentru profilurile cu `canProfileAccessAdult(activeProfile)` prin categoria separată **`Cinema 18+`** din sidebar (cu buton rapid `Deschide pe TV`).
+  - Adăugat **Sidebar pliabil cu categorii** (buton `PanelLeft` / `PanelLeftClose` în bara flotantă de sus, stare salvată în `localStorage['filmio_remote_sidebar_v1']`): pe iPad/Desktop colapsează/extinde coloana din stânga; pe mobil se deschide ca drawer Liquid Glass. Include `Biblioteca ta`, `Categorii pe TV` (cu ID-uri exacte `uhd_4k`, `iedem_vod`, `ru_shows`, `imdb`, `adult_18`), `Live & Audio` (`TV Live`, `Radio Live`, `Boxe Hi-Fi`, `Filmio Hi-Fi`) și `Separat: Cinema 18+`.
+- **De ce:** Titlurile din `Cinema 18+` apăreau amestecate în „Continuă vizionarea” / istoric pe `/remote`, iar utilizatorul a cerut izolarea lor strictă plus un sidebar de categorii care poate fi ascuns sau afișat.
+- **Fișiere:** `src/views/FilmioRemoteView.tsx`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-09 17:38 — Filmio Remote (`/remote`): bibliotecă „Continuă & Favorite” structurată smart (căutare live Latin↔Cyrillic, categorii cu contor `Toate / Seriale / Filme / Emisiuni / Favorite`, rafturi orizontale 2:3) + iconiță rapidă spre Filmio Hi-Fi (`/hifi`) (`FilmioRemoteView.tsx`, `App.tsx`)
+- **Autor:** Antigravity
+- **Ce:**
+  - Înlocuit lista verticală lungă din panoul **Continuă & Favorite** (`src/views/FilmioRemoteView.tsx`) cu:
+    - Căutare instantă în biblioteca utilizatorului (`matchesSmartSearch` cu suport Latin↔Cyrillic, ex. `kstati` → `Кстати`, cu link direct spre căutarea globală dacă nu e în bibliotecă).
+    - Categorii cu contor live: `Toate`, `Seriale`, `Filme`, `Emisiuni` (clasificare chirilică fără `\b` ASCII), `Favorite`.
+    - Pe `Toate`: secțiune compactă **Recente** (top 4) + rafturi orizontale Apple TV+ (`Seriale`, `Filme`, `Emisiuni RU`, `Favorite`) cu postere 2:3, progres și buton `Vezi toate`.
+  - Adăugat butonul rapid **Hi-Fi (`Headphones`)** în bara superioară flotantă din `/remote` (deschide instant `/hifi` via `aether:open-hifi`, cu `setIsRemoteMode(false)` în `src/App.tsx`).
+  - Optimizat lățimea pilulei de profil/TV pe iPhone `390px` astfel încât numele `JEKA` să nu se mai trunchieze la o literă lângă cele 4 butoane.
+- **De ce:** Solicitarea utilizatorului pentru structurare mai inteligentă a listei „Continuă”, categorii + căutare în biblioteca proprie și scurtătură spre Hi-Fi.
+- **Fișiere:** `src/views/FilmioRemoteView.tsx`, `src/App.tsx`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-09 17:30 — Filmio Remote (`/remote`): carduri cinema 16:9 pentru selecția episoadelor cu poze reale din conținut, sinopsis, bife vizionat, progres și sortare `1→N / N→1` (`FilmioRemoteView.tsx`, `SmartTvLampaViewCore.tsx`, `remoteControlProtocol.ts`, `useFilmioRemoteReceiver.ts`, `remoteControlServer.ts`)
+- **Autor:** Antigravity
+- **Ce:**
+  - Înlocuit grila simplă cu cifre din foaia **Episoade** (`src/views/FilmioRemoteView.tsx`) cu **carduri cinema 16:9** identice cu cele de pe TV: miniatură scenă reală (`ep.thumbnail` + `episodes.metahub.space` + Cinemeta live pentru răsfoirea oricărui sezon înainte de redare), titlu episod, an, sinopsis pe 2 linii, badge `E#`, badge auriu `Acum` pe episodul activ, bifă verde `✓` pe episoadele vizionate, bară de progres aurie și buton sortare `1 → N / N → 1`.
+  - Extins `RemoteEpisodeOption` (`thumbnail`, `overview`, `released`), `RemoteVodState` (`backdrop`) și limita body în `remoteControlServer.ts` la `256 KB` pentru seriale lungi.
+  - Verificat vizual live pe QNAP (`192.168.2.92:8769/remote`) cu TV-ul LG real (`The Innocent`, `E1–E8`) pe iPhone Dark și iPad Light (`10/10` imagini încărcate, `0` erori).
+- **De ce:** Solicitarea utilizatorului de a avea selecția de episoade pe `/remote` cu carduri frumoase și poze reale din conținut, la fel ca pe interfața TV.
+- **Fișiere:** `src/views/FilmioRemoteView.tsx`, `src/views/SmartTvLampaViewCore.tsx`, `src/utils/remoteControlProtocol.ts`, `src/hooks/useFilmioRemoteReceiver.ts`, `src/server/remoteControlServer.ts`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-09 17:25 — Filmio Remote (`/remote`): butoane Fullscreen (`Maximize2`/`Minimize2`) și Dark/Light Mode (Apple HIG 2026 Light Appearance + Gold) în bara flotantă de sus (`FilmioRemoteView.tsx`, `index.css`)
+- **Autor:** Antigravity
+- **Ce:**
+  - Adăugat în bara flotantă Liquid Glass de sus din `src/views/FilmioRemoteView.tsx` butonul **Dark / Light** (`Sun`/`Moon`, persistent în `localStorage['filmio_remote_theme_v1']` + sincronizare `<meta name="theme-color">`) și butonul **Fullscreen** (`Maximize2`/`Minimize2` cu suport cross-browser `requestFullscreen`/`webkitRequestFullscreen`).
+  - Adăugat tema completă Apple HIG 2026 Light Mode (`#F3F3F7` canvas, carduri `#FFFFFF`, Liquid Glass alb translucid, contrast optimizat pe text și accente Filmio Gold) în `src/index.css` sub `.filmio-remote-root[data-remote-theme="light"]`.
+  - Verificat live pe QNAP (`192.168.2.92:8769/remote`) cu Playwright pe `iPhone 390×844` (Dark & Light) și `iPad Landscape 1180×820` (Light) — `0` erori, `0` overflow orizontal.
+- **De ce:** Solicitarea utilizatorului de a avea controlul Fullscreen și comutatorul Dark/Light direct în bara superioară a telecomenzii `/remote`.
+- **Fișiere:** `src/views/FilmioRemoteView.tsx`, `src/index.css`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-09 17:19 — PWA standalone dedicat pentru `/remote` (`remote-manifest.webmanifest`, `dist/remote/index.html`, icoane proprii Obsidian + Gold) + etichetare explicită `LG Smart TV` și sortare subtitrări `RO/RU/EN` primele (`remoteControlProtocol.ts`, `VodNativeHlsPlayer.tsx`, `vite.config.ts`, `stream-server.ts`, `netlify.toml`, `index.html`)
+- **Autor:** Antigravity
+- **Ce:**
+  - Adăugat `public/remote-manifest.webmanifest` cu `"id": "/remote"`, `"start_url": "/remote"`, `"scope": "/remote"`, `"short_name": "Filmio Remote"`, `"display": "standalone"` + 5 icoane dedicate (`public/icons/remote-favicon.svg`, `remote-180.png`, `remote-192.png`, `remote-512.png`, `remote-maskable-512.png`).
+  - Generat static `dist/remote/index.html` în `vite.config.ts` + servire dedicată pe `/remote` în `server/stream-server.ts`, `netlify.toml` și swap dinamic în `index.html`, astfel încât „Adaugă pe ecranul principal” pe iPhone/iPad să deschidă direct **Filmio Remote** (nu aplicația completă Filmio `/tv`).
+  - Adăugat `resolveFriendlyRemoteDeviceName()` în `src/utils/remoteControlProtocol.ts` (`LG Smart TV`, `Samsung Smart TV`, `Sony Bravia TV`, `Apple TV`, `Android TV`) fără a afecta testele existente de `platformCapabilities.ts`.
+  - Sortat subtitrările din telemetria live `VodNativeHlsPlayer.tsx` cu `Română / Русский / English` primele sus și eliminat dublarea `#2 #2`.
+- **De ce:** La adăugarea `/remote` în mod PWA pe iPad/iPhone, Safari citea `manifest.webmanifest` principal (`start_url: "/tv"`) și deschidea aplicația completă Filmio în loc de Telecomandă.
+- **Fișiere:** `public/remote-manifest.webmanifest`, `public/icons/remote-favicon.svg`, `public/icons/remote-180.png`, `public/icons/remote-192.png`, `public/icons/remote-512.png`, `public/icons/remote-maskable-512.png`, `vite.config.ts`, `server/stream-server.ts`, `netlify.toml`, `index.html`, `src/utils/remoteControlProtocol.ts`, `src/hooks/useFilmioRemoteReceiver.ts`, `src/components/tv/VodNativeHlsPlayer.tsx`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-09 17:08 — Filmio Super Smart Remote (`/remote`): telecomandă live multi-profil & multi-dispozitiv (LG Smart TV / iPad / Mac) prin QNAP SSE instant (`~100ms`, 0 invocări Netlify) + fallback Cloud (`remoteControlProtocol.ts`, `remoteControlServer.ts`, `tv-remote.mjs`, `remoteControlClient.ts`, `useFilmioRemoteReceiver.ts`, `FilmioRemoteView.tsx`)
+- **Autor:** Antigravity
+- **Ce:**
+  - **Protocol & Testare TDD (`src/utils/remoteControlProtocol.ts`, `tests/remoteControl.test.ts` — 10 teste noi, 105/105 total PASS):**
+    - Tipuri complete pentru starea live a dispozitivului (`VOD` cu sezon/episod/progres/subtitrări/audio/servere/torrente/Skip Intro, `TV Live` cu EPG, `Radio Live` cu „Cine cântă”, `Muzică`, `Idle`), sanitizare strictă ID-uri, izolare multi-profil, prioritizare automată LG/Smart TV activ, deduplicare idempotentă `cmdId` și semnătură de stare fără zgomot sub-secundă.
+  - **Backend Real-Time SSE + Cloud Fallback (`src/server/remoteControlServer.ts`, `netlify/functions/tv-remote.mjs`, `server/stream-server.ts`, `vite.config.ts`, `netlify.toml`):**
+    - Montat `/api/remote/events` (Server-Sent Events instant cu heartbeat 25s), `/api/remote/state`, `/api/remote/command`, `/api/remote/unregister` direct pe QNAP (`192.168.2.92:8769` + HTTPS `stream.filmio.my:8443`) și Vite dev — livrare comenzi măsurată live la **`101 ms`** cu **0 invocări Netlify**.
+    - Adăugat fallback cloud `netlify/functions/tv-remote.mjs` cu `@netlify/blobs` (`filmio-remote-v1`) și deduplicare strictă a scrierilor (identic `setJSON` skip verificat prin test unitar).
+  - **Receiver TV & Player Live (`src/hooks/useFilmioRemoteReceiver.ts`, `src/components/tv/VodNativeHlsPlayer.tsx`, `src/views/SmartTvLampaViewCore.tsx`):**
+    - Conectat live `VodNativeHlsPlayer` (`aether:vod-live-snapshot` + `aether:remote-vod-cmd`: seek precis, volum/mut, Skip Intro, selecție subtitrări MKV/online, mărime font `A-/A+`, sincron `-0.5s/+0.5s`, piste audio, aspect ecran) și `SmartTvLampaViewCore` (schimbare sezon/episod, sursă/torrent, pornire VOD/TV Live/Radio/Muzică pe TV, navigare D-Pad, tastatură căutare TV, schimbare profil).
+  - **Interfață Super Smart Remote `/remote` (`src/views/FilmioRemoteView.tsx`, `src/App.tsx`, `index.html`, `src/index.css`):**
+    - Rută dedicată `https://filmio.my/remote` și `http://192.168.2.92:8769/remote` în stil Apple HIG 2026 Liquid Glass + Obsidian & Filmio Gold: selector profil (cu PIN), selector dispozitiv live (`LG Smart TV`, `Mac`, `iPad`), card Now Playing cu scrubber live, `Sari peste intro`, deck transport + grid rapid (`Episoade`, `Subtitrări`, `Audio`, `Sursă & Calitate`, `Aspect`, `Oprește`), `Touchpad` cu swipe / `Săgeți` D-Pad + `Tastatură TV`, tab `Continuă & Favorite`, `Caută & Catalog`, și `TV Live / Radio Live / Boxe Hi-Fi (Sonos & Devialet)`.
+    - Verificat live cu Playwright headless pe `iPhone 390×844` și `iPad Landscape 1180×820` (`0` erori consolă, `0` overflow orizontal, input `16px`, ținte tactile `>= 44×44px`).
+- **De ce:** Solicitarea utilizatorului pentru o telecomandă inteligentă dedicată la `filmio.my/remote` din care poate vedea instant ce rulează pe TV LG (sau alt dispozitiv) pe contul selectat și poate controla/schimba conținutul, episoadele, subtitrările, pistele audio, canalele TV și posturile Radio direct de pe telefon.
+- **Fișiere:** `src/utils/remoteControlProtocol.ts`, `src/server/remoteControlServer.ts`, `netlify/functions/tv-remote.mjs`, `src/services/remoteControlClient.ts`, `src/hooks/useFilmioRemoteReceiver.ts`, `src/views/FilmioRemoteView.tsx`, `src/components/tv/VodNativeHlsPlayer.tsx`, `src/views/SmartTvLampaViewCore.tsx`, `src/App.tsx`, `server/stream-server.ts`, `vite.config.ts`, `netlify.toml`, `index.html`, `src/index.css`, `tests/remoteControl.test.ts`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-09 16:40 — Fix redare seriale rusești Kinozal (`Полярный` S1–S6): filtru strict `сезон N`, prioritizare pachete complete `[S04]`/`[S05]`/`[S03]` față de parțiale arhivate moarte, pornire motor P2P cu `fileIdx` exact + watchdog 12s (`seriesEpisodeAvailability.ts`, `filelistServer.ts`, `VodNativeHlsPlayer.tsx`)
+- **Autor:** Antigravity
+- **Ce:**
+  - În `src/utils/seriesEpisodeAvailability.ts` + 2 teste TDD în `tests/seriesEpisodeAvailability.test.ts`:
+    - Adăugat `matchesSeriesSeasonReleaseTitle(releaseTitle, season)`: suportă explicit formatul NNMClub `(сезон 6, серии 1-16 из 16)` și pachetele multi-sezon (`[1-2 сезон]`, `[S01-S04]`) astfel încât `S1` nu mai selectează greșit Sezonul 6.
+    - Adăugat `getSeriesTorrentCompletenessScore()` și `compareSeriesTorrentsForPlayback()`: în aceeași treaptă de calitate (`1080p Full HD`) cu seederi activi (`>= 5`), pachetele complete de sezon (`[S04]`, `[S05]`, `[S03]`, `1-14 из 14`) sunt prioritizate obligatoriu deasupra parțialelor vechi arhivate (`[04x01-02 из 17]`, `[03x01-04 из 16]`, `[05x01-02 из 12]`) care au seederi înghețați/falși în indexul JacRed/Rutor (`2` peer-i reali, `22 KB/s`).
+  - În `src/server/filelistServer.ts`:
+    - Integrat `matchesSeriesSeasonReleaseTitle` și `compareSeriesTorrentsForPlayback` în `fetchKinozalRussianTorrents()` și `/api/filelist/resolve`.
+    - Eliminat scurtcircuitul din `/api/filelist/resolve` (care sărea peste `getOrStartTorrentEngine` pentru magnet-uri multi-episod fără `fileIdx` presetat, întorcând greșit `fileIdx=0` — ex. episodul 5 în loc de episodul 1 pe `S05`/`S06` — și fără failover între candidați).
+    - Adăugat watchdog de pornire `12s` în `/api/filelist/stream` (`[FileList-Stream-StartupStall]`): dacă un torrent mort emite `0` bytes în `12s`, oprește `ffmpeg` și închide curat răspunsul pentru failover instant.
+  - În `src/components/tv/VodNativeHlsPlayer.tsx`: redus timeout-ul primului chunk la `11.5s` și declanșat failover imediat (`onStreamError()`) pe `EOF` cu `0` bytes (fără 2 reîncercări inutile pe același torrent mort).
+- **De ce:** La redarea serialului rusesc `Полярный` din Kinozal, `/api/filelist/resolve` alegea vechiul torrent parțial arhivat `Полярный [04x01-02 из 17]` (`id=-893200724`, doar 2 peer-i reali / `22 KB/s`, `0 bytes` în `18s`) peste pachetul complet `Полярный [S04]` (`73 ms TTFB`, `4.6 Mbps`), iar la `S1` alegea Sezonul 6.
+- **Fișiere:** `src/utils/seriesEpisodeAvailability.ts`, `src/server/filelistServer.ts`, `src/components/tv/VodNativeHlsPlayer.tsx`, `tests/seriesEpisodeAvailability.test.ts`, `.agents/CHANGELOG.md`
+
+---
+
 ### 2026-12-09 12:48 — Radio Live: afișare „Cine cântă” pe TOATE posturile + eliminare 100% reclame pre-roll la posturile rusești (`radio-meta.mjs`, `radioStreamRules.ts`, `tv-proxy.mjs`, `useAudioPlayer.ts`, `SmartTvCatalogSections.tsx`, `useRadioStore.ts`, `radioBrowserApi.ts`)
 - **Autor:** Antigravity
 - **Ce:**
@@ -2648,536 +2951,4 @@ Acest fișier ține evidența tuturor modificărilor făcute în proiect, indife
 - **Ce s-a făcut:**
   1. **Izolare atomică și completă a progresului între profiluri (`src/views/SmartTvLampaViewCore.tsx`, `src/components/tv/CrossDeviceHandoffModal.tsx`)**:
      - Creat ref atomic `handleSelectProfileRef` conectat direct la evenimentele `aether:active-profile-changed` și `storage` (`aether_smart_tv_active_profile_v1`). La orice schimbare de profil, se reîncarcă instant `loadWatchProgressMap(nextId)`, `loadSavedVodItems(nextId)`, `loadSmartTvSettings(nextId)` și se actualizează atât state-ul React cât și `watchProgressMapRef.current` și `tvSettingsRef.current`.
-     - În `CrossDeviceHandoffModal.tsx`, la crearea unui profil nou (`editingProfileId === 'NEW'`), se inițializează obligatoriu chei goale `{}` și `[]` în `localStorage` și se trimite POST cu `{}` și `[]` către `/api/tv-progress` și `/api/tv-saved`, garantând că profilul nou pornește 100% curat fără a moșteni istoricul de 45 de filme/seriale al lui JEKA (`p1`).
-     - În `applyRemoteProgress` și `syncProgressAndSaved`, s-a eliminat fuziunea oarbă din `prev` (care reținea istoricul profilului anterior) și s-au adăugat gărzi stricte `if (activeProfileId !== targetProfileId) return;`, fuzionând exclusiv în `loadWatchProgressMap(targetProfileId)` pentru a preveni orice contaminare asincronă.
-  2. **Forțare exclusivă a Playerului Nativ `<VodNativeHlsPlayer>` și eliminare totală a iframe-urilor rusești (`src/views/SmartTvLampaViewCore.tsx`, `src/views/smartTvLampaHelpers.ts`)**:
-     - `activeServer` se inițializează acum direct cu `filelist_torrent` când `defaultVodServer === 'auto_best'`, eliminând forțarea pe `kinogram_hls`.
-     - În `handleSelectVodItem` și rezolvarea stream-urilor, pentru orice titlu străin (`!isRussianVodItem`), `activeServer` rămâne fixat pe `filelist_torrent` și nu mai este retrogradat la `kinogram_hls` în caz de eroare sau căutare întârziată.
-     - În `smartTvLampaHelpers.ts` (`buildVodEmbedUrl`), este complet interzisă returnarea `https://api.namy.ws/embed/` pentru orice titlu străin sau server `filelist_torrent`.
-     - În arborele de render TV, eliminat complet fallback-ul la `<iframe>` pentru filme și seriale străine (`isCurrentVodForeign`): stream-ul pornește exclusiv în `<VodNativeHlsPlayer>` (cu audio original în engleză, controale OSD proprii și căutare/atașare automată de subtitrări românești prin `autoResolveAndFetchBestRoRuSubtitle`), iar dacă serverul local este în curs de conectare, se afișează loader-ul nativ sau cardul de reîncercare S1/S2/S3, NICIODATĂ un player web extern străin.
-  3. **Auto-conectare LAN prioritară către serverul Mac (`src/services/deviceContinuityService.ts`)**:
-     - Reordonată lista `LOCAL_CANDIDATE_BRIDGE_ORIGINS` punând pe prima poziție IP-ul LAN direct (`http://192.168.101.87:8769` și `http://192.168.2.57:8769`) înaintea `localhost` (care pe televizoarele Sony / LG nu găsește serverul).
-     - `getFileListServerBase()` și `isLocalHomeServer()` detectează imediat originea LAN stocată sau prima opțiune din listă, permițând televizoarelor să acceseze direct motorul P2P FileList chiar și la accesarea `https://filmio.my`.
-  4. **Protecție 100% pentru LG webOS OLED TV**:
-     - Toate modificările respectă scalarea nativă 1080p, raportul de zoom hardware 21:9 Cinema și setările MSE/HLS pentru ecranele LG OLED.
-- **Fișiere:** `src/views/SmartTvLampaViewCore.tsx`, `src/components/tv/CrossDeviceHandoffModal.tsx`, `src/views/smartTvLampaHelpers.ts`, `src/services/deviceContinuityService.ts`, `.agents/CHANGELOG.md`
-
----
-
-### 2026-11-14 23:10 — Rezolvare definitivă Sony Bravia KD-85X80L: carduri redimensionate proporțional la 8-10 pe rând, auto-descoperire punte LAN Home Server (`192.168.101.87:8769`), blocare totală iEdem rusesc pe seriale străine & garantare radio RMC Hits pe profilul JEKA
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  1. **Redimensionare proporțională carduri și grile TV (`src/index.css`)**:
-     - Înlocuit valorile statice în pixeli (`minmax(175px/185px/240px, 1fr)`) cu valori responsive în `rem` (`minmax(11rem, 1fr)` și `minmax(15rem, 1fr)`) pentru `html.smart-tv-mode` și `html.smart-tv-sub1080`, plus media-query dedicat pentru viewport TV landscape `<= 1400px`.
-     - Pe Sony Bravia 85" (unde Android WebView raportează `960×540`), cardurile nu se mai lățesc la 25% din ecran (3-4 carduri gigante); acum încap 8-10 carduri pe rând, exact ca pe un ecran nativ 1080p.
-  2. **Auto-descoperire punte LAN Home Server FileList (`src/services/deviceContinuityService.ts`)**:
-     - Adăugată lista de candidați LAN `LOCAL_CANDIDATE_BRIDGE_ORIGINS` (`http://localhost:8769`, `http://192.168.101.87:8769`, `http://127.0.0.1:8769`).
-     - Pe Sony TV (unde `localhost` este televizorul însuși), `probeLocalBridge` testează în paralel originea LAN a Mac-ului (`http://192.168.101.87:8769`), reține originea câștigătoare în `activeBridgeOrigin` și `sessionStorage`, deblocând accesul la playerul FileList torrent P2P chiar și atunci când TV-ul accesează `https://filmio.my`.
-  3. **Blocare totală stream iEdem rusesc pe seriale străine (`src/views/SmartTvLampaViewCore.tsx`)**:
-     - În `fetchIedemItemDetail` (`detail.type === 'multistream'`), adăugat gardul `if (!isEarlyRuIedem)`: pentru orice serial străin (Netflix, HBO, Hollywood), stream-ul rusesc iEdem nu este niciodată setat ca `hlsUrl` sau `audioNames: ['Русский (iEdem VIP)']`, păstrând doar lista de sezoane/episoade pentru navigație și lăsând activ playerul FileList cu audio original.
-  4. **Garantare Radio RMC Hits pe profilul JEKA (`src/store/useRadioStore.ts`)**:
-     - Inclus `RMC_HITS_STATION` direct în `DEFAULT_SMART_FAVORITE_RADIO_STATIONS`.
-     - La încărcarea sau comutarea pe profilul `p1` (JEKA), dacă `RMC Hits` lipsea din `localStorage`, este adăugat automat la începutul listei de favorite, salvat local și sincronizat pe serverul remote.
-- **Fișiere:** `src/index.css`, `src/services/deviceContinuityService.ts`, `src/views/SmartTvLampaViewCore.tsx`, `src/store/useRadioStore.ts`, `.agents/CHANGELOG.md`
-
----
-
-### 2026-11-14 22:50 — Eliminare definitivă și totală a surselor și pistelor rusești pentru toate filmele și serialele străine (Netflix, HBO, Hollywood — ex. The Gentlemen) & Compatibilitate completă Sony Bravia KD-85X80L (Google TV)
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  1. **Detecție exactă și scalare nativă pentru modelul Sony Bravia KD-85X80L (`index.html`, `src/utils/mediaSessionManager.ts`, `src/server/filelistServer.ts`)**:
-     - Adăugat pattern-ul explicit `KD-[0-9]{2}[A-Z0-9]*` (inclusiv `KD-85X80L`, seria X80L/X85L/X90L/XR/XBR/K), eliminând dependența de string-ul generic „BRAVIA” sau „Sony”.
-     - Relaxat gardul de aspect ratio pe Android TV la `aspect >= 1.5` fără constrângere pe `maxTouchPoints`, garantând activarea `smart-tv-mode`, scalarea automată a font-ului root la 8px (eliminând iconițele gigantice cauzate de viewport-ul Android WebView `960×540`) și plafonarea automată la 1080p Level 4.1 pe `/api/filelist/stream` pentru a preveni ecranul negru al decodorului hardware MediaTek X1.
-  2. **Corecție critică clasificare filme/seriale rusești vs. străine (`src/views/smartTvLampaHelpers.ts`)**:
-     - Eliminat bug-ul major din `isRussianVodItem` care returna `true` automat pentru orice element cu `iedemFid` sau `id.startsWith('iedem_')`, ceea ce clasifica eronat seriale străine celebre (ex. *The Gentlemen*, seriale Netflix) ca fiind rusești și forța surse Kinozal/VK și pista audio rusă.
-     - Acum `isRussianVodItem` verifică țara (`country` non-rusă), titlul original în caractere latine (`nameOriginal` cu `/[a-zA-Z]{2,}/`) și `tt...` (IMDb), garantând că toate producțiile internaționale sunt clasificate 100% ca `isForeignVod = true`.
-  2. **Eliminare surse rusești pe filme/seriale străine (`src/views/SmartTvLampaViewCore.tsx`)**:
-     - În `SmartTvLampaViewCore.tsx`, blocată inițializarea `resolvedDirectStream` cu `Русский (iEdem VIP)` pentru titluri străine (`isEarlyRuIedem` guard).
-     - În `earlyFlParams`, trimis `ru: '0'` când titlul este străin (căutare FileList în loc de Kinozal).
-     - În `syncPreferredVodServer`, pentru titluri străine, este strict interzisă comutarea pe `VK Video` sau dublaje rusești; `filelist_torrent` rămâne activ 100%.
-     - La click pe torrente FileList, adăugat `&orig=${isCurrentVodForeign ? '1' : '0'}` în `streamUrl`.
-     - Ambele instanțe `<VodNativeHlsPlayer>` (FileList și Direct/Kinogram) primesc acum `isForeign={isCurrentVodForeign}` și `preferredAudioLang={effectiveVodAudioPref}`.
-  3. **Pistă Audio Originală garantată pe serverul FileList (`src/server/filelistServer.ts`)**:
-     - În `/api/filelist/resolve`, se așteaptă până la 1500ms `probeTorrentVideoFile` pentru popularea cache-ului real de piste audio.
-     - În `/api/filelist/stream`, `wantOrigAudio` este activat implicit pentru toate torrentele FileList (`id > 0` și `orig !== '0'`).
-     - Dacă `wantOrigAudio` este activ și un parametru `audio=0` accidental indică o pistă rusă în timp ce există o pistă originală (ex. Dual Audio MKV), `safeAudioIdx` ignoră parametrul și selectează obligatoriu pista originală.
-  4. **Pistă Audio Originală garantată în player și proxy HLS (`src/components/tv/VodNativeHlsPlayer.tsx`, `vite.config.ts`, `netlify/functions/tv-proxy.mjs`, `src/services/subtitleSearchService.ts`)**:
-     - În `subtitleSearchService.ts`, adăugată Prioritatea 5 (orice pistă non-rusă/non-ucraineană) în `findExplicitOriginalAudioTrackIndex`.
-     - În `VodNativeHlsPlayer.tsx`, `forcedAudioIdx` se inițializează cu `-1` (nu mai forțează `audio=0`), iar la pornirea stream-ului FileList și tv-proxy se adaugă `orig=1` fără parametru `audio=` forțat.
-     - În `vite.config.ts` și `netlify/functions/tv-proxy.mjs`, parametrul `orig=1` este propagat pe toate playlist-urile copil și blochează `useExplicitAudioIdx`, promovând automat pista audio originală la `DEFAULT=YES AUTOSELECT=YES` și retrogradând dublajele ruse la `DEFAULT=NO AUTOSELECT=NO`.
-  5. **MediatecaView (`src/views/MediatecaView.tsx`)**:
-     - Transmis `isForeign={!isRussianVodItem(activeVodItem)}` și `preferredAudioLang="original"` în `<VodNativeHlsPlayer>`.
-- **Fișiere:** `src/views/smartTvLampaHelpers.ts`, `src/views/SmartTvLampaViewCore.tsx`, `src/server/filelistServer.ts`, `src/components/tv/VodNativeHlsPlayer.tsx`, `src/services/subtitleSearchService.ts`, `src/views/MediatecaView.tsx`, `vite.config.ts`, `netlify/functions/tv-proxy.mjs`, `.agents/CHANGELOG.md`
-
-### 2026-11-14 22:30 — Remediere completă TV Sony Bravia 80" / Android TV / Google TV: scalare corectă iconițe & UI 1080p (eliminare iconițe gigante la viewport `960×540`) și remediere ecran negru „doar sunet, fără video” pe toate sursele
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  1. **Scalare nativă `1920×1080` pentru Sony Bravia 80" / Android TV / Google TV (`index.html`, `src/index.css`, `src/utils/mediaSessionManager.ts`, `src/views/SmartTvLampaViewCore.tsx`, `src/components/tv/VodNativeHlsPlayer.tsx`, `src/components/tv/TvPlayerModal.tsx`)**:
-     - Browserele și WebView-urile de pe Sony Bravia / Android TV / Google TV raportează un viewport CSS de **`960×540`** (`dpr=2/4`) sau `1280×720`, ceea ce făcea toate iconițele și butoanele de **2× mai mari** pe diagonala de 80 inch și declanșa eronat modul de telefon mobil (`isMobilePhone = true` din cauza `/Android/i` fără `Mobile` și `540 < 600`).
-     - S-a adăugat detecția completă `isSmartTvDevice()` / `isMobilePhoneDevice()` (pentru `BRAVIA`, `Sony`, `Android TV`, `GoogleTV`, `AFT*`, `SHIELD`, `TV Bro`, `BrowseHere`, `Vewd`, `VIDAA`, `HbbTV`, plus Android landscape `16:9` fără `Mobile`), setarea dinamică `<meta name="viewport" content="width=1920, initial-scale=0.5...">` în `index.html` și scalarea proporțională automată a `html` `font-size` (`smart-tv-sub1080`) dacă WebView-ul TV blochează `innerWidth < 1680px` (fără `zoom`/`transform` pe `<video>`).
-  2. **Eliminare completă „Doar sunet, fără imagine (ecran negru)” pe Sony TV / Android TV pe toate cele 4 motoare video (`src/components/tv/VodNativeHlsPlayer.tsx`, `src/server/filelistServer.ts`, `netlify/functions/vod-stream.mjs`, `src/components/tv/TvPlayerModal.tsx`)**:
-     - **FileList / Kinozal 4K (`/api/filelist/stream`)**: Decodoarele hardware H.264 (`avc1`) MediaTek de pe Sony Bravia acceptă maxim `1920×1080` (Level 4.1/4.2) pentru H.264 (4K fiind decodat hardware doar în HEVC/VP9); anterior, stream-ul 4K H.264 Level 5.1 (`avc1.640033`) era trimis într-un `SourceBuffer` `avc1.640028`, făcând Android `MediaCodec` să redea doar sunetul AAC cu ecran negru. Acum Smart TV-urile primesc automat `&maxw=1920` (`1920×1080` High@L4.1 `yuv420p` 8-bit, inclusiv pentru torrente 4K H.264 sau 10-bit).
-     - **Kinogram DASH WebM VP9**: Blocat `dash.js` (`vp09`) pe Sony Bravia / Android TV (`isHardwareSmartTv = true`), rutând direct pe H.264 HLS (`hlsUrl`).
-     - **iEdem VIP 4K HEVC-in-TS & HLS Level Filtering**: În `vod-stream.mjs`, pentru browsere MSE / Smart TV (unde `hls.js` `TSDemuxer` nu decodează HEVC `0x24` în `.ts` și redă doar sunetul AAC), se selectează automat varianta `1080p Full HD` H.264 (`fhd`); în `VodNativeHlsPlayer.tsx` (`MANIFEST_PARSED`) sunt filtrate nivelurile cu codec video nesuportat de `MediaSource.isTypeSupported` + s-a adăugat rutarea corectă a playlist-urilor VK HLS (`ct=6`) prin `hls.js` și un **Watchdog Auto-Healing Audio-Only** (`videoWidth === 0` la `currentTime > 2.2s` -> comutare automată pe `1080p` H.264).
-  3. **Service Worker actualizat la `aether-radio-v17` (`public/sw.js`)** și `.tv-radio-favs*.json` adăugat în `.gitignore`.
-- **Fișiere:** `index.html`, `src/index.css`, `src/utils/mediaSessionManager.ts`, `src/components/tv/VodNativeHlsPlayer.tsx`, `src/components/tv/TvPlayerModal.tsx`, `src/views/SmartTvLampaViewCore.tsx`, `src/server/filelistServer.ts`, `netlify/functions/vod-stream.mjs`, `public/sw.js`, `.gitignore`, `.agents/CHANGELOG.md`
-
-### 2026-11-14 19:56 — Restaurare completă `SmartTvLampaViewCore.tsx` după trunchierea preview-ului IDE (`... [truncated for diff preview]`) și curățare chei duplicate din acceptarea parțială diff
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  1. **Restaurare 100% integrală `src/views/SmartTvLampaViewCore.tsx` (16.314 linii)**:
-     - Eliminată linia trunchiată `... [truncated for diff preview]` generată la salvarea preview-ului IDE pentru fișiere >512 KB și restaurată integral secțiunea finală a componentei (inclusiv toate modificările pentru Audio Original, Modul Auto GLE `/car` și motorul audio persistent).
-  2. **Curățare artefacte de merge parțial în `src/views/MediatecaView.tsx` și `src/views/smartTvLampaHelpers.ts`**:
-     - Eliminat blocul `<div>` neînchis din `MediatecaView.tsx` și cheile duplicate `label`/`desc` din `SMART_TV_SERVER_OPTIONS` (`smartTvLampaHelpers.ts`).
-- **Fișiere:** `src/views/SmartTvLampaViewCore.tsx`, `src/views/MediatecaView.tsx`, `src/views/smartTvLampaHelpers.ts`, `.agents/CHANGELOG.md`
-
-### 2026-11-14 19:15 — Rutare strictă Surse VOD (`FileList.io` Străine/RO • `Kinozal VIP` Filme/Seriale RU • `VK Video + Kinozal` Emisiuni RU, zero `VK Video` pe filme/seriale străine ex. `The Gentlemen`), Persistență Garantată Favorite Radio pe Profil (`JEKA` / `RMC Hits`) și Căutare Radio Globală pe Toate Țările cu Top Rating & Grupare pe Țări
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  1. **Rutare strictă pe 3 categorii a surselor VOD + Eliminare completă `VK Video` pentru filme/seriale străine și filme/seriale rusești (`netlify/functions/vod-stream.mjs`, `src/server/filelistServer.ts`, `src/views/SmartTvLampaViewCore.tsx`, `src/views/MediatecaView.tsx`)**:
-     - Eliminat definitiv fallback-ul `resolveFromVkVideoSearch` pentru filme/seriale non-emisiuni din `vod-stream.mjs` și adăugat gardul `!forceForeign` (`ru=0`) pe `matchedVkShow`, `matchedRutubeShow`, `isRuTvShowQuery` și `resolveFromIedemVip`. Astfel:
-       - **Filme & Seriale Străine / Românești (`ru=0`)**: Sursa #1 obligatorie **`FileList.io`** (`filelist_torrent`, Audio Original prioritar), cu fallback exclusiv pe stream multi-audio HLS (`Kinogram` / RO Cloud HLS în afara rețelei de acasă) — **niciodată `VK Video`, `Kinozal` sau `iEdem VIP`**.
-       - **Filme & Seriale Rusești (`ru=1`, non-emisiuni)**: Sursa #1 obligatorie **`Kinozal VIP`** (`filelist_torrent`), cu fallback pe `iEdem VIP` / `Kinogram` — **niciodată `VK Video`**.
-       - **Emisiuni Rusești (`ТВ-Шоу`)**: **`VK Video` (`VK Видео Direct`)** #1 și **`Kinozal VIP`** #2.
-     - În `src/server/filelistServer.ts`, parametrul explicit `ru=0|1` are acum prioritate absolută față de testul chirilic pe `q`, blocând interogarea Kinozal pe titluri străine și interogarea FileList pe titluri rusești.
-     - În `SmartTvLampaViewCore.tsx`, rezolvarea `FileList.io` + Direct Stream + Cinemeta pornește acum și când cardul Kinopoisk (`kp_*`, ex. `The Gentlemen` `kp_1435343`) are `imdbId: null`, folosind `nameOriginal` (`"The Gentlemen"`) + căutare automată Cinemeta pentru `tt...`, iar sezoanele/episoadele inexistente rămase din vechiul progres poluat (ex. `S2:E6` pe un serial cu un singur sezon) sunt auto-corectate instant la `S1:E1`.
-  2. **Persistență permanentă și sincronizare Cloud + Home Server pe profil pentru Favorite Radio — `RMC Hits` pe profilul `JEKA` (`p1`) (`src/store/useRadioStore.ts`, `netlify/functions/tv-sync.mjs`, `vite.config.ts`, `netlify.toml`, `src/views/SmartTvLampaViewCore.tsx`)**:
-     - Identificată și rezolvată cauza dispariției postului **`RMC Hits`** din Favorite: cheia comună `aether-radio-storage` conținea peste 1.200 canale `customTvChannels` și atingea limita de 5 MB `QuotaExceededError` în `localStorage`, pierzând silențios salvările `toggleFavorite`.
-     - Favoritele Radio sunt acum salvate într-o cheie dedicată ultra-rapidă per profil (`aether_radio_favorites_v2_${profileId}` cu protecție anti-quota), sincronizate bidirecțional prin `/api/tv-radio-favorites?profileId=...` (fișier `.tv-radio-favs-${profileId}.json` pe Home Server `:8769` + Netlify Cloud `tv-sync.mjs` cu rezoluție după `updatedAt`) între LG TV, iPhone Safari, iPhone PWA, Mac și Mercedes GLE `/car`, având **`RMC Hits`** (`https://icy.unitedradio.it/rmcweb001`) pre-restaurat și verificat live pe profilul **`JEKA` (`p1`)**.
-  3. **Căutare Radio Globală peste TOATE Țările (fără blocare în `FAV` sau într-o singură țară), ordonată după Top Rating și organizată pe Țări (`src/services/radioBrowserApi.ts`, `src/components/tv/SmartTvCatalogSections.tsx`, `src/views/smartTvLampaHelpers.ts`, `src/hooks/useStations.ts`)**:
-     - Când utilizatorul tastează în căutarea Radio (chiar dacă secțiunea s-a deschis pe `FAV` sau pe orice țară), căutarea rulează automat **global în toate țările lumii** (`🌍 Toate Țările` implicit), cu suport pentru abrevieri (`RMC` -> `Radio Monte Carlo` / `RMC Hits`), ordonare după **Top Rating (`votes` + `clickcount` + relevanță)**, raft dedicat **`★ Top Rating Global`** sus și secțiuni grupate **pe Țări** (ordonate după cel mai mare rating), plus butoane rapide de filtrare pe țară.
-  4. **Service Worker curățat și actualizat la `aether-radio-v16` (`public/sw.js`)**.
-- **Fișiere:** `netlify/functions/vod-stream.mjs`, `netlify/functions/tv-sync.mjs`, `netlify.toml`, `vite.config.ts`, `src/server/filelistServer.ts`, `src/store/useRadioStore.ts`, `src/services/radioBrowserApi.ts`, `src/hooks/useStations.ts`, `src/views/smartTvLampaHelpers.ts`, `src/components/tv/SmartTvCatalogSections.tsx`, `src/views/SmartTvLampaViewCore.tsx`, `src/views/MediatecaView.tsx`, `public/sw.js`, `.agents/CHANGELOG.md`
-
-### 2026-11-14 13:22 — Prioritizare strictă și garantată a Pistei Audio Originale pentru TOATE filmele și serialele non-rusești (Engleză, Franceză, Spaniolă, Coreeană, Japoneză, Germană, Italiană, Română etc. — ex. `The Gentlemen`) pe toate sursele
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  1. **Eliminare suprascriere greșită cu `iEdem VIP` (dublat exclusiv în rusă) pe cardurile Kinopoisk (`kp_*`) și filmele/miniserialele străine (`netlify/functions/vod-stream.mjs`, `vite.config.ts`, `src/services/vodStreamClient.ts`)**:
-     - Anterior, deschiderea unui film sau serial străin prin card `kp_*` fără `imdb` inițial (ex. `The Gentlemen` `kp=1435343` / `kp=1143242`) sau cu `cleanSeasons.length <= 1` făcea ca `/api/vod-stream` să considere titlul rusesc (`isRussianNativeQuery = true`) și să suprascrie stream-ul multi-audio Kinogram (`"Eng.Original"`) cu stream-ul `iEdem VIP (4K UHD)` dublat exclusiv în rusă (și etichetat eronat `'Русский / Original (4K UHD)'`).
-     - S-a adăugat `kinogramAudioIndicatesForeignContent(audioNames)` + parametrul explicit `ru=0|1`, s-a eliminat condiția `cleanSeasons.length <= 1` din suprascrierea iEdem și s-au redenumit etichetele `iEdem VIP` în `'Русский (iEdem VIP • 4K UHD)'` / `'Русский (iEdem VIP • 1080p)'`.
-  2. **Detecție completă Audio Original pentru TOATE limbile străine (nu doar Engleză) și separare `findExplicitOriginalAudioTrackIndex` (`src/services/subtitleSearchService.ts`, `netlify/functions/tv-proxy.mjs`, `vite.config.ts`, `src/views/smartTvLampaHelpers.ts`)**:
-     - Extinsă detecția pistei originale în `subtitleSearchService.ts`, `tv-proxy.mjs` și `vite.config.ts` pentru toate limbile non-rusești/non-ucrainene (`en/eng`, `ro/ron`, `fr/fra`, `es/spa`, `de/deu`, `it/ita`, `pt/por`, `ko/kor`, `ja/jpn`, `tr/tur`, `zh`, `pl`, `sv`, `da`, `no`, `fi`, `nl`, `cs`, `hu`, `el`, `hi`, `ar`, `th`, plus etichetele chirilice `француз`, `испанск`, `немецк`, `итальян`, `корейск`, `японск`, `турецк`, `румынск` etc.) și adăugat filtrul `GROUP-ID="failover-"` și în `tv-proxy.mjs`.
-     - În `isRussianVodItem` (`smartTvLampaHelpers.ts`), verificarea `country` și `nameOriginal` non-chirilic are acum prioritate înaintea `iedem_*` / `kp_*`, recunoscând corect toate cele 190+ țări non-rusești.
-  3. **Eliminare `forcedAudioIdx = 0` implicit, ordonare corectă DASH `<AdaptationSet>` (`ru0..ru9`), pre-selecție HLS înainte de `startLoad()` și protecție împotriva poluării preferinței globale (`src/components/tv/VodNativeHlsPlayer.tsx`, `src/components/tv/TvPlayerModal.tsx`, `src/views/SmartTvLampaViewCore.tsx`, `src/views/MediatecaView.tsx`)**:
-     - `forcedAudioIdx` pornește acum de la `-1` (nu `0`), eliminând trimiterea forțată `&audioIdx=0` (`rus0` dublat în rusă) către `/api/tv-proxy`; `hls.audioTrack` este setat pe pista originală încă din `MANIFEST_PARSED` înainte de `hls.startLoad(...)`; în DASH (`dashjs`), pistele audio sunt ordonate după sufixul numeric `trk.lang` (`ru0..ru9`) astfel încât `"Eng.Original"` selectează exact pista originală și nu dublajul rusesc cu `AdaptationSet@id` amestecat.
-     - Pentru orice film sau serial non-rusesc (`isCurrentVodForeign`), `effectiveVodAudioPref` impune întotdeauna `'original'` (sau `'ro'` cu fallback pe `'original'`), indiferent dacă în trecut pe un canal TV Live sau alt titlu a fost schimbată pista audio, iar `<VodNativeHlsPlayer>` primește `key` unic per titlu/episod/sursă.
-  4. **Selecție automată pistă originală pe torrente MKV Dual-Audio `[RUS, ENG]` (`src/server/filelistServer.ts`)**:
-     - Corectat `probeTorrentVideoFile` astfel încât prefixul `'ORIGINAL • '` nu mai este pus orb pe Track `0` (`RUS` dublat), ci pe pista originală non-RU, iar `/api/filelist/stream` cu `orig=1` alege automat pista originală la remuxare.
-  5. **Service Worker actualizat la `aether-radio-v15` (`public/sw.js`)**.
-- **Fișiere:** `netlify/functions/vod-stream.mjs`, `netlify/functions/tv-proxy.mjs`, `vite.config.ts`, `src/services/subtitleSearchService.ts`, `src/services/vodStreamClient.ts`, `src/views/smartTvLampaHelpers.ts`, `src/server/filelistServer.ts`, `src/components/tv/TvPlayerModal.tsx`, `src/components/tv/VodNativeHlsPlayer.tsx`, `src/views/SmartTvLampaViewCore.tsx`, `src/views/MediatecaView.tsx`, `public/sw.js`, `.agents/CHANGELOG.md`
-
-### 2026-11-14 12:38 — Ecran de pornire curat exclusiv cu iconița animată Filmio (fără mesaje tehnice, fără OSD peste încărcare și fără nume de conturi `jeka7ro` / `popescu20210` în UI)
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  1. **Componentă unificată `<FilmioStartupLoader />` (`src/components/common/FilmioStartupLoader.tsx`)**:
-     - Creată componentă vector cu iconița oficială Filmio (`F + ▶` și inelul luminos rotativ pe fundal `#000000` negru pur) și **0 text** pe ecran.
-  2. **Eliminare mesaje tehnice de pornire și pornire directă curată pe tot conținutul (`src/views/SmartTvLampaViewCore.tsx`, `src/components/tv/VodNativeHlsPlayer.tsx`, `src/components/tv/TvPlayerModal.tsx`, `src/views/MediatecaView.tsx`)**:
-     - Înlocuite toate ecranele de încărcare cu text (`"Pornire stream live din FileList.io (jeka7ro)..."`, `"Pornire automată Full Mode HD pentru Smart TV..."`, `"Pornire automată stream HD (Fără reclame)..."`, `"Se încarcă filmul din memoria Offline..."`, `"Pornire automată stream HD (Audio RU / Original)..."`, `"Se încarcă..."` la TV Live) exclusiv cu `<FilmioStartupLoader />`.
-     - La apăsarea pe Play la orice film, serial, emisiune, clip sau canal TV, bara OSD și fundalul estompat sunt ascunse pe durata încărcării, astfel încât apare **doar iconița Filmio pe negru**, după care conținutul pornește direct pe tot ecranul curat (controalele apărând doar când utilizatorul mișcă mouse-ul, atinge ecranul sau apasă pe telecomandă).
-  3. **Eliminare nume de conturi personale din interfața vizibilă altor persoane/profiluri (`src/components/tv/IedemMediatekaSection.tsx`, `src/components/tv/SmartTvCatalogSections.tsx`, `src/views/smartTvLampaHelpers.ts`)**:
-     - Eliminate toate afișările `jeka7ro` și `popescu20210` din UI-ul aplicației (păstrate strict intern în backend-ul `src/server/filelistServer.ts`), plus curățat textul `← Ieșire Full Mode (Back / Esc)` în `← Înapoi` pe TV Live.
-  4. **Service Worker actualizat la `aether-radio-v14` (`public/sw.js`)**.
-- **Fișiere:** `src/components/common/FilmioStartupLoader.tsx`, `src/views/SmartTvLampaViewCore.tsx`, `src/components/tv/VodNativeHlsPlayer.tsx`, `src/components/tv/TvPlayerModal.tsx`, `src/views/MediatecaView.tsx`, `src/components/tv/IedemMediatekaSection.tsx`, `src/components/tv/SmartTvCatalogSections.tsx`, `src/views/smartTvLampaHelpers.ts`, `public/sw.js`, `.agents/CHANGELOG.md`
-
-### 2026-11-14 12:06 — Remediere intrare în Standby / Screensaver pe televizorul LG OLED (`webOS`) în timpul redării serialelor (`MobLand`) și optimizare hardware `21:9` + `WakeLock` + Fullscreen Idempotent
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  1. **Eliminare bug `requestTvFullscreen()` care scotea televizorul din Fullscreen Nativ la pornirea / schimbarea episodului (`src/views/SmartTvLampaViewCore.tsx`, `src/utils/mediaSessionManager.ts`, `src/components/tv/VodNativeHlsPlayer.tsx`, `src/components/tv/TvPlayerModal.tsx`)**:
-     - `requestTvFullscreen()` era o funcție de tip *toggle* (`if (doc.fullscreenElement) doc.exitFullscreen()`), dar era apelată automat și în handlerele de pornire a redării (`handleStartVodPlayback`, `handleOpenVod`, `handlePlayYouTubeVideo`, `handleSelectTorrent`). Când televizorul LG se afla deja în Fullscreen Nativ, pornirea episodului următor sau selectarea unui torrent ieșea din Fullscreen Nativ (`document.fullscreenElement === null`), motiv pentru care `WebAppManager` pe LG webOS nu mai vedea redare video nativă fullscreen și declanșa screensaver-ul / standby-ul OLED după ~30–40 minute fără apăsări pe telecomandă.
-     - S-a separat `ensureTvFullscreen()` / `ensureNativeDocumentFullscreen()` (strict **idempotent** — intră în fullscreen pe `document.documentElement` și **nu iese niciodată** dacă e deja în fullscreen) de `requestTvFullscreen()` (păstrat doar pentru click manual pe butonul Fullscreen).
-     - Fullscreen-ul nativ este cerut acum pe `document.documentElement` (nu pe `playerBoxRef`), astfel încât nu se pierde la tranzițiile dintre episoade (`S2E5 -> S2E6 -> S2E7` / `isFileListStreamLoading`), iar prin `onClickCapture` / `onKeyDownCapture` în player pe Smart TV se re-activează automat Fullscreen-ul nativ la orice click cu pointerul Magic Remote pe `<video>` sau tastă `OK`/săgeată dacă tasta `Back` l-a închis anterior (înainte ca `e.stopPropagation()` de pe `<video>` să oprească evenimentul).
-  2. **Mod `21:9` (`Zoom Cinema`) 100% compatibil cu planul video hardware LG OLED SVP — fără `transform: scale(1.16)` pe `<video>` (`src/index.css`, `src/utils/mediaSessionManager.ts`, `src/components/tv/VodNativeHlsPlayer.tsx`, `src/components/tv/TvPlayerModal.tsx`)**:
-     - S-au eliminat `scale-[1.16]` (`transform: scale(1.16)`) și `transition-transform` de pe elementul `<video>`, care măreau bounding-box-ul video la `2227×1253` în afara ecranului `1920×1080` și scoteau `<video>` de pe planul hardware SVP pe LG webOS (anulând protecția nativă anti-screensaver `video-guard`).
-     - S-au introdus clasele `.vod-fit-cinema-x` / `.vod-fit-cinema-y` / `.vod-fit-cinema-xy` bazate pe `object-view-box: inset(6.9%)` (`resolveCinemaFitClass`), care oferă exact același zoom `1.16x` păstrând `<video>` la exact `100% × 100%` (`1920×1080`) cu `transform: none` (și fallback hardware `object-fit: cover` pe televizoarele webOS mai vechi), plus demontarea imaginii `blur-3xl` din spatele `<video>` în timpul redării pe Smart TV.
-     - S-a curățat cheia globală veche `aether_video_fit_mode_v1` din `localStorage` astfel încât pe Smart TV / telefon / Mac o sesiune nouă pornește întotdeauna curat în `16:9 Original` (`contain`), păstrând salvarea persistentă între reporniri exclusiv pentru Modul Auto Mercedes GLE (`/car` -> `aether_car_video_fit_mode_v2`).
-  3. **Motor Multi-Strat `Screen Wake Lock` + `PalmSystem.keepAlive` + Auto-Ascundere Garantată OSD după închiderea meniului de subtitrări (`src/utils/mediaSessionManager.ts`, `src/views/SmartTvLampaViewCore.tsx`, `src/components/tv/VodNativeHlsPlayer.tsx`, `src/components/tv/TvPlayerModal.tsx`)**:
-     - Adăugat `acquirePlaybackWakeLock` / `releasePlaybackWakeLock` (`'vod'`, `'vod-session'`, `'tv'`) cu re-achiziție automată la `visibilitychange` și `fullscreenchange`, menținut continuu pe toată sesiunea `isPlayingVod` (inclusiv în secundele de încărcare dintre episoade).
-     - În `wakeVodOsd`, dacă un meniu (`Subtitrări`, `Audio`, `Episoade`) este deschis când expiră timerul de 8s, timerul se re-armează automat la fiecare 3s în loc să se oprească definitiv, garantând ascunderea OSD-ului imediat după selectarea subtitrării.
-  4. **Service Worker actualizat la `aether-radio-v13` (`public/sw.js`)**.
-- **Fișiere:** `src/utils/mediaSessionManager.ts`, `src/index.css`, `src/views/SmartTvLampaViewCore.tsx`, `src/components/tv/VodNativeHlsPlayer.tsx`, `src/components/tv/TvPlayerModal.tsx`, `public/sw.js`, `.agents/CHANGELOG.md`
-
-### 2026-11-13 17:15 — Integrare completă Apple CarPlay `Now Playing` + Comenzi Volan (`MediaSession` unificat Radio, Muzică, TV Live & VOD) + Mod Auto Ultra-Wide Mercedes-Benz GLE 2022 (`1920×720` `8:3` `/car` + Ecran Plin Fără Margini)
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  1. **Manager centralizat `MediaSession` pentru Apple CarPlay `Now Playing`, Ceasurile de Bord GLE & Comenzile de pe Volan (`src/utils/mediaSessionManager.ts`, `src/hooks/useAudioPlayer.ts`, `src/views/SmartTvLampaViewCore.tsx`, `src/components/tv/TvPlayerModal.tsx`, `src/components/tv/VodNativeHlsPlayer.tsx`)**:
-     - S-a eliminat bug-ul prin care `useAudioPlayer.ts` (Radio în repaus) reseta `navigator.mediaSession.metadata = null` și `playbackState = 'none'`, ștergând metadatele active de la Muzică, TV Live sau Filme/Seriale. Acum fiecare motor media (`'radio'`, `'music'`, `'tv'`, `'vod'`) revendică și eliberează sesiunea prin `claimMediaSession` / `releaseMediaSession` fără coliziuni, cu URL-uri absolute `https://` pentru postere/coperți (obligatoriu pentru `MPNowPlayingInfoCenter` pe iOS CarPlay).
-     - **Muzică (`musicAudioRef`)**: Populează complet în CarPlay `Now Playing` titlul piesei, artistul, albumul, coperta `512×512`, bara de progres interactivă (`setPositionState` + `seekto`) și butoanele fizice de pe volan `⏮` (`handlePrevMusicTrack`), `⏭` (`handleNextMusicTrack`), `▶/⏸`, plus `x-webkit-airplay="allow"`.
-     - **TV Live (`TvPlayerModal.tsx`)**: Afișează pe ecranul CarPlay numele postului TV, emisiunea curentă din EPG și sigla canalului, iar butoanele `⏮ / ⏭` de pe volanul GLE schimbă direct canalul TV anterior/următor (`playPreviousTvChannel` / `playNextTvChannel`), plus buton dedicat AirPlay (`webkitShowPlaybackTargetPicker`) și continuitate audio în fundal pe iOS când ecranul telefonului este blocat sau comutat pe Waze.
-     - **Filme, Seriale & Emisiuni VOD (`VodNativeHlsPlayer.tsx`)**: Afișează în CarPlay titlul, `S#:E# • Subtitlu`, posterul, scrubber-ul de timp (`setPositionState` + `seekto`), schimbarea episodului anterior/următor din comenzile de pe volan (`⏮ / ⏭` -> `onPrevEpisode` / `onNextEpisode`, sau `-15s/+15s` la filme) și gardă de continuitate audio iOS la blocarea ecranului.
-  2. **Mod Auto Ultra-Wide dedicat Mercedes-Benz GLE 2022 (`1920×720` `8:3` MBUX 12.3" — ruta `https://filmio.my/car`, `?car=1` și comutator rapid `🚗 Mod Auto`)**:
-     - Adăugată ruta `/car` (`netlify.toml`, `vite.config.ts`, `index.html`, `src/App.tsx`) + auto-detecție pre-paint `html.car-widescreen-mode` pentru ecranele auto `8:3` (`1920×720` / `1280×480`) și buton rapid `🚗 Mod Auto (GLE)` în `<header>` și `<aside>`.
-     - În Modul Auto (`isCarMode`), meniul lateral `<aside>` este pliat implicit ca sertar flotant (eliberând **100% din lățimea de `1920px` fără margini laterale pierdute**), `<header>` afișează o bară cockpit MBUX cu butoane mari pentru șofer (`>= 44×44px`: `Acasă`, `Radio`, `Muzică`, `TV Live`, `Filme`, `Seriale`), iar bannerul Hero este calibrat pe înălțime (`max-h-[245px]`) astfel încât atât Hero-ul, cât și rândul `Continuă vizionarea` sunt complet vizibile simultan în cei `720px` înălțime.
-  3. **Comutator universal Format Video Ultra-Wide (`16:9 Original` / `21:9 Zoom Cinema` / `PLIN 100% Ecran Plin Fără Margini`) + Reparare Buton Fullscreen tăiat pe iPhone Portrait în `VodNativeHlsPlayer.tsx`, `TvPlayerModal.tsx` și `src/index.css`**:
-     - Extins pe toate dispozitivele (`data-vod-aspect-btn`, `data-tv-aspect-btn`, `data-tv-fullmode-aspect-btn` + gest pinch-to-zoom) și activat automat pe **`PLIN` (`object-cover object-[50%_28%]`)** în Modul Auto GLE, umplând întregul display de `12.3"` (`1920×720`) fără bare negre laterale și păstrând încadrarea fețelor și subtitrările vizibile.
-     - **Reparare buton Fullscreen (`⤢`) tăiat și ieșit din dock-ul de jos pe iPhone Portrait (`media_1794583799318_879f6f48.png`)**:
-       - S-a restricționat regula CSS `margin-right: 8px` de pe `[data-vod-bottom-row="true"] > div > button` din `src/index.css` strict la `html.no-flex-gap` (televizoare vechi `Chromium < 84`), eliminând dublarea spațierii (`gap-1` + `8px` = `12px` între fiecare buton = `+72px` overflow) care împingea butonul albastru `Fullscreen (⤢)` în afara chenarului rotunjit și îl tăia pe jumătate la marginea dreaptă a ecranului pe iPhone.
-       - În modul **Portrait pe iPhone** (`isNarrowPortraitMobile`), butoanele `Format Ecran` și `AirPlay` sunt afișate curat în colțul dreapta-sus (aliniate cu `← Înapoi`), iar în dock-ul de jos rămân toate controalele principale (`▶/⏸`, `-15s`, `+15s`, `Episoade`, `🎥 Sursă`, `💬 Subtitrări`, `🔊 Audio`, `⤢ Ecran Complet` / `⤡ Ieșire`) **100% în interiorul chenarului rotunjit** chiar și pe ecrane înguste de `360px`–`402px`, fără auto-focus alb forțat pe touch.
-     - **Buton `⤢ Full Screen` pe toate controalele (Desktop/Mac + Mobil + Auto) și buton `↗ Deschide în Fereastră Full` (`SmartTvLampaViewCore.tsx`, `VodNativeHlsPlayer.tsx`)**:
-       - S-a activat butonul albastru `⤢ Ecran Complet` (`data-vod-fullscreen-btn="true"`) direct pe bara de controale de jos a playerului video și pe Desktop/Mac (`!isMobilePhone`), plus dublu-click pe video pentru Full Screen.
-       - În `<header>` s-a adăugat butonul `↗ Deschide în Fereastră Full` (`data-header-app-window-btn="true"`, care instalează PWA sau deschide aplicația într-o fereastră separată pe tot ecranul fără tab-urile și bara de marcaje Chrome) lângă butonul îmbunătățit `⤢ Ecran Complet 100%` (`data-header-fullscreen-btn="true"`).
-  4. **Service Worker actualizat la `aether-radio-v12` (`public/sw.js`)**.
-- **Fișiere:** `src/utils/mediaSessionManager.ts`, `src/hooks/useAudioPlayer.ts`, `src/views/SmartTvLampaViewCore.tsx`, `src/components/tv/VodNativeHlsPlayer.tsx`, `src/components/tv/TvPlayerModal.tsx`, `src/index.css`, `src/App.tsx`, `index.html`, `netlify.toml`, `vite.config.ts`, `public/sw.js`, `.agents/CHANGELOG.md`
-
-### 2026-11-13 15:10 — Remediere afișare Header, buton Meniu Lateral (`≡`), Sidebar și Safe-Area pe iPhone Home Screen PWA (`Add to Home Screen`) cu păstrarea 100% Fullscreen Edge-to-Edge la redarea video
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  1. **Cauza dispariției `<header>` și a butonului de meniu din stânga-sus pe iconița iPhone Home Screen (`media_1794574499489_c2b329eb.png`)**:
-     - În modul Home Screen PWA pe iPhone (`viewport-fit=cover` + `apple-mobile-web-app-status-bar-style="black-translucent"`), bara de stare iOS (`14:54`, Dynamic Island, semnal/baterie `100%`) împreună cu blur-ul progresiv nativ iOS ocupă primii `~59px` de sus (`y = 0..59px`), interceptând și atingerile în zona de sus.
-     - `<header>` din `SmartTvLampaViewCore.tsx` avea înălțimea fixă `h-14` (`56px`) la `y = 0..56px` fără `safe-area-inset-top`, fiind acoperit și estompat complet sub Dynamic Island și bara de stare. În plus, `public/manifest.webmanifest` folosea `"display": "fullscreen"`, mod în care WebKit pe iOS poate raporta `env(safe-area-inset-top) = 0px` chiar dacă afișează bara de stare, iar iOS păstrează în cache metadatele WebClip la instalarea iconiței existente.
-  2. **Header, buton `≡` Meniu Lateral (`44×44px` touch target) și detecție sincronă pentru iconița deja instalată (`public/manifest.webmanifest`, `index.html`, `src/index.css`, `SmartTvLampaViewCore.tsx`, `Header.tsx`)**:
-     - `public/manifest.webmanifest` a fost setat pe `"display": "standalone"` (`background_color: "#000000"`, `theme_color: "#000000"`), păstrând `viewport-fit=cover` + `black-translucent` pentru video `100%` edge-to-edge fără barele Safari.
-     - În `index.html` + `src/index.css`, s-a adăugat detecția sincronă pre-paint `html.ios-pwa-standalone` (`navigator.standalone` / `display-mode: standalone|fullscreen` pe iPhone) cu variabilele `--safe-top`, `--safe-bottom`, `--safe-left`, `--safe-right` și praguri garantate (`--ios-pwa-top-floor: 56px` pe iPhone Dynamic Island `>=852pt`, `47px` pe notch `>=812pt`, `--ios-pwa-bottom-floor: 24px`, `--ios-pwa-side-floor: 52px` în landscape), astfel încât repararea funcționează **imediat și pe iconița deja pusă pe ecranul principal**, fără reinstalare.
-     - `<header>` din `SmartTvLampaViewCore.tsx` coboară automat sub Dynamic Island prin `paddingTop: var(--safe-top)`, cu rândul interior intact `h-14 sm:h-16` și butoanele `‹` Înapoi și `≡` Meniu Lateral (`data-header-sidebar-btn="true"`, `aria-label`, `aria-expanded`) mărite la `44×44px` (`w-11 h-11 sm:w-10 sm:h-10`) pe mobil.
-  3. **Reparare sertar `<aside>` Sidebar, bară mobilă jos `<nav>`, sertare/modaluri și controale Fullscreen Video (`SmartTvLampaViewCore.tsx`, `VodNativeHlsPlayer.tsx`, `SmartTvDrawersAndModals.tsx`, `CrossDeviceHandoffModal.tsx`, `TvPlayerModal.tsx`, `public/sw.js`, `src/main.tsx`, `vite.config.ts`)**:
-     - S-au înlocuit clasele inexistente în Tailwind v3 `fixed md:static top-15 bottom-15` de pe `<aside>` cu `absolute md:static top-2 bottom-2` în interiorul containerului flex dintre `<header>` și `<nav>`, astfel încât meniul lateral se deschide curat exact sub header și deasupra barei de jos, fără suprapunere peste ceas/baterie sau Home Indicator.
-     - Bara mobilă de jos `<nav>` primește `paddingBottom: var(--safe-bottom)` peste Home Indicator; sertarele și modalurile (`Filtru`, `Catalog`, `Setări`, `CrossDeviceHandoffModal`, `Radio`, `Trailer`, `Episoade`, `TvPlayerModal`) respectă `--safe-top`/`--safe-bottom`/`--safe-left`/`--safe-right`.
-     - În timpul redării video (`isPlayingVod` / `TV Live Full Mode`), `<header>` și `<nav>` rămân ascunse pentru vizionare **100% full-bleed pe tot ecranul (`100vw × 100dvh`)**, iar în `SmartTvLampaViewCore.tsx` și `VodNativeHlsPlayer.tsx` s-a eliminat bug-ul prin care `env(safe-area-inset-top)`/`env(safe-area-inset-bottom)` îngustau orizontal controalele în modul Portrait.
-     - S-a incrementat Service Worker-ul la `aether-radio-v11` (`public/sw.js`) + `reg.update()` la `visibilitychange` (`src/main.tsx`) și s-a adăugat `server.watch.ignored` în `vite.config.ts` pentru stabilitatea pe termen lung a daemon-ului local `:8769`.
-- **Fișiere:** `public/manifest.webmanifest`, `public/sw.js`, `index.html`, `src/index.css`, `src/main.tsx`, `src/views/SmartTvLampaViewCore.tsx`, `src/components/tv/VodNativeHlsPlayer.tsx`, `src/components/tv/SmartTvDrawersAndModals.tsx`, `src/components/tv/CrossDeviceHandoffModal.tsx`, `src/components/tv/TvPlayerModal.tsx`, `src/components/layout/Header.tsx`, `vite.config.ts`, `.agents/CHANGELOG.md`
-
-### 2026-11-13 09:32 — Redare automată directă în Cloud pe Web Live (`https://filmio.my` — iPhone, Android, Desktop, Smart TV) + Audit E2E și remediere bug-uri Smart TV (`LG webOS` / `/tv`)
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  1. **Cauza problemei raportate pe iPhone (`https://filmio.my` — `Asia Express • S7:E29`)**:
-     - Pe iPhone/iPad/mobil (și oriunde în afara serverului local `:8769`), `isLocalHomeServer()` este `false` (iOS Safari blochează cererile HTTP Mixed Content de pe `https://filmio.my` către LAN și `localhost:8769` nu există pe telefon), iar `netlify/functions/vod-stream.mjs` nu avea rezolvare Cloud pentru emisiunile și serialele românești (`Asia Express`, `America Express`, `Insula Iubirii`, `Power Couple`, `Chefi la Cuțite`, `Las Fierbinți`, `Survivor România`, `Clanul`, `Tătuțu'`, `Scara B`, `Camera 609`), afișând ecranul blocant cu butoanele IP/localhost în loc să pornească episodul.
-  2. **Rezolvare Cloud Direct HLS (`resolveFromRomanianCloudVod` în `netlify/functions/vod-stream.mjs` + Self-Healing & Turbo `maxConc=16` în `netlify/functions/tv-proxy.mjs` / `vite.config.ts`)**:
-     - S-a implementat rezolvarea directă în Cloud (`1080p Full HD` / `720p HD`) pentru emisiunile și serialele românești, cu mapare exactă `1:1` a numerotării sezoanelor între IMDb/FileList/Cinemeta și TV România (inclusiv `Asia Express` `tt10295772`: `S5 -> Sezonul 7` `45 ep.`, `S6 -> Sezonul 8` `40 ep.`, `S7 -> Sezonul 9` `40 ep.`, unde `S7:E29` redă integral ediția de `3h 03m 49s` chiar de la secunda salvată `8625s`, fără reclame și fără înlocuiri greșite).
-     - Extracție paralelă multi-CDN cu sortare automată **HD-first (`>= 720p` prioritar)** și failover automat (`backupHlsUrls`): **`VK Видео Direct` (`oid_vid_hash`, selectând automat ediția integrală și detectând fidel `maxHeight` real)** <-> **`Vidmoly Direct HLS` (`vidmoly.net` prioritar, promovat automat pe #1 atunci când upload-ul VK are doar `480p` SD precum la `Insula Iubirii S10:E18`, cu self-healing multi-Lambda `&vm=` inclusiv pentru segmente `.ts`/`.m4s` în `tv-proxy.mjs`)** -> **`Rumble Direct HLS/MP4`**.
-     - În `netlify/functions/tv-proxy.mjs` și `vite.config.ts`, s-a implementat streaming `ReadableStream` (`start` sincron + `pull` asincron) cu **TTFB rapid (primul chunk de `64 KB` + sliding-window paralel de `16` conexiuni a `256 KB` și `AbortController` legat de `req.signal` / `cancel()` / early-abort pentru zero conexiuni orfane pe `vkuser.net`)**, filtrare automată `>= 720p` (inclusiv cinema-scope `width >= 1200` și păstrarea strictă a variantei maxime pe surse SD) direct în Master `.m3u8` (eliminând orice cădere accidentală în `144p`/`360p` pe iOS `AVPlayer` sau `hls.js`), compresie `gzip` pentru playlist-urile `.m3u8` lungi (`1.07 MB -> 9.6 KB`), s-a extins `refreshVkSignedTargetUrl` pentru `oid_vid_hash` (`&list=`), s-a adăugat `refreshVidmolyTargetUrl` (cu rezolvare exactă `.m3u8` și `.ts`), s-a adăugat headerul `Access-Control-Allow-Private-Network: true` pe `/api/tv-proxy` și s-a extins `imdbIds` / `titleRe` pentru `КСТАТИ` (`By the Way` / `tt27998787`) și `Звёзды` (`Zvyozdy` / `tt31712367`).
-  3. **Eliminare race-condition `localBridgeAvailable`, gardă dublă Cloud HLS & calibrare `hls.js` (`deviceContinuityService.ts`, `SmartTvLampaViewCore.tsx`, `MediatecaView.tsx`, `VodNativeHlsPlayer.tsx`, `vodStreamClient.ts`)**:
-     - S-a eliminat inițializarea optimistă `localBridgeAvailable = isDesktop` din `deviceContinuityService.ts` (care pe Safari Mac / iPadOS / laptopuri fără `:8769` bloca temporar cardurile cu `flTorrentId` pe `filelist_torrent`), s-a eliminat bucla de auto-abort la `900 ms` pe `startLoad(clampedTarget)` din `VodNativeHlsPlayer.tsx` (când `currentTime` era deja la poziția de resume și segmentul Cloud era în curs de buffering), s-au calibrat `abrEwmaDefaultEstimate = 25 Mbps` și `fragLoadPolicy` / `playlistLoadPolicy` + re-blocarea nivelului HD maxim după `recoverMediaError()`, iar când `!isLocalHomeServer()` sau când există un stream Cloud valid `resolvedDirectStream.hlsUrl`, playerul nativ `<VodNativeHlsPlayer>` pornește garantat fără a mai afișa vreodată modalul blocant.
-  4. **Audit E2E și remediere bug-uri specifice Smart TV (`LG webOS` / `/tv` în `VodNativeHlsPlayer.tsx`, `TvPlayerModal.tsx` și `SmartTvLampaViewCore.tsx`)**:
-     - **Eliminare `MEDIA_ERR_SRC_NOT_SUPPORTED` la secunda `4.5s` / `4.8s` pe LG webOS (`Web0S` User-Agent)**: Anterior, `nativeHlsFallbackTimer` (`4500 ms` în `VodNativeHlsPlayer.tsx` și `4800 ms` în `TvPlayerModal.tsx`) comuta forțat pe `<video src="/api/tv-proxy?...">` ori de câte ori `isHardwareSmartTv === true` și primul segment `1080p` dura `> 4.5s` la pornirea de la `0:00`, distrugând instanța `hls.js` chiar înainte de randarea primului cadru și declanșând eroare fatală pe Chromium/webOS (unde `video.canPlayType('application/vnd.apple.mpegurl') === ''`). Acum fallback-ul nativ `<video src>` este permis **exclusiv** dacă motorul video suportă nativ M3U8 (`canVideoPlayNativeHls`), timer-ul este curățat în `cleanup()`, `FRAG_BUFFERED`, `onCanPlay` și `onPlaying`, iar pragul watchdog-ului de buffering inițial înaintea primului cadru (`!hasRenderedFirstFrameRef.current`) a fost calibrat la `20s` (față de `6.5s` în timpul redării active).
-     - **`MediaSession` Home Quick Play & Cross-Device Handoff Resume pe Smart TV (`SmartTvLampaViewCore.tsx`)**: S-a înlocuit condiția `!currentStation` cu `playerStatus !== 'playing' && playerStatus !== 'loading'` pe `navigator.mediaSession.setActionHandler('play')`, și s-a corectat precedența operatorului `??` din `liveResumeSec` / `handleStartVodPlayback` (`: 0) ?? pendingResumePromptSec` evalua anterior mereu la `0` pentru serialele trimise prin Cross-Device Handoff `?resume=...&s=...&e=...&t=...`, ignorând secunda `t` la apăsarea butonului `Redă` / `Play` de pe telecomandă) + menținerea `pendingResumePromptSec` activ pe cardul de detalii până la 6s după pornirea efectivă a redării (`isPlayingVod`).
-- **Fișiere:** `netlify/functions/vod-stream.mjs`, `netlify/functions/tv-proxy.mjs`, `vite.config.ts`, `src/components/tv/VodNativeHlsPlayer.tsx`, `src/components/tv/TvPlayerModal.tsx`, `src/services/deviceContinuityService.ts`, `src/services/vodStreamClient.ts`, `src/views/smartTvLampaHelpers.ts`, `src/views/SmartTvLampaViewCore.tsx`, `src/views/MediatecaView.tsx`, `.agents/CHANGELOG.md`
-
-### 2026-11-12 18:54 — Prioritizare unificată pe surse și calitate video maximă (`4K UHD` -> `1080p Full HD`) în Smart TV și Web (`MediatecaView`)
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  1. **Filme & Seriale Rusești (`kp_*`, `iedem_*`, `kinozal_*`)**:
-     - **Prioritate #1:** **`Kinozal VIP` Torrent (`4K UHD` -> `1080p Full HD`)** ori de câte ori serverul local este accesibil (eliminând blocajul `userManuallySelectedServerRef = true` de pe cardurile `iedem_*` și condiția `torrentId > 0` care excludea anterior torrentele `Kinozal` cu `torrentId < 0`).
-     - **Prioritate #2 (Fallback automat):** **`iEdem VIP MediaLibrary` (`4K UHD` / `1080p Full HD`)** -> `Kinogram Direct`.
-  2. **Emisiuni Rusești (`ТВ-Шоу` — ex. `КСТАТИ`, `Звёзды`, `Натальная карта`, `Большое шоу`, `Маска`, `Выжить в...`, `Stand Up`, `Comedy Club`, `ЧБД`)**:
-     - **Prioritate #1:** **`VK Видео Direct` (`4K UHD` / `1080p Full HD`)** (inclusiv căutare prioritară pe `VK Видео` înainte de `iEdem` / `Kinogram` în `vod-stream.mjs` și preluare automată pe cardurile `iedem_*`).
-     - **Prioritate #2:** **`Kinozal VIP` Torrent (`4K UHD` / `1080p Full HD`)** dacă emisiunea nu este pe `VK Видео`.
-     - **Prioritate #3:** **`iEdem VIP MediaLibrary` (`1080p Full HD`)**.
-  3. **Filme & Seriale Străine și Românești + Modul Web Clasic (`MediatecaView.tsx`)**:
-     - **Prioritate #1:** **`FileList.io VIP & Torrentio P2P` (`4K UHD` -> `1080p Full HD`)** rulat în paralel cu catalogul de sezoane și failover automat fără întrerupere pe `Direct HLS` (`fallbackDirectStreamRef`) + `preferredQuality="max"` forțat peste tot.
-- **Fișiere:** `src/views/smartTvLampaHelpers.ts`, `src/views/SmartTvLampaViewCore.tsx`, `src/views/MediatecaView.tsx`, `netlify/functions/vod-stream.mjs`, `.agents/CHANGELOG.md`
-
-### 2026-11-12 17:06 — Remediere redare `КСТАТИ` și emisiuni `VK Видео Direct` pe Web Live (`https://filmio.my`) — Self-Healing `srcIp` multi-Lambda, `ReadableStream` >5 MB și sincronizare origine bridge local
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  1. **Cauza 1 — `https://filmio.my` în producție rula încă vechiul commit `cd002d8` (`302` către `okcdn.ru` -> `400 Bad Request`) + rotație IP între containerele AWS Lambda pe Netlify**:
-     - `okcdn.ru` / `vkuser.net` leagă semnătura HLS (`ct=8`) de `srcIp` al containerului Lambda care a rezolvat `vod-stream.mjs`; când o cerere ulterioară `/api/tv-proxy` nimerea pe alt container Lambda cu alt IP de ieșire AWS NAT, `okcdn.ru` răspundea `400`.
-     - **Remediere**: `vod-stream.mjs` atașează `&vk=<oid>_<vid>` (și `&vkq=<height>`) pe toate URL-urile `VK Видео`, iar `tv-proxy.mjs` propagă `&vk=` pe playlist-urile și segmentele `.ts` rescrise și re-semnează automat (`refreshVkSignedTargetUrl`, cu cache per container 20 min) orice cerere `400`/`403`/`410` direct pe IP-ul containerului Lambda curent.
-  2. **Cauza 2 — Segmente `.ts` 1080p > 5 MB (ex. `КСТАТИ #119` seg. `#350` = `5.52 MB`) în `netlify/functions/tv-proxy.mjs`**:
-     - Segmentele `.ts` care depășeau `5 MB` cădeau în ramura MP4 `206` (`4 MB`), trunchiind segmentul pentru `hls.js`.
-     - **Remediere**: Toate segmentele `.ts`/`.m4s`/`.aac` (până la `25 MB`) sunt livrate complet (`200 OK`) prin `ReadableStream` în calupuri paralele `8 x 256 KB`, ocolind limita de payload bufferizat de `6 MB` din AWS Lambda la `20+ Mbps`.
-  3. **Cauza 3 — Split-origin în `src/services/vodStreamClient.ts` când `hasLocalLoopbackBridge()` este activ pe același Mac cu `https://filmio.my`**:
-     - `vodStreamClient.ts` apela `http://127.0.0.1:8769/api/vod-stream`, dar păstra `hlsUrl` relativ (`/api/tv-proxy?...`), care era apoi trimis către `https://filmio.my/api/tv-proxy` (alt IP). S-a adăugat normalizarea tuturor căilor relative `/api/...` la originea bridge-ului (`bridgeOrigin`).
-- **Fișiere:** `netlify/functions/tv-proxy.mjs`, `netlify/functions/vod-stream.mjs`, `src/services/vodStreamClient.ts`, `.agents/CHANGELOG.md`
-
-### 2026-11-12 15:16 — Pornire automată instantanee cu butonul fizic `Play` (`▶`) de pe telecomanda Smart TV din ecranul `Acasă` (ultimul conținut rulat la sezonul, episodul și secunda exactă din bara de progres)
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  1. **Butonul `Play` (`▶` / `Play/Pause` — coduri `415`, `179`, `250`, `10252`, `MediaPlay`, `MediaPlayPause`, `Play` + `navigator.mediaSession`) în `Acasă` (`section === 'home'`)**:
-     - În `src/views/SmartTvLampaViewCore.tsx` (`triggerHomeQuickPlayRef` + handler-ul `keydown` + listener-ul `aether:tv-home-play-request` / `MediaSession`), când utilizatorul se află pe ecranul `Acasă` (fără card de detalii deschis, fără player video/Live TV și fără sertare/modaluri active), apăsarea butonului fizic `Play` de pe telecomandă deschide și pornește **automat în fullscreen** (`autoPlayImmediately = true`) primul element din **„Continuă vizionarea”** (`historyList[0]`), indiferent unde se află focusul D-pad în `Acasă`.
-     - Redarea pornește direct la **`season`** și **`episode`** salvate pe acel card (ex. `S7:E27` / `S7:E28`) și de la **`currentTime`** exact afișat pe bara de progres (`startSec > 5`, sincronizat 1:1 cu `renderPosterProgressOverlay` și `watchProgressMapRef`).
-  2. **Prevenire deturnare `Play` de către Radio în repaus (`SmartTvLampaViewCore.tsx` & `src/hooks/useAudioPlayer.ts`)**:
-     - S-a eliminat pornirea accidentală a postului `currentStation` rămas în repaus atunci când se apasă `Play` în `Acasă` / `Filme` / `Seriale` (atât pe `keydown`, cât și prin `navigator.mediaSession.setActionHandler('play')`), iar dacă radioul rula în fundal, acesta este oprit automat înainte de lansarea redării VOD.
-  3. **Imunitate la trunchierea preview-ului IDE pe fișiere >512 KB**:
-     - `src/App.tsx` importă direct `SmartTvLampaView` din `./views/SmartTvLampaViewCore`, iar `src/views/SmartTvLampaView.tsx` rămâne re-export curat exclus din `tsconfig.json`.
-- **Fișiere:** `src/views/SmartTvLampaViewCore.tsx`, `src/views/SmartTvLampaView.tsx`, `src/hooks/useAudioPlayer.ts`, `src/App.tsx`, `tsconfig.json`, `.agents/skills/audit-gatekeeper/scripts/run_prepush_audit.py`, `.agents/CHANGELOG.md`
-
-### 2026-11-11 01:05 — Remediere sistemică end-to-end a selecției de sezoane și episoade (`Звёзды` Sezonul 3 + toate serialele și emisiunile multi-sezon) + Accelerator Turbo Parallel Range pentru `VK Видео Direct` 1080p/4K în Smart TV & Web
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  1. **Cauza 1 (`SmartTvLampaView.tsx` & `MediatecaView.tsx`) — Ștergerea catalogului de sezoane la schimbarea sezonului + fallback greșit la `Sezonul 1` + dispariția temporară a tab-ului la comutare rapidă**:
-     - La schimbarea sezonului (`setSelectedSeason(3)`), `SmartTvLampaView.tsx` executa `setResolvedDirectStream(null)` și `setDetailedMeta({ ...sanitizedVodItem })`, ștergând sezoanele venite din `/api/vod-stream`. Pentru seriale/emisiuni unde `Cinemeta` are doar Sezoanele `1–2` (`tt31712367` `Zvyozdy`), `seasonsMap.get(3)` devenea `undefined`, iar `episodesForSeason` cădea pe `seasonsMap.get(availableSeasons[0])` (**Sezonul 1**), etichetând episoadele din Sezonul 1 ca `S3:E1..S3:E10`. În `MediatecaView.tsx`, `effectiveVideos` ignora complet `resolvedDirectStream.seasons` ori de câte ori `detailedMeta.videos` nu era gol.
-     - **Remediere**: S-a adăugat `cachedSeriesSeasonsRef` / `mergeSeasonsLists` pentru păstrarea și fuzionarea sezoanelor pe toată durata sesiunii serialului (inclusiv dacă utilizatorul comută rapid între tab-urile `S1 -> S2 -> S3` în timp ce cererea `/api/vod-stream` anterioară este în zbor, precum și pre-popularea tuturor sezoanelor cunoscute din `seasonsCount` / `watchProgressMap` de la `T=0ms`), s-a eliminat definitiv fallback-ul `seasonsMap.get(availableSeasons[0])` din `episodesForSeason`, s-au fuzionat `resolvedDirectStream.seasons` + `detailedMeta.videos` în ambele interfețe și s-a izolat `iedemCardSeason` pe cardurile `iEdem` (`iedemFid`).
-  2. **Cauza 2 (`netlify/functions/vod-stream.mjs` & `src/server/filelistServer.ts`) — Fallback tăcut pe `Sezonul 1 / Episodul 1` în backend și lipsa playlist-ului oficial `VK Видео` pentru `Звёзды` (`kp=5508530`)**:
-     - În `vod-stream.mjs`, atât `VK_CURATED_SHOWS` (`|| vkSeasons[0]`), cât și `Collaps` (`|| sortedRawSeasons[0]`) și `iEdem VIP` (`|| episodes[0]`) returnau tăcut `Sezonul 1 Episodul 1` atunci când sezonul/episodul cerut lipsea dintr-o sursă, oprind failover-ul către următorul provider, iar `resolveFromVkVideoSearch` accepta episoade fără marcaj de sezon (Sezonul 1) sau omitea `seasons`. În `filelistServer.ts`, `fetchKinozalRussianTorrents` cădea pe `pool.slice(0, 25)` (Sezonul 1) când sezonul cerut nu exista pe Rutor și nu filtra torrentele single-episode (`[03x01]`) după `episode`.
-     - **Remediere**:
-       - S-a adăugat decodarea entităților numerice Unicode + `.normalize('NFC')` în `decodeVkHtmlEntities` (`Зве&#776;зды` -> `Звёзды`) și curatarea oficială `VK Видео` (`oid = -220754053`) în `VK_CURATED_SHOWS` pentru `Звёзды` (`kpIds: ['5508530']`): Sezonul 1 (`11` episoade), Sezonul 2 (`9` episoade) și Sezonul 3 (`Звёзды 3. Фестиваль. 1–3 выпуск` + episoadele viitoare în `1080p Full HD` direct CDN).
-       - S-au eliminat toate fallback-urile pe sezon/episod greșit din `VK_CURATED_SHOWS`, `Collaps`, `iEdem VIP` și `resolveFromVkVideoSearch`, adăugând `mergeSeasonsCatalogs()` + failover automat pe providerii secundari, plus filtrare strictă pe `season` și `episode` în `fetchKinozalRussianTorrents` și calcul exact al numărului de sezoane (`3 Sez.`) în `resolveSeriesEpisodeStats`.
-  3. **Cauza 3 (`vod-stream.mjs`, `vite.config.ts`, `netlify/functions/tv-proxy.mjs`, `VodNativeHlsPlayer.tsx`) — Limitarea CDN `vkuser.net` / `okcdn.ru` (`zs=65` ~220 KB/s pe o singură conexiune TCP), `302` CORS/IP pe `filmio.my` și `arrayBuffer()` pe MP4 de 2.8 GB**:
-     - `vkuser.net` / `okcdn.ru` limitează fiecare cerere HTTP individuală la `~220 KB/s` (`1.76 Mbps` — sub bitrate-ul `1080p` de `3.31 Mbps`, provocând înghețarea redării la fiecare ~20s), răspunde `200 OK` în loc de `206` la `Range: bytes=0-` pe MP4 progresiv, iar în `netlify/functions/tv-proxy.mjs` redirectul `302` către URL-ul semnat `srcIp` eșua pe CORS (`Access-Control-Allow-Origin: https://vkvideo.ru`) și pe nepotrivirea IP-ului clientului.
-     - **Remediere**:
-       - În `vod-stream.mjs` (`extractVkVideoStreams`): prioritizare HLS segmentat `video.m3u8` (`proxiedHls`) față de MP4 monolitic de `2.8 GB`, cu păstrarea variantelor `vkQualities` în meniul de calitate.
-       - În `vite.config.ts` și `netlify/functions/tv-proxy.mjs`: s-a adăugat **Accelerator Turbo Parallel Byte-Range** (`HEAD` + felii `Range` paralele de `256 KB` / `512 KB` limitate strict la `totalBytes - 1`, crescând viteza de la `~220 KB/s` la **`1.100–3.000 KB/s` / `10–24 Mbps`**, plus fereastră `206 Partial Content` de `4 MB` sub limita Netlify de `6 MB` și eliminare `302` pe CDN-urile semnate `srcIp`/`srcAg`).
-       - În `src/components/tv/VodNativeHlsPlayer.tsx`: `cleanup()` oprește și eliberează imediat conexiunile native `<video src>` la schimbarea episodului.
-- **Fișiere:** `netlify/functions/vod-stream.mjs`, `netlify/functions/tv-proxy.mjs`, `vite.config.ts`, `src/components/tv/VodNativeHlsPlayer.tsx`, `src/server/filelistServer.ts`, `src/views/SmartTvLampaView.tsx`, `src/views/SmartTvLampaViewCore.tsx`, `src/views/MediatecaView.tsx`, `src/views/smartTvLampaHelpers.ts`, `.agents/skills/audit-gatekeeper/scripts/run_prepush_audit.py`, `.agents/CHANGELOG.md`
-
-### 2026-11-10 23:56 — Eliminare completă a re-randărilor grele pe firul principal (jank/frânare) pe LG webOS Smart TV + cache-busting `dist/` pe LAN (`192.168.x.x:8769/tv`)
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  1. **Cauza 1 — Bundle-ul vechi rămânea în memorie/cache pe LG webOS `WebAppManager` până la reîncărcarea `/tv` (`23:39:36`)**:
-     - Telemetria live din server (`task-28117.log` + `.tv-watch-progress.json`) a confirmat că între `23:31` și `23:39:36` televizorul LG (`192.168.2.250`) a rulat încă bundle-ul JS anterior din memorie (fără cerere nouă pe `/tv`), iar imediat după reîncărcarea `/tv` la `23:39:36` (`start=6479`), episodul `Asia Express S07E27` a rulat continuu `275 secunde` (`6479 -> 6754`) pe un singur proces `ffmpeg` (`0` opriri).
-     - În `vite.config.ts` (`[LAN-TV]`): s-a adăugat cache-busting automat `?v=<mtimeMs>` pe `/assets/*.js` și `/assets/*.css` în `dist/index.html`, dezînregistrare automată a oricărui `sw.js` rezidual pe LAN/Tailscale (`192.168.*`, `10.*`, `100.*`) și headere `no-store`.
-  2. **Cauza 2 — „Frânări” periodice (5s / 10s / 15s) pe CPU-ul ARM al televizorului LG provocate de re-randarea completă a `SmartTvLampaView` (`14.770` linii) și scrieri sincrone repetate în `localStorage` în timpul redării fullscreen**:
-     - În timpul redării video (`isPlayingVod === true`), `SmartTvLampaView.tsx` re-randa întregul arbore Virtual DOM (`14.770` linii) la fiecare `5s` (`updateWatchProgress`), la fiecare `10s` (`syncProgressAndSaved` + dublu POST TLS către `https://filmio.my/api/tv-progress`), la fiecare `15s` (`markPlayingState` + `clockNow`), iar `VodNativeHlsPlayer.tsx` (`6.350` linii) se re-randa de `2.2–5.5 ori/secundă` chiar și cu OSD-ul ascuns (`!isOsdVisible`) și apela `sb.remove()` pe fiecare pachet TCP după secunda `11`.
-     - **Remediere**:
-       - În `src/views/SmartTvLampaView.tsx` și `src/views/smartTvLampaHelpers.ts`: progresul în timpul redării fullscreen este menținut în `watchProgressMapRef` (salvat o dată la `15s` cu un singur `JSON.stringify`, fără POST TLS redundant din TV când serverul local Node sincronizează deja cu `filmio.my`) și sincronizat în state-ul React la închiderea playerului sau deschiderea sertarului de episoade (**`0` re-randări ale `SmartTvLampaView` în timpul filmului**).
-       - În `src/components/tv/VodNativeHlsPlayer.tsx`: evicția `sb.remove()` în `startMsePump()` este aliniată la GOP (`curBefore - bStart > keepBehindMaxSec` și cooldown `>= 4s`, plus detecție `DOMException.code === 22` pentru Chrome 68), `watchdog` nu mai este recreat la fiecare secundă (`remainingTimeSecRef`), iar când OSD-ul este ascuns `setCurrentTimeSec` declanșează re-randare instantaneu doar la schimbarea replicii de subtitrare (sau o dată la `2.5s`), reducând cu peste `90%` încărcarea CPU pe Smart TV.
-- **Fișiere:** `src/components/tv/VodNativeHlsPlayer.tsx`, `src/views/SmartTvLampaView.tsx`, `src/views/smartTvLampaHelpers.ts`, `vite.config.ts`, `.agents/CHANGELOG.md`
-
-### 2026-11-10 23:30 — Remediere opriri la fiecare 20 secunde și frânări pe `Asia Express` (`FileList.io` SSD/P2P) pe LG webOS Smart TV + Chrome Desktop
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  1. **Cauza 1 — `QuotaExceededError` la ~20s (`~24 MB` cotă hardware `SourceBuffer` pe LG webOS Chrome 68) arunca chunk-urile `value` din `reader.read()` și repornea `ffmpeg -ss <resumeAt>` la fiecare 20 secunde**:
-     - Cu `Asia.Express.S07E27` (`9.44 Mbps` = `1.18 MB/s`) descărcat 100% pe SSD (`verifiedDiskPath`), `ffmpeg -c:v copy -c:a copy` livra `24 MB` (`~20 secunde` de video) în primele `0.15s`, când `video.currentTime` era încă `< 5s`.
-     - În `startMsePump` (`VodNativeHlsPlayer.tsx`), fereastra era setată la `45s` în față (`53 MB`) și `90s` în urmă (`106 MB`), depășind limita hardware de `~24 MB` a `SourceBuffer` pe LG Smart TV. Când `sb.appendBuffer(value)` arunca `QuotaExceededError` la `~20s`, blocul `catch` ignora eroarea dacă `video.currentTime <= 5` (sau când `sb.remove(0, currentTime - 3)` elibera `0` octeți), pierzând definitiv `value` și golind restul fișierului din `ffmpeg` până la `EOF`. La fiecare `~20 secunde`, buffer-ul se termina și reconectarea automată repornea un nou proces `ffmpeg` (`-ss 3524 -> 3779 -> 4814 -> 4938 -> 5274`).
-     - Pe Chrome Desktop (`!isHardwareTv`), `<video src>` lovea simultan plafonul `MultiBuffer` de `25 MB` (`25 MB / 1.18 MB/s = 21.1s`) pe răspunsul `HTTP 200` fără `Content-Length`.
-     - **Remediere**: S-a rescris `startMsePump()` cu buclă de scriere **100% fără pierderi** (`while (!appendedOk)` pe `QuotaExceededError` — nu aruncă niciodată `value`, adaptează dinamic `maxAheadSec` sub plafonul RAM al TV-ului, eliberează buffer-ul din urmă la `> 10s` -> `5s` pe TV și așteaptă avansarea playhead-ului dacă tot buffer-ul este în față), și s-a activat `startMsePump()` pentru toate browserele non-iOS cu `MediaSource` (atât Smart TV, cât și Chrome Desktop).
-  2. **Cauza 2 — Sacadare („frânare”) din `healMseBufferedGaps()` apelat pe fiecare pachet TCP și re-randări React nefiltrate în `onProgress` / `onTimeUpdate`**:
-     - `healMseBufferedGaps()` rula la fiecare `sb.appendBuffer` și modifica `video.currentTime` în timpul redării, iar `onProgress` apela `setBufferedEndSec` fără prag minim la fiecare fragment, declanșând zeci de re-randări React pe secundă pe procesorul TV-ului.
-     - S-a eliminat `healMseBufferedGaps()` din bucla de pompare (alinierea de start se face cel mult o singură dată înainte de primul `play()`, iar repararea micro-gap-urilor rulează exclusiv în watchdog doar la stagnare reală `>= 2.6s`), s-au adăugat praguri de throttling pe `onProgress` (`2s`) și `onTimeUpdate`, și s-a curățat `resolvedFileListStream` la schimbarea titlului în `SmartTvLampaView.tsx`.
-- **Fișiere:** `src/components/tv/VodNativeHlsPlayer.tsx`, `src/views/SmartTvLampaView.tsx`, `.agents/CHANGELOG.md`
-
-### 2026-11-10 22:06 — Remediere completă a blocajului după „Skip Intro” / seek pe `MobLand S2E4` și toate stream-urile 4K HEVC / 1080p FileList.io (LG webOS TV + Desktop)
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  1. **Cauza 1 — Gap PTS de `1.415s` (`drop=31` cadre) generat de `-noaccurate_seek` la transcodarea 4K HEVC (`h264_videotoolbox` / `libx264`) la `start=461` (`Skip Intro`)**:
-     - Pe `MobLand S02E04` (`id=978231` / `978232`, 4K HEVC 10-bit), combinația `-noaccurate_seek -ss 461` înainte de `-i` producea cadrul `n=0` la `pts_time = 0.000s`, urmat de `31` cadre aruncate și cadrul `n=1` abia la `pts_time = 1.41504s`, creând o gaură nebufferizată de `1.37s` în `MediaSource` `SourceBuffer` (`[0.000, 0.041]` apoi `[1.415, ...]`) pe care decodorul hardware din LG webOS Chrome 68 rămânea blocat definitiv la secunda `461`. Suplimentar, lipseau `-hwaccel videotoolbox` (decodarea 4K 10-bit pe CPU consuma `356% CPU` la doar `35 fps`) și `-g 48` (interval keyframe de 2s pentru `frag_keyframe`).
-     - În `src/server/filelistServer.ts` (`/api/filelist/stream` și `/api/filelist/hls.m3u8`): s-a eliminat `-noaccurate_seek` pentru sursele HEVC (păstrat exclusiv pentru `-c:v copy` H.264), s-a activat `-hwaccel videotoolbox` pe macOS (`65 fps` / `2.68x` realtime în 4K UHD cu `0` cadre pierdute și PTS continuu `0.000s, 0.063s, 0.104s...`) și s-a adăugat `-g 48` la `h264_videotoolbox` / `libx264`.
-  2. **Cauza 2 — Indexul Matroska `Cues` de la coada fișierului `.mkv` era anulat prematur după `200ms` în `probeTorrentVideoFile` + prioritate FIFO în `fastTorrentEngine.cjs`**:
-     - `probeTorrentVideoFile` distrugea `tailStream` în `ff.on('close')` după `200ms`, deselectând ultima piesă a fișierului `.mkv` înainte de descărcarea indexului `Cues`. Astfel, pe un episod parțial descărcat (`978232` / `978098`), click-ul pe „Skip Intro” (`-ss 461`) bloca `ffmpeg` peste `14s` așteptând coada fișierului.
-     - S-a adăugat `prewarmVideoTailCues()` în `src/server/filelistServer.ts` (pre-încălzire persistentă în fundal a ultimilor `2 MB` până la `'end'`), s-au înlocuit ascultătorii `req.on('close')` / `req.destroyed` cu `res.on('close')` / `req.on('aborted')` (în Node 20+ un `GET` fără body emite `'close'` pe `req` înainte de `await ensureInternalRangeServer()`, ceea ce închidea cu `0B` primul seek), și s-a adăugat prioritizare LIFO (`unshift`) + validare forward în `src/server/fastTorrentEngine.cjs` pentru ca orice cerere de seek să primească instantaneu prioritatea `#1` pe toți peerii.
-  3. **Cauza 3 — Protecție MSE anti-gap (`healMseBufferedGaps`), salt instantaneu la Skip Intro și eliminarea dublului reload de pistă audio**:
-     - În `src/components/tv/VodNativeHlsPlayer.tsx`: s-a adăugat `healMseBufferedGaps()` în pompa MSE și în watchdog-ul de 2.5s (sare automat peste orice micro-gap de timestamp în `SourceBuffer`), execuție instantanee fără debounce la click pe „Sari peste Intro / Recapitulare” cu oprirea imediată a stream-ului anterior, și recuperare automată dacă un seek stagnează `>= 16s`.
-     - În `src/views/SmartTvLampaView.tsx`: s-a oprit suprascrierea `selectedAudioTrackIdx` de către rezolvarea secundară `kinogram_hls` atunci când serverul activ este `filelist_torrent` și s-a restricționat reutilizarea `flTorrentId` între episoade diferite ale unui serial.
-- **Fișiere:** `src/server/filelistServer.ts`, `src/server/fastTorrentEngine.cjs`, `src/components/tv/VodNativeHlsPlayer.tsx`, `src/views/SmartTvLampaView.tsx`, `.agents/CHANGELOG.md`
-
-### 2026-11-10 20:04 — Eliminare completă a înlocuirii cu video greșit pe `https://filmio.my` pentru `Asia Express` și titlurile românești FileList.io + conectare reactivă la Home Server (`localhost:8769` / Wi-Fi / Tailscale)
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  1. **Cauza identificată pe `https://filmio.my` (commit vechi `5ba1065` + fallback pe embed străin)**:
-     - Pe site-ul live `https://filmio.my` rula încă commit-ul `5ba1065` (modificările locale nefiind încă trimise prin `git push`), în care `isLocalHomeServer()` returna `false` pe `filmio.my` și declanșa automat `fallbackYtVideoId` (`/api/youtube/search?q=Asia Express...` — care reda clipuri aleatorii / podcasturi / `America Express`) sau cădea pe `vidsrc.pm/embed/tv/tt10295772/...` / `multiembed.mov` (care nu au emisiunea românească `Asia Express` și redau un film/serial străin complet diferit).
-     - Suplimentar, în `SmartTvLampaView.tsx` și `MediatecaView.tsx`, dacă `localhost:8769` nu era accesibil pe dispozitivul curent (ex. telefon/TV pe `https://filmio.my`), fallback-ul deschidea încă `vidsrc_pm` / `nontongo` pentru `tt10295772`.
-  2. **Remediere completă end-to-end**:
-     - În `src/services/deviceContinuityService.ts` și `src/views/smartTvLampaHelpers.ts`:
-       - S-au adăugat `retryProbeLocalBridge()`, notificarea reactivă `aether:local-bridge-changed` când puntea `https://filmio.my -> http://localhost:8769` răspunde, excluderea User-Agent-urilor Smart TV din detecția `isDesktop`, și funcția `isFileListExclusiveRomanianTitle()` pentru producțiile românești exclusive FileList.io (`Asia Express` `tt10295772`, `ANTP.WEB-DL`, `PROTV.WEB-DL`, `VOYO.WEB-DL`, etc.).
-     - În `src/views/SmartTvLampaView.tsx` și `src/views/MediatecaView.tsx`:
-       - Pe Mac (`https://filmio.my` cu `localhost:8769` pornit), `localBridgeTick` conectează automat `https://filmio.my` la `http://localhost:8769/api/filelist/resolve` și redă direct episodul real `1080p Full HD` din FileList.io.
-       - Când `localhost:8769` nu este accesibil pe acel dispozitiv, pentru titlurile românești FileList-exclusive sunt blocate 100% embed-urile străine false (`vidsrc.pm`, `nontongo`, `vidzee`, YouTube random) și se afișează panoul curat cu conectare 1-click la `localhost:8769`, Wi-Fi Local (`http://192.168.2.57:8769/?playVod=...`) sau Tailscale (`http://100.79.113.57:8769/?playVod=...`), plus suport deep-link `?playVod=<id>&s=<sezon>&e=<episod>&t=<secunde>`.
-- **Fișiere:** `src/services/deviceContinuityService.ts`, `src/views/smartTvLampaHelpers.ts`, `src/views/SmartTvLampaView.tsx`, `src/views/MediatecaView.tsx`, `.agents/CHANGELOG.md`
-
-### 2026-11-10 19:40 — Motor BitTorrent high-speed `fastTorrentEngine.cjs`, reparare gaură sparse (`Piece 29`) în `Asia Express S07E25` și eliminare completă a frânărilor / blocajelor P2P & fMP4
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  1. **Cauza 1 — Bug critic în `node_modules/torrent-stream` (`piece.BLOCK_SIZE = undefined` în `onhotswap` + fereastră `MAX_REQUESTS = 5` de 80 KB + `FileStream._critical = 0` pe piese de 8.38 MB)**:
-     - La redarea live P2P a unui episod nou (`Asia Express S07E27`, `id=979676`, `12.18 GB`, piese de `8.38 MB`), `torrent-stream` avea `pieces[index].cancel((req.offset / piece.BLOCK_SIZE) | 0)` unde `piece.BLOCK_SIZE` este `undefined` (`torrent-piece` exportă `BLOCK_LENGTH = 16384`), astfel încât un singur peer lent bloca fiecare piesă de `8.38 MB` timp de zeci de secunde, iar `FileStream._critical` calcula `(1MB / 8.38MB) | 0 = 0` piese în avans.
-     - S-a creat `src/server/fastTorrentEngine.cjs` (înlocuitor high-speed permanent pentru `torrent-stream`): reparat `BLOCK_LENGTH = 16384` în `onhotswap` / endgame, pipeline adaptiv `8..64` blocuri (`până la 1 MB` in-flight per seedbox rapid — testat live pe `S07E27` cu `8.3+ MB/s` susținut din doar 4 peeri), fereastră `critical` continuă de `32 MB` (`4–12` piese) înaintea playhead-ului și verificare SHA-1 instantanee la cerere pe SSD (`_tryVerifyDiskPiece` în `2ms` fără a bloca pornirea motorului `11–13s`).
-  2. **Cauza 2 — Gaură sparse de `8.38 MB` de zerouri (`Piece 29`, min `03:53`) în `Asia.Express.S07E25` pe disc + eșantionare incompletă pe 4 piese**:
-     - Fișierul `S07E25` (`id=979465`) de pe disc avea `1311/1312` piese valide și o singură gaură ne-descărcată la `Piece 29` (`03:53`, exact după poziția de resume `start=175`). Verificarea anterioară prin eșantionare pe 4 piese trata fișierul ca fiind 100% complet pe disc, făcând `ffmpeg` să citească `8 MB` de octeți `0x00` și să se oprească.
-     - S-a reparat și verificat SHA-1 `Piece 29` pe disc, iar `getVerifiedCompleteDiskFilePath` și `verifyDiskPiecesForByteRange` din `src/server/filelistServer.ts` impun acum verificare SHA-1 strictă 100% piesă-cu-piesă (`entry.verifiedPieces`), plus auto-vindecare în fundal (`startBackgroundDiskVerification`) pentru fișierele parțial descărcate.
-  3. **Cauza 3 — Sacadare B-frame din `-frag_duration 500000` pe `startMsePump` + procese `ffmpeg` zombie la seek și coliziuni între dispozitive (`localhost` vs LG TV `192.168.2.57`)**:
-     - S-a înlocuit `-frag_duration 500000` cu `-movflags frag_keyframe+empty_moov+default_base_moof` și `-c:v copy -c:a copy` (`0.7% CPU` pe H.264 + AAC 2.0), s-a revenit la redarea nativă `<video src>` (`FFmpegDemuxer` pe firul media C++) pe Desktop (`!isHardwareTv`), păstrând `startMsePump()` doar pe Smart TV hardware (`isHardwareTv`), și s-a izolat închiderea proceselor `ffmpeg` per IP de client (`activeStreamCleanupByClient` + guard la deconectare timpurie înainte de `await getOrStartTorrentEngine`), eliminând procesele `ffmpeg` zombie și împiedicând TV-ul din rețea și laptopul să-și închidă reciproc stream-ul.
-- **Fișiere:** `src/server/fastTorrentEngine.cjs`, `src/server/filelistServer.ts`, `src/components/tv/VodNativeHlsPlayer.tsx`, `.agents/CHANGELOG.md`
-
-### 2026-11-10 19:03 — Remediere opriri / pauze repetate și blocaje la seek pe `localhost:8769` pentru `Asia Express` (`FileList.io` `/api/filelist/stream`)
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  1. **Cauza 1 — `verify: false` în `torrent-stream` ignora fișierele deja descărcate 100% pe disc (`/tmp/aether-torrents`)**:
-     - Cu `verify: false`, `engine.bitfield` pornea cu toate bucățile pe `0`, forțând `torrent-stream` să re-descarce prin BitTorrent bucăți de `8.38 MB` chiar și atunci când fișierele `.mkv` de `11 GB` (`Asia Express S07E25` și `S07E26`) erau deja 100% pe SSD.
-     - S-au adăugat `getVerifiedCompleteDiskFilePath`, `verifyDiskPiecesForByteRange` și `startBackgroundDiskVerification` în `src/server/filelistServer.ts` (verificare rapidă SHA-1 a bucăților de pe disc în `<10ms`). Când fișierul există complet pe disc, `ffmpeg` citește și face seek direct din calea locală verificată (`27ms` până la primul cadru la `start=5400`, `97–155ms` la rece la `start=2815` față de `30,270ms` anterior).
-  2. **Cauza 2 — `ensureInternalRangeServer` închidea conexiunile HTTP paralele deschise de `ffmpeg` la seek (`start > 1`)**:
-     - La seek într-un fișier Matroska (`.mkv`), `ffmpeg` deschide simultan mai multe cereri HTTP Range (header `bytes=0-`, indexul `Cues` de la coada fișierului și poziția de seek). Bucla care închidea toate stream-urile din `entry.activeStreams` la fiecare cerere nouă tăia conexiunea anterioară a aceluiași `ffmpeg`, oprind prematur procesul și punând playerul pe pauză.
-     - Acum `ensureInternalRangeServer` servește direct prin `fs.createReadStream` pentru bucățile verificate pe disc și nu mai închide stream-urile active la cererile de header/tail (`Cues`).
-  3. **Cauza 3 — Limita de ~25MB a buffer-ului intern `<video src>` din Chrome Desktop vs pompa `MediaSource` (`startMsePump`)**:
-     - Pe `localhost:8769` (Chrome Desktop, `!isHardwareTv`), `VodNativeHlsPlayer.tsx` folosea `video.src = effectiveFlUrl` în loc de `startMsePump()`. Deoarece `ffmpeg -c:v copy` livrează fMP4 cu `150+ MB/s` pe un răspuns `HTTP 200` fără `Content-Length`, buffer-ul `MultiBuffer` de ~25MB al Chrome se umplea în `0.2s`, închidea conexiunea și punea episodul pe **pauză** după ~25 secunde de redare.
-     - S-a activat `startMsePump()` (`fetch` + `ReadableStream` + `MediaSource` `SourceBuffer` cu throttling la `45s` înaintea poziției curente și eliberare automată a memoriei în urmă) pentru toate browserele non-iOS care suportă `MediaSource` (inclusiv Chrome Desktop pe `localhost:8769`), plus reconectare automată în `onPause`/`onEnded` dacă apare vreodată EOF prematur în timpul episodului (`remainingTimeSec > 180`).
-- **Fișiere:** `src/server/filelistServer.ts`, `src/components/tv/VodNativeHlsPlayer.tsx`, `netlify/functions/vod-stream.mjs`, `.agents/CHANGELOG.md`
-
-### 2026-11-10 18:38 — Remediere sistemică end-to-end pentru redarea VOD (`HTTP 422` pe `api.kinogram.best`, `HTTP 410` pe segmentele `.ts` în `/api/tv-proxy`, blocajul torrentelor publice DHT `rutor.info`, filtrarea `< 720p` în Collaps/Kinozal și sincronizarea cloud pentru `Жизнь заново`)
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  1. **Cauza 1 — `api.kinogram.best` indisponibil (`HTTP 422`)**:
-     - Host-ul `https://api.kinogram.best` a început să returneze `HTTP 422` pe cererile `/embed/kp/...`.
-     - S-a implementat `KINOGRAM_MIRROR_HOSTS` (`https://api.namy.ws`, `https://api.delivembd.ws`, `https://api.embess.ws`, `https://api.luxembd.ws`, `https://api.kinogram.best`) în `netlify/functions/vod-stream.mjs` cu failover automat și memorarea ultimului mirror activ (`lastWorkingKinogramHost`), iar `src/views/smartTvLampaHelpers.ts`, `src/views/MediatecaView.tsx` și `vite.config.ts` au fost actualizate pe `https://api.namy.ws`.
-  2. **Cauza 2 — `HTTP 410 Gone` pe segmentele video `.ts` în `/api/tv-proxy` din cauza nepotrivirii de `User-Agent`**:
-     - CDN-ul Collaps (`interkh.com`) semnează URL-urile `.m3u8` / `.mpd` cu `hu = hash(User-Agent)`. `vite.config.ts` suprascria `&ua=` din `result.proxyHlsUrl` cu un `Chrome/128.0.0.0` fix, diferit de `result.userAgent` folosit la obținerea manifestului, ceea ce făcea ca segmentele `.ts` să fie respinse cu `HTTP 410`.
-     - S-a păstrat `result.userAgent` (`effectiveUa`) exact în `result.proxyHlsUrl` atât în `netlify/functions/vod-stream.mjs`, cât și în `vite.config.ts`, și s-a adăugat cache-busting după `mtime` la importul dinamic al `vod-stream.mjs` în `vite.config.ts`.
-  3. **Cauza 3 — Blocajul în încărcare pe torrentele publice DHT (`rutor.info`, `torrentId < 0`) vs pornire instantanee HTTP CDN (`140ms`) / FileList.io (`92ms`)**:
-     - Torrentele publice fără tracker privat (`torrentId < 0`) declanșau `engine.on('ready')` din metadatele `.torrent`, dar rămâneau la `0 bytes` timp de peste 12 secunde căutând peeri DHT.
-     - În `src/views/SmartTvLampaView.tsx`, auto-selecția `filelist_torrent` la pornire se face acum doar pentru torrentele private rapide `FileList.io` (`torrentId > 0`, ex. `Asia Express`), titlurile străine sau ca fallback când nu există stream direct, în timp ce serialele rusești cu stream HTTP CDN `1080p Full HD` / `4K UHD` (`kinogram_hls` / `iEdem VIP`) pornesc direct în `140–280ms`, iar `VodNativeHlsPlayer.tsx` are watchdog de 8.5s pentru comutare automată dacă un stream torrent nu livrează cadre.
-  4. **Cauza 4 — Eliminarea completă a episoadelor și variantelor `< 720p` (`360p` / `480p`)**:
-     - Pe Collaps (`kp/471505`, `Comedy Club` Sezonul 22), episodul `S22:E1` nu avea stream `dash` (`1080p`) și conținea doar `360p` (`640x356`), în timp ce `E2..E19` aveau `1080p Full HD`. În `vod-stream.mjs`, episoadele izolate fără `dash` (`360p`-only) sunt acum filtrate când sezonul are episoade `1080p` (`dash`), iar `4761950` (`Звёзды в Африке`) a fost scos din `RUTUBE_CURATED_SHOWS` pentru a livra toate cele 5 sezoane complete (`75 episoade`) în `1080p Full HD`.
-     - În `src/components/tv/VodNativeHlsPlayer.tsx` (atât `MANIFEST_PARSED` HLS, cât și `STREAM_INITIALIZED` DASH) și în `src/server/filelistServer.ts` (`Kinozal` / `FileList`), toate variantele `< 720p` (`360p`, `480p`, `486p`) sunt excluse automat când există `>= 720p`, iar căutarea `Kinozal` pentru `Шоу Звезды` nu mai returnează fals-pozitive (`Звездный Уикенд`).
-  5. **Cauza 5 — Sincronizarea cloud la 25s din `vite.config.ts` care restaura posterul `МАМА` (`11303084`) peste `Жизнь заново` (`iedem_147350`)**:
-     - `syncProfileProgressWithCloud('p1')` din `vite.config.ts` aducea la fiecare 25 de secunde din `https://filmio.my/api/tv-progress?profileId=p1` intrarea veche cu `11303084.jpg` (`MAMA`).
-     - S-au curățat `vite.config.ts` (`mergeProgressEntriesMap`), `src/services/defaultSeedData.ts`, `netlify/functions/_seedData.mjs`, `.tv-watch-progress.json` și s-a actualizat direct starea în cloud (`https://filmio.my/api/tv-progress?profileId=p1`) cu posterul oficial `https://kinopoiskapiunofficial.tech/images/posters/kp/7958160.jpg`.
-- **Fișiere:** `netlify/functions/vod-stream.mjs`, `vite.config.ts`, `src/server/filelistServer.ts`, `src/components/tv/VodNativeHlsPlayer.tsx`, `src/views/SmartTvLampaView.tsx`, `src/views/smartTvLampaHelpers.ts`, `src/views/MediatecaView.tsx`, `src/services/defaultSeedData.ts`, `netlify/functions/_seedData.mjs`, `.tv-watch-progress.json`, `.agents/CHANGELOG.md`
-
-### 2026-11-10 17:39 — Remediere poster, fundal și sinopsis pentru `Жизнь заново` (`kp=7958160`) și serialele rusești 2025–2026 cu `year: "null"` în Kinopoisk
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  1. **Cauza identificată**:
-     - Pentru serialul rusesc `Жизнь заново` (2026), API-ul Kinopoisk (`search-by-keyword?keyword=Жизнь заново`) returnează pe prima poziție serialul real **`filmId: 7958160` (`nameRu: 'Жизнь заново'`, `type: 'TV_SERIES'`, `posterUrl: 'https://kinopoiskapiunofficial.tech/images/posters/kp/7958160.jpg'`)**, însă cu câmpul **`year: "null"`** în indexul de căutare.
-     - O versiune anterioară a cache-ului Kinopoisk (`iedem_kp_verified_meta_v6` în `localStorage` și intrarea `iedem_147350` din `.tv-watch-progress.json`) respinsese `year: "null"` și selectase primul titlu din 2026 din lista de căutare — filmul **`МАМА` (`filmId: 11303084`, `imdbId: 'tt43353255'`)**, suprascriind posterul, fundalul episoadelor și metadatele serialului `Жизнь заново`.
-  2. **Remediere completă**:
-     - În `src/services/iedemVodService.ts`:
-       - S-a invalidat cache-ul vechi (`iedem_kp_verified_meta_v1..v6` șters automat din `localStorage`, migrat la `iedem_kp_verified_meta_v7`).
-       - În `resolveIedemKinopoiskMeta`, s-a permis potrivirea exactă după titlu și tip (`TV_SERIES`) atunci când `f.year === 'null'` pentru producțiile noi (`2025–2026`), precum și pentru serialele multi-sezon al căror an de debut pe Kinopoisk este anterior sezonului curent (`Спецы`, `Тверская: Здесь и сейчас`).
-     - În `src/views/SmartTvLampaView.tsx`, `src/views/smartTvLampaHelpers.ts`, `netlify/functions/vod-stream.mjs` și `.tv-watch-progress.json`:
-       - S-a actualizat selecția `matchedFilm` și `lookupKpIdsByTitle` pentru a rezolva corect `filmId: 7958160` (`Жизнь заново`), s-a înlocuit descrierea tehnică de torrent `(Kinozal VIP)` cu sinopsisul oficial Kinopoisk și s-a curățat automat orice referință reziduală la `11303084` / `tt43353255` (`МАМА`).
-- **Fișiere:** `src/services/iedemVodService.ts`, `src/views/SmartTvLampaView.tsx`, `src/views/smartTvLampaHelpers.ts`, `netlify/functions/vod-stream.mjs`, `.tv-watch-progress.json`, `.agents/CHANGELOG.md`
-
-### 2026-11-10 13:44 — Impunere strictă a ierarhiei de calitate video (`4K UHD -> 1080p Full HD -> 720p HD`, interdicție `< 720p`) și a surselor VIP (`FileList.io` / `Kinozal VIP`) pentru `Comedy Club`, `Шоу Звезды` și tot catalogul VOD
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  1. **Cauza identificată**:
-     - `Comedy Club` (`kp=471505`) se afla în `RUTUBE_CURATED_SHOWS` cu sezoane parțiale care începeau de la episodul 5; când utilizatorul selecta `Episodul 1`, Rutube eșua și făcea fallback pe `resolveFromVkVideoSearch`, care returna un clip de `360p` etichetat fals drept `"1080p Full HD"` și afișa `360p` ca primă opțiune în meniul de calitate.
-     - `Шоу Звезды` (`kp=5508530`) se afla în `VK_CURATED_SHOWS` (unde `vkuser.net` dădea timeout și lista conținea variante `360p`/`480p`), ori era interceptat de `resolveFromIedemVip` printr-o potrivire parțială de text (`n.startsWith("звезды ")`), ascunzând cele 3 sezoane complete din `Kinogram` (`kp/5508530`) și torrentele `1080p Full HD` de pe `Kinozal VIP`.
-     - În `src/views/SmartTvLampaView.tsx`, auto-selecția `filelist_torrent` avea condiții `!activeVodItem.id.startsWith('kp_')` și `isForeignVod`, care împiedicau selectarea automată a sursei **Kinozal VIP (`1080p Full HD` / `4K UHD`)** pentru titlurile rusești.
-  2. **Remediere completă**:
-     - În `netlify/functions/vod-stream.mjs`:
-       - În `extractVkVideoStreams`, s-au filtrat strict calitățile sub `720p` (`q.height >= 720`), eliminând definitiv orice stream `360p` sau `480p` din VK Video, și s-a setat `bestUrl` pe fluxul de rezoluție maximă (`1080p` / `4K`).
-       - S-au eliminat `5508530` (`Шоу Звезды`) din `VK_CURATED_SHOWS` și `471505` (`Comedy Club`), `802911` (`Stand Up`), `467943` (`Битва экстрасенсов`), `1047767` (`Импровизация`) din `RUTUBE_CURATED_SHOWS`, iar rezolvarea `Kinogram / Collaps` după ID-ul exact `kp/` sau `imdb/` a fost mutată înaintea căutărilor text `iEdem VIP` / `VK Search`, oferind toate cele **22 sezoane** pentru `Comedy Club` și toate cele **3 sezoane** pentru `Шоу Звезды`.
-     - În `src/views/SmartTvLampaView.tsx` și `src/components/tv/VodNativeHlsPlayer.tsx`:
-       - Pe serverul local, când `FileList.io` sau `Kinozal VIP` (`flData?.ok`) găsește sursa `4K UHD` / `1080p Full HD`, `filelist_torrent` este selectat automat primul, inclusiv pentru titlurile rusești (`kp_`), cu fallback automat bidirecțional către `Direct HLS` (`onStreamError`).
-       - Toate listele de calități și surse (`flQualityOptions`, meniul `Sursă & Calitate Video` din player, panoul `Sursă Video VIP` și modalul de `Download`) sunt sortate strict descrescător după rezoluție (**`4K UHD (2160p) -> 2K QHD (1440p) -> 1080p Full HD -> 720p HD`**) și numărul de seederi, cu cea mai înaltă calitate selectată prima.
-- **Fișiere:** `netlify/functions/vod-stream.mjs`, `src/views/SmartTvLampaView.tsx`, `src/components/tv/VodNativeHlsPlayer.tsx`, `.agents/CHANGELOG.md`
-
-### 2026-11-10 11:20 — Afișare an apariție pe fiecare buton de sezon (`Sezonul 1 (2021)` .. `Sezonul 5 (2023)`)
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  1. În `src/views/SmartTvLampaView.tsx` s-a adăugat `seasonYearsMap`, care extrage automat anul de apariție pentru fiecare sezon din:
-     - datele de lansare ale episoadelor (`ep.released` din Cinemeta / TMDB),
-     - titlurile torrentelor per sezon de pe Kinozal VIP / FileList.io (`resolvedFileListStream.torrents`),
-     - fallback inteligent bazat pe anul de debut al serialului (`releaseInfo`).
-  2. S-a actualizat afișarea tuturor butoanelor de sezon (`Sezonul X (YYYY)` / `Season X (YYYY)` / `Сезон X (YYYY)`) atât în pagina de detalii a serialului (`SEZOANE & EPISOADE`), pe subtitlul cardurilor de episoade, în sertarul de episoade din timpul redării (`Floating Seasons & Episodes Drawer`), cât și în selectorul de sezoane din modalul de descărcare (`S1 (YYYY)`).
-- **Fișiere:** `src/views/SmartTvLampaView.tsx`, `.agents/CHANGELOG.md`
-
-### 2026-11-10 11:06 — Remediere stație Radio ZU (`live7digi.antenaplay.ro` -> `live4ro.antenaplay.ro`), export `hasLocalLoopbackBridge` și optimizare segmente HLS `.aac` în `/api/tv-proxy`
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  1. **Cauza identificată**:
-     - Serverul vechi AntenaPlay pentru Radio ZU (`https://live7digi.antenaplay.ro/radiozu/radiozu-48000.m3u8`, prezent și în Radio Browser API) a fost dezactivat (`fetch failed`), fluxul oficial activ fiind migrat pe **`https://live4ro.antenaplay.ro/radiozu/radiozu-48000.m3u8`**.
-     - În plus, în `/api/tv-proxy` (`vite.config.ts`), segmentele HLS `.aac` (`seg48000-*.aac`) din playlistul `.m3u8` al Radio ZU nu erau incluse în lista de extensii de segmente (`isLikelyDirectRadioStream` și `isVideoTsSegment`), ceea ce declanșa pre-connect handshake-ul de 2.8s pe fiecare segment `.aac`.
-  2. **Remediere completă**:
-     - S-a actualizat URL-ul `Radio ZU` în `DEFAULT_SMART_FAVORITE_RADIO_STATIONS` (`src/store/useRadioStore.ts`) la `https://live4ro.antenaplay.ro/radiozu/radiozu-48000.m3u8`, cu migrare automată a oricăror stații salvate în `favorites` / `recentlyPlayed` din `localStorage`.
-     - S-a adăugat rescrierea automată `live7digi.antenaplay.ro` -> `live4ro.antenaplay.ro` în `src/services/radioBrowserApi.ts`, `src/hooks/useAudioPlayer.ts`, `vite.config.ts` și `netlify/functions/tv-proxy.mjs`.
-     - S-a adăugat extensia `.aac` în `isLikelyDirectRadioStream` și `isVideoTsSegment` în `vite.config.ts`, reducând timpul de încărcare al segmentelor HLS Radio ZU la ~37ms.
-     - S-a exportat `hasLocalLoopbackBridge` în `src/services/deviceContinuityService.ts` și `src/views/smartTvLampaHelpers.ts` (pentru `src/services/vodStreamClient.ts`) și s-a inclus verificarea obligatorie `npx tsc --noEmit` chiar și în modul `--skip-build` al `run_prepush_audit.py`.
-- **Fișiere:** `src/store/useRadioStore.ts`, `src/services/radioBrowserApi.ts`, `src/hooks/useAudioPlayer.ts`, `src/services/deviceContinuityService.ts`, `src/views/smartTvLampaHelpers.ts`, `src/services/vodStreamClient.ts`, `vite.config.ts`, `netlify/functions/tv-proxy.mjs`, `.agents/skills/audit-gatekeeper/scripts/run_prepush_audit.py`, `.agents/CHANGELOG.md`
-
-### 2026-11-10 10:57 — Remediere numerotare episoade și rezolvare flux pentru Звезды в Африке (`kp=4761950`) și emisiunile Rutube/VK
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  1. **Cauza identificată**:
-     - Pe Rutube (`https://rutube.ru/api/metainfo/tv/42515/video/?season=5&type=2`), episoadele `1..8` din Sezonul 5 al emisiunii *Звезды в Африке* au fost șterse de ТНТ, API-ul Rutube returnând doar 7 episoade: **`v.episode = 9, 10, 11, 12, 13, 14, 15`** (`"Новые Звёзды в Африке, 2 сезон, 9..15 выпуск"`).
-     - În `netlify/functions/vod-stream.mjs` (`resolveRutubeCuratedShow`), episoadele returnate de Rutube erau renumerotate cu `episode: idx + 1` (în loc de `Number(v.episode)`), astfel încât **Episodul 9 (`9 выпуск`)** devenea **`S5:E1`** (și afișa titlul `"1. Новые Звёзды в Африке, 2 сезон, 9 выпуск"` pe cardul episodului 1), iar episoadele lipsă primeau `fallbackVid = existing.episodes[0]?.videoId` (tot Episodul 9!).
-  2. **Remediere completă**:
-     - În `netlify/functions/vod-stream.mjs` (`resolveRutubeCuratedShow`):
-       - S-a păstrat numărul real al episodului (`Number(v.episode)` când numerotarea este pe sezon `<= 35`), astfel încât episoadele `9..15` de pe Rutube rămân pe pozițiile `9..15`.
-       - În `fallbackAllSeasons`, episoadele care nu există pe Rutube (`S1..S4` și `S5:E1..E8`) primesc `videoId: ''` (niciodată `episodes[0].videoId`), iar când se cere un episod absent de pe Rutube (`!targetEp.videoId`), `resolveRutubeCuratedShow` returnează `ok: false` cu lista curată de sezoane, permițând rezolvarea episodului real `S5:E1` (`"Звёзды в Африке (5 сезон) - 1 серия"` / `"01 Звёзды в Африке. Новые Звезды в Африке.2023.WEB-DL"`) din **Kinogram (`kp/4761950`)** și **Kinozal VIP (`filelist_torrent`)**.
-       - În `resolveFromVkVideoSearch` s-au filtrat videoclipurile de reacție/comentarii (`смотрим`, `посмотрит`, `ясновидящая`, `обзор`, `реакция`) și s-a impus potrivirea exactă a sezonului și a episodului.
-     - În `vite.config.ts` și `src/services/vodStreamClient.ts`, endpoint-ul `/api/vod-stream` a fost conectat și la puntea locală `http://localhost:8769/api/vod-stream` (`Access-Control-Allow-Private-Network: true`).
-- **Fișiere:** `netlify/functions/vod-stream.mjs`, `src/services/vodStreamClient.ts`, `vite.config.ts`, `.agents/CHANGELOG.md`
-
-### 2026-11-10 10:28 — Eliminare fallback eronat YouTube (Sezonul 3) pe `filmio.my` și conectare punte directă FileList.io (`http://localhost:8769`)
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  1. **Cauza identificată**:
-     - Când aplicația era deschisă pe domeniul live `https://filmio.my` (în loc de `http://localhost:8769`) și se apăsa `Play (S7:E25 • 46:55)` la *Asia Express* (`tt10295772`), `isLocalHomeServer()` returna `false`, astfel încât rezolvarea FileList.io era sărită și se apela un fallback de căutare YouTube (`/api/youtube/search?q=Asia Express Sezonul 7 Episodul 25`), care returna clipul `"Asia Express, Sezonul 3. Rezumatul episodului 25"` și îl deschidea într-un `<iframe>` peste player.
-  2. **Remediere completă**:
-     - **Eliminare fallback YouTube în playerul VOD (`src/views/SmartTvLampaView.tsx`)**: S-a șters complet blocul `fallbackYtVideoId` și ramurile `<iframe key="yt_fallback_...">` din playerul de filme/seriale, astfel încât niciun serial sau film nu va mai deschide rezumate de pe YouTube.
-     - **Punte automată Local Loopback Bridge (`https://filmio.my` -> `http://localhost:8769`)**:
-       - În `src/server/filelistServer.ts` s-au adăugat headerele CORS și W3C Private Network Access (`Access-Control-Allow-Origin: *`, `Access-Control-Allow-Private-Network: true`, `OPTIONS 204`).
-       - În `src/services/deviceContinuityService.ts` și `src/views/smartTvLampaHelpers.ts` s-au adăugat `buildFileListApiUrl` și `normalizeFileListResolveData`, iar `isLocalHomeServer()` detectează automat serverul local pe `http://localhost:8769` chiar și atunci când utilizatorul deschide `https://filmio.my`.
-       - În `src/views/SmartTvLampaView.tsx` și `src/components/tv/VodNativeHlsPlayer.tsx`, toate apelurile `/api/filelist/resolve`, `/api/filelist/stream` și `/api/filelist/stats` folosesc puntea locală `http://localhost:8769`, redând direct torrentul 1080p *Asia Express S07E25* de la `46:55`.
-- **Fișiere:** `src/server/filelistServer.ts`, `src/services/deviceContinuityService.ts`, `src/views/smartTvLampaHelpers.ts`, `src/views/SmartTvLampaView.tsx`, `src/components/tv/VodNativeHlsPlayer.tsx`, `.agents/CHANGELOG.md`
-
-### 2026-11-09 22:36 — Remediere regulă Skip Recap / Skip Intro pentru Asia Express (`tt10295772`) și serialele/emisiunile neindexate în IntroDB
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  1. **Cauza identificată**:
-     - `IntroDB.app` (`api.introdb.app/segments?imdb_id=tt10295772`) returnează `{"intro":null,"recap":null,"outro":null}`, iar `TheIntroDB v2` returnează `404 {"error":"no submissions for this media"}` pentru *Asia Express* (`tt10295772`) și pentru alte emisiuni/seriale românești și rusești neindexate în bazele de date internaționale.
-     - În `src/components/tv/VodNativeHlsPlayer.tsx` (`detectedSkipSegments`), când `apiSkipSegments` era gol și subtitrarea nu conținea taguri englezești SDH (`[theme music]`, `[opening theme]`), funcția returna `[]` (niciun segment), astfel încât butoanele **Sari peste Recapitulare** / **Sari peste Intro** nu apăreau deloc.
-  2. **Remediere completă în 3 straturi (`src/components/tv/VodNativeHlsPlayer.tsx`)**:
-     - S-a restaurat analiza pauzelor de dialog din subtitrări (`spokenCues` cold-open -> theme gap) atunci când subtitrările nu au taguri `[theme music]`.
-     - S-a adăugat regula garantată de fallback pentru *Asia Express* (`tt10295772`), reality-show-uri / emisiuni lungi (`rawBaseDurationSec >= 5400`) și seriale neindexate în `IntroDB`:
-       - **Asia Express / Emisiuni lungi**: `00:01–01:45` -> **Sari peste Recapitulare** (`1s..105s`), urmat de `01:45–03:30` -> **Sari peste Intro** (`105s..210s`), disponibil imediat de la secunda `00:01` fără a bloca după `isIntroApiSettled`.
-       - **Seriale standard neindexate în IntroDB**: `00:01–00:45` -> **Sari peste Recapitulare** + `00:45–01:45` -> **Sari peste Intro** (pentru `Ep. > 1`), respectiv `00:01–01:25` -> **Sari peste Intro** (pentru `Ep. 1`).
-     - În `resolvedOutroStartSec`, pe fluxurile `isFileListStream` s-a dezactivat estimarea pe baza mediei generice Cinemeta (`durationHintSec = 150 min`) în favoarea duratei exacte `videoDurationSec` din `ffprobe`, prevenind apariția prematură a butonului `Următorul Episod`.
-- **Fișiere:** `src/components/tv/VodNativeHlsPlayer.tsx`, `.agents/skills/audit-gatekeeper/scripts/run_prepush_audit.py`, `.agents/CHANGELOG.md`
-
-### 2026-11-09 22:11 — Remediere întreruperi și pauze pe Asia Express (FileList.io local)
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  1. **Prioritizare piese BitTorrent la seek în `ensureInternalRangeServer()` (`src/server/filelistServer.ts`)**:
-     - Eliminarea apelului `closeOld()` din `ensureInternalRangeServer()` lăsa deschis primul stream Range de citire a header-ului MKV (`bytes=0-`, piesa `0..1664`) în fața stream-ului activ de la poziția de seek (`start=9024`), iar parametrul 2 al `entry.engine.critical(s.startPiece, width)` primea `endP` (`1420`) în loc de `width = 12`. S-a restaurat închiderea vechiului Range stream la seek, s-a fixat `engine.critical(s.startPiece, 12)` și s-a adăugat oprirea stream-urilor de pe alte torrente inactive (`gState.activeEngines`) pentru ca 100% din bandă să meargă în filmul activ (pornire la `2:30:24` în `177ms`, `4 MB` în `323ms`).
-  2. **Eliminare auto-pauză și reconectări false în `VodNativeHlsPlayer.tsx`**:
-     - S-a restaurat redarea nativă `<video src="/api/filelist/stream...">` pe browserele desktop/locale (`!isHardwareTv`) și `startMsePump` doar pe `isHardwareTv` (cu buffer crescut la 45s și curățare rară la 90s).
-     - Watchdog-ul de stall (`useEffect` la 2.5s) și `resumeOrRecoverPlayback` nu mai omoară procesul `ffmpeg` după 6.5s în timpul buffering-ului normal P2P (`bufferedAhead < 1.0`), ci doar dacă fluxul HTTP s-a închis efectiv (`v.ended || v.error || flMseReaderDoneRef.current`).
-  3. **Excludere titluri non-rusești din căutarea VK Video (`netlify/functions/vod-stream.mjs`)**: `resolveFromVkVideoSearch` rulează acum exclusiv pentru titluri rusești / cu `kpId`, astfel încât *Asia Express* folosește direct FileList.io.
-- **Fișiere:** `src/server/filelistServer.ts`, `src/components/tv/VodNativeHlsPlayer.tsx`, `netlify/functions/vod-stream.mjs`
-
-### 2026-11-09 21:36 — Implementare sistem automat de verificare Pre-Push `audit-gatekeeper` (6 faze, 100% READ-ONLY)
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  1. **Skill `.agents/skills/audit-gatekeeper/SKILL.md`**: Arhitectură de audit Pre-Push în 6 faze inspirată din `cloudflare/security-audit-skill` și adaptată la arhitectura Filmio (`aether-radio`):
-     - **Faza 1**: Reconnaissance & Inventar (`git status -s`, `.agents/CHANGELOG.md`, snapshot SHA-256 al fișierelor `.tv-*.json` și `_seedData.mjs`).
-     - **Faza 2**: Hunting pe 5 vectori critici:
-       - *Vector 1*: Reziliența formularelor și validarea datelor în memorie (`""`, `null`, `"12,5"`, JSON malformat pe `/api/tv-sync`, `/api/filelist/*` fără erori `422`/`500`, plus protecție `uncaughtException`/`unhandledRejection` în `filelistServer.ts`).
-       - *Vector 2*: Integritatea datelor și izolarea multi-profil (`profileId`, verificare `.tv-watch-progress.json`, `.tv-saved-p1.json`, `.tv-profiles.json`, `_seedData.mjs` și verificare SHA-256 100% READ-ONLY).
-       - *Vector 3*: Invarianți de business și calcule etalon (clasificare rezoluție Kinozal `WEB-DLRip` = `480p SD` vs `4K`/`1080p`, sortare descrescătoare `#EXT-X-STREAM-INF` în `tv-proxy.mjs`, ordine episoade `episodesSortDesc`, fuziune `episodeProgressMap` după `updatedAt`, prezență sezoane și emisiuni RU).
-       - *Vector 4*: Reguli UI și de arhitectură (0 apeluri `alert()` / `window.confirm()`, 0 referințe `vidspark.to`, `sandbox` fără `allow-popups` pe toate elementele `<iframe>`, și compilare completă `npm run build`).
-       - *Vector 5*: Securitate (protecție PIN pe profilul `p1`, sanitizare `profileId` anti-path-traversal, 0 secrete sau `.env` expuse în Git).
-     - **Fazele 3–6**: Independent QA Verification și Tabel de raportare cu Semafor (`🟢 VERDE — 100% SIGUR PENTRU PUSH` sau `🔴 BLOCAT`).
-  2. **Script executabil `.agents/skills/audit-gatekeeper/scripts/run_prepush_audit.py`**: Cu suport `--skip-build` și mod complet cu `npm run build`.
-  3. **Regulă obligatorie în `.agents/AGENTS.md` și `.agents/rules/paperclip-sync.md`**: Interdicție strictă de `git commit` / `git push` fără rularea `run_prepush_audit.py`, verdict `🟢 VERDE` și acordul explicit al utilizatorului.
-- **Fișiere:** `.agents/skills/audit-gatekeeper/SKILL.md`, `.agents/skills/audit-gatekeeper/scripts/run_prepush_audit.py`, `.agents/AGENTS.md`, `.agents/rules/paperclip-sync.md`, `.agents/CHANGELOG.md`
-
-### 2026-11-09 21:29 — Eliminare 100% reclame pop-up (Booking / AliExpress), reparare redare pe telefon/web (`filmio.my`) și ierarhie strictă de surse (FileList VIP, Kinozal VIP, iEdem VIP 4K/1080p, VK Video Direct 4K/1080p)
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  1. **Eliminare 100% reclame pop-up (Booking.com, AliExpress etc.) (`src/views/smartTvLampaHelpers.ts`, `src/views/SmartTvLampaView.tsx`)**:
-     - Cauza pop-up-urilor publicitare pe telefon era comutarea automată pe iframe-ul `vidspark.to` atunci când `api.kinogram.best` returna `HTTP 422` pe site-ul live `filmio.my`.
-     - S-a eliminat complet `vidspark.to` din `buildVodEmbedUrl` (`src/views/smartTvLampaHelpers.ts`) și s-au înlocuit toate comutările automate către `'vidspark'` cu `'kinogram_hls'` în `src/views/SmartTvLampaView.tsx`.
-     - S-a adăugat atributul de securitate `sandbox="allow-scripts allow-same-origin allow-forms allow-presentation"` pe toate elementele `<iframe>` de rezervă, blocând la nivel de motor de browser (`Safari iOS`, `Chrome Android`, `Web`) orice `window.open()` sau redirect către site-uri externe de reclame.
-  2. **Reparare completă a surselor directe 4K UHD / 1080p Full HD pe site-ul live `filmio.my` și pe telefon (`netlify/functions/vod-stream.mjs`, `netlify/functions/tv-proxy.mjs`, `src/services/vodStreamClient.ts`, `vite.config.ts`)**:
-     - S-a integrat rezolvarea directă **iEdem VIP MediaLibrary (`4K UHD` / `1080p Full HD` H.264+AAC HLS)** (`resolveFromIedemVip`), căutarea directă **VK Video Direct (`4K UHD` / `1080p Full HD`)** (`resolveFromVkVideoSearch`) și fallback-ul **Alloha VIP (`1080p`)** (`resolveFromAllohaEmbed`) în `netlify/functions/vod-stream.mjs`, înlocuind `api.kinogram.best` (care returna `HTTP 422`).
-     - S-a reparat redarea pe iPhone / Safari și Android pentru **VK Video (`okcdn.ru`)** și **RUTUBE (`bl.rutube.ru` / `rtbcdn.ru`)** prin rutarea playlist-urilor `.m3u8` și a segmentelor semnate (`srcAg=CHROME_MAC`) prin `/api/tv-proxy`, evitând eroarea `HTTP 400 Bad Request` pe User-Agent-ul de telefon și eroarea `CORS Origin null` pe RUTUBE.
-  3. **Activare catalog FileList.io VIP (`jeka7ro`) și Kinozal VIP (`popescu20210`) pe site-ul live `filmio.my` (`netlify/functions/filelist-catalog.mjs`, `netlify.toml`)**:
-     - S-a creat funcția serverless `netlify/functions/filelist-catalog.mjs` și ruta `/api/filelist/*` în `netlify.toml`, astfel încât cataloagele FileList VIP și Kinozal VIP funcționează și pe `https://filmio.my`.
-     - Ordinea surselor este acum strict cea cerută:
-       - **Filme & Seriale străine/generale**: #1 **FileList.io VIP (`4K / 1080p`)**, #2 **iEdem VIP / VK Video Direct (`4K / 1080p` HLS)**.
-       - **Filme & Seriale rusești (`Kinozal`)**: #1 **Kinozal VIP (`4K / 1080p`)**, #2 **iEdem VIP / VK Video Direct (`4K / 1080p` HLS)**.
-       - **Emisiuni RU (`ТНТ`, `VK Видео`, `Пятница!`)**: #1 **VK Видео Direct (`4K / 1080p`) & RUTUBE Official (`1080p`)**, #2 **Kinozal VIP (`1080p`)**.
-- **Fișiere:** `netlify/functions/vod-stream.mjs`, `netlify/functions/tv-proxy.mjs`, `netlify/functions/filelist-catalog.mjs`, `netlify.toml`, `src/services/vodStreamClient.ts`, `src/views/smartTvLampaHelpers.ts`, `src/views/SmartTvLampaView.tsx`, `vite.config.ts`
-
-### 2026-11-09 20:43 — Remediere listă dispărută de Sezoane & Episoade la serialele și emisiunile rusești (ex. «Звезды в Африке»)
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  1. **Cauza identificată**:
-     - În `src/views/SmartTvLampaView.tsx` (`seasonsMap`), linia `const metaVideos = isRuSeries ? [] : detailedMeta?.videos || []` ștergea complet lista de sezoane și episoade din `detailedMeta.videos` pentru orice serial rusesc (`isRuSeries === true`), chiar și atunci când Cinemeta / Kinopoisk avea toate cele 5 sezoane și 74 de episoade pentru `Звезды в Африке` (`tt16294922` / `kp=4761950`).
-     - În plus, pentru cardurile cu paranteze în titlu (ex. `Звёзды в Африке (ТНТ • Все 5 сезонов)`), interogarea către Kinozal (`/api/filelist/resolve`) nu elimina `(ТНТ • Все 5 сезонов)` din `cleanQuery`, ceea ce făcea ca Kinozal să returneze 0 torrente pentru acel titlu.
-  2. **Remediere completă (`src/views/SmartTvLampaView.tsx`, `src/server/filelistServer.ts`, `netlify/functions/vod-stream.mjs`, `src/components/tv/IedemMediatekaSection.tsx`, `src/services/vodStreamClient.ts`)**:
-     - S-a reactivat `detailedMeta?.videos` pentru toate serialele rusești și internaționale în `seasonsMap` și s-a adăugat preluarea automată a sezoanelor și episoadelor oficiale direct din Kinopoisk (`/api/v2.2/films/${kp}/seasons`).
-     - S-a adăugat curățarea parantezelor explicative (`(ТНТ • Все 5 сезонов)`, `(Пятница!)` etc.) în `fetchKinozalRussianTorrents` (`src/server/filelistServer.ts`) și în `cleanFlQuery` (`src/views/SmartTvLampaView.tsx`), astfel încât Kinozal VIP returnează toate cele 5 sezoane (`[S01]..[S05]`) în `1080p WEBRip`.
-     - S-au adăugat toate cele 5 sezoane (`Sezonul 1..5`, 74 episoade) pentru `Звезды в Африке` (`4761950`), precum și `Женский стендап` (`1344492`, 6 sezoane) și `Концерты` (`5190505`, 2 sezoane) în `netlify/functions/vod-stream.mjs`.
-     - S-a adăugat fallback garantat în `seasonsMap` astfel încât secțiunea `Sezoane & Episoade:` să nu mai fie niciodată goală sau ascunsă la niciun serial.
-- **Fișiere:** `src/views/SmartTvLampaView.tsx`, `src/server/filelistServer.ts`, `netlify/functions/vod-stream.mjs`, `src/components/tv/IedemMediatekaSection.tsx`, `src/services/vodStreamClient.ts`
-
-### 2026-11-09 20:16 — Memorare ordine de sortare a episoadelor per serial (Crescător implicit / Descrescător) și redare «Următorul Episod» în ordinea aleasă
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  1. **Memorare ordine de sortare per serial (`src/views/smartTvLampaHelpers.ts`, `src/views/SmartTvLampaView.tsx`)**:
-     - Ordinea implicită a episoadelor pentru orice serial este **Crescătoare (`De la primul: 1 -> N`)**.
-     - Dacă utilizatorul sortează episoadele unui anumit serial în ordine **Descrescătoare (`De la ultimul: N -> 1`)**, această alegere este salvată separat pentru acel serial în `localStorage` (`aether_series_episode_sort_v1`) și în `VodWatchProgressEntry.episodesSortDesc` (astfel încât se sincronizează automat între dispozitive prin `/api/tv-progress`).
-     - Celelalte seriale rămân în ordinea implicită crescătoare (`1 -> 2 -> 3...`).
-  2. **Propunere și redare automată «Următorul Episod» în ordinea de sortare a serialului (`src/views/SmartTvLampaView.tsx`)**:
-     - S-au adăugat calculatoarele dinamice `nextEpisodeInfo` și `prevEpisodeInfo` în `SmartTvLampaView.tsx` care ține cont de `episodesSortDesc` al serialului activ:
-       - Pentru serialele cu ordine **Crescătoare (implicit)**: după `Ep. X` urmează `Ep. X + 1` (ex. `Ep. 1 -> Ep. 2 -> Ep. 3`).
-       - Pentru serialele sortate **Descrescător (`De la ultimul`)**: după `Ep. X` urmează `Ep. X - 1` în ordinea listei (ex. `Ep. 120 -> Ep. 119 -> Ep. 118 -> ... -> Ep. 1`).
-     - Pop-up-ul de la finalul episodului (`Următorul Episod · Ep. X`), redarea automată la terminarea episodului, butoanele `Ep. Următor` / `Ep. Anterior` din player și marcajul din sertarul de episoade respectă acum exact ordinea aleasă pentru acel serial.
-- **Fișiere:** `src/views/smartTvLampaHelpers.ts`, `src/views/SmartTvLampaView.tsx`
-
-### 2026-11-09 20:08 — Sincronizare bidirecțională în timp real a Istoricului, Favoritelor și Profilurilor între Local (`localhost:8769`) și Cloud (`filmio.my/tv` pe MediaStation X)
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  1. **Cauza identificată**: Când utilizatorul viziona pe `localhost:8769` (sau prin IP-ul LAN), progresul (`/api/tv-progress`), favoritele (`/api/tv-saved`) și profilurile (`/api/tv-profiles`) erau salvate doar local în `.tv-watch-progress.json` de către `vite.config.ts` și nu erau trimise către `https://filmio.my/api/tv-progress`. Din acest motiv, pe `https://filmio.my/tv` (în MediaStation X Web) istoricul avea doar 17 elemente vechi (până la *Asia Express S7E21* din 5 noiembrie), față de cele 38 de elemente locale (până la *Asia Express S7E24*, *Звёзды S3E1*, *Кстати S1E119*, *Жизнь заново*, *Comedy Club S22E2*, *Сокровища императора S3E1*, *Околоточный S1E8*, *Mayday S1E1*, *MobLand S2E2* etc.).
 ... [truncated for diff preview]

@@ -4,6 +4,8 @@ import dgram from 'node:dgram';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { createRequire } from 'node:module';
 import { Readable } from 'node:stream';
 import {
   type AudioTrackDescriptor,
@@ -12,19 +14,50 @@ import {
   type AudioZoneTrackSnapshot,
   type SignalPathSummary,
   type SonosTopologyGroup,
+  buildAirPlaySyncSignalPath,
   buildDidlLiteMetadata,
   buildSignalPath,
   buildSoapEnvelope,
+  computeAirPlaySyncGroupMutation,
   extractSoapTagValue,
   formatHhMmSs,
+  isHlsRadioStreamUrl,
   isValidPrivateLanIpv4,
   parseHhMmSs,
   parseSonosZoneGroupStateXml,
   pickNextQueueTrack,
   shouldAutoAdvanceZone,
 } from './audioZonesProtocol.ts';
+import {
+  buildAirPlayTargetsFromZones,
+  getAirPlaySyncElapsedSec,
+  getAirPlaySyncPlaybackState,
+  isAirPlaySyncAvailable,
+  removeAirPlaySyncMember,
+  setAirPlaySyncMemberMute,
+  setAirPlaySyncMemberVolume,
+  setAirPlaySyncPaused,
+  startAirPlaySyncPlayback,
+  stopAirPlaySyncPlayback,
+} from './airplaySyncEngine.ts';
 import { getLocalLibraryTrackById } from './musicLibraryServer.ts';
 import { needsHardwareZoneFlacResample } from './musicLibraryHelpers.ts';
+
+const requireAudioCjs = createRequire(import.meta.url);
+
+function getAudioZonesFfmpegBinary(): string {
+  const envBin = (process.env.FILMIO_FFMPEG_PATH || '').trim();
+  if (envBin && fs.existsSync(envBin)) return envBin;
+  try {
+    const staticBin = requireAudioCjs('ffmpeg-static');
+    if (typeof staticBin === 'string' && staticBin && fs.existsSync(staticBin)) {
+      return staticBin;
+    }
+  } catch {
+    // fallback to PATH
+  }
+  return 'ffmpeg';
+}
 
 export type { AudioZoneInfo, AudioZoneTrackSnapshot };
 
@@ -129,7 +162,39 @@ function sanitizeTrackSnapshot(raw: Record<string, unknown>): AudioZoneTrackSnap
 }
 
 let cachedZones: AudioZoneInfo[] = [];
+let airplaySyncMemberIds: string[] = [];
 let lastDiscoveryAt = 0;
+
+function annotateAirPlaySyncMetadata(zones: AudioZoneInfo[]): AudioZoneInfo[] {
+  const syncAvail = isAirPlaySyncAvailable();
+  const validOnlineIds = zones
+    .filter((z) => z.online && (z.kind === 'devialet' || z.kind === 'sonos'))
+    .map((z) => z.id);
+  const validSet = new Set(validOnlineIds);
+  airplaySyncMemberIds = Array.from(new Set(airplaySyncMemberIds.filter((id) => validSet.has(id))));
+  if (airplaySyncMemberIds.length < 2) {
+    airplaySyncMemberIds = [];
+  }
+
+  const syncState = getAirPlaySyncPlaybackState();
+  const syncElapsed = syncState.active ? getAirPlaySyncElapsedSec() : 0;
+
+  for (const z of zones) {
+    z.supportsAirPlaySync = syncAvail && z.online && (z.kind === 'devialet' || z.kind === 'sonos');
+    const inGroup = syncAvail && airplaySyncMemberIds.length >= 2 && airplaySyncMemberIds.includes(z.id);
+    z.airplaySyncGrouped = inGroup;
+    z.airplaySyncMemberIds = inGroup ? [...airplaySyncMemberIds] : [];
+
+    if (syncState.active && syncState.memberIds.includes(z.id)) {
+      z.transportState = syncState.paused ? 'PAUSED' : 'PLAYING';
+      if (syncState.track) z.currentTrack = syncState.track;
+      if (syncState.signalPath) z.signalPath = syncState.signalPath;
+      z.elapsedSec = syncElapsed;
+      z.durationSec = syncState.track?.durationSec || 0;
+    }
+  }
+  return zones;
+}
 let inFlightDiscovery: Promise<AudioZoneInfo[]> | null = null;
 const DISCOVERY_CACHE_MS = 18_000;
 const SESSION_TTL_MS = 6 * 60 * 60 * 1000;
@@ -502,6 +567,7 @@ interface DevialetSystemProbe {
   muted: boolean;
   nightMode: boolean;
   playingState: AudioZoneInfo['transportState'];
+  activeSourceType?: string;
 }
 
 async function probeDevialetDos2(
@@ -542,6 +608,7 @@ async function probeDevialetDos2(
     let muted = false;
     let nightMode = false;
     let playingState: AudioZoneInfo['transportState'] = 'STOPPED';
+    let activeSourceType = '';
 
     await Promise.all([
       httpRequestText({
@@ -568,11 +635,13 @@ async function probeDevialetDos2(
             const d = JSON.parse(r.body) as {
               muteState?: string;
               playingState?: string;
+              source?: { type?: string };
             };
             muted = String(d.muteState || '').toLowerCase() === 'muted';
             const ps = String(d.playingState || '').toLowerCase();
             if (ps === 'playing') playingState = 'PLAYING';
             else if (ps === 'paused') playingState = 'PAUSED';
+            activeSourceType = String(d.source?.type || '').trim().toLowerCase();
           }
         })
         .catch(() => {}),
@@ -600,6 +669,7 @@ async function probeDevialetDos2(
       muted,
       nightMode,
       playingState,
+      activeSourceType: activeSourceType || undefined,
     };
   } catch {
     return null;
@@ -622,6 +692,9 @@ async function hydrateZoneLiveState(zone: AudioZoneInfo): Promise<AudioZoneInfo>
           zone.muted = probed.muted;
           zone.nightMode = probed.nightMode;
           zone.transportState = probed.playingState;
+          if (probed.activeSourceType) {
+            zone.devialetSourceType = probed.activeSourceType;
+          }
         }
       }),
       zone.avTransportPath
@@ -1052,6 +1125,7 @@ export async function discoverAudioZones(forceRefresh = false): Promise<AudioZon
         supportsGrouping: false,
         supportsNightMode: true,
         nightMode: dev.nightMode,
+        devialetSourceType: dev.activeSourceType,
         avTransportPath: upnpMeta?.avTransportPath || '/AVTransport/control',
         renderingControlPath: upnpMeta?.renderingControlPath || '/RenderingControl/control',
       });
@@ -1097,6 +1171,24 @@ export async function discoverAudioZones(forceRefresh = false): Promise<AudioZon
     // Hydrate live volume/state on all online zones in parallel
     await Promise.all(zones.map((z) => hydrateZoneLiveState(z)));
 
+    // Propagate coordinator's live playback state to grouped non-coordinator Sonos members
+    // so joined speakers (e.g. Roam 2 grouped with Living Room TV eARC) also report PLAYING.
+    const byId = new Map<string, AudioZoneInfo>();
+    for (const z of zones) byId.set(z.id, z);
+    for (const z of zones) {
+      if (z.kind === 'sonos' && z.online && !z.isCoordinator && z.coordinatorId !== z.id) {
+        const coord = byId.get(z.coordinatorId);
+        if (coord && coord.online) {
+          z.transportState = coord.transportState;
+          z.elapsedSec = coord.elapsedSec;
+          z.durationSec = coord.durationSec;
+          if (!z.currentTrack && coord.currentTrack) {
+            z.currentTrack = coord.currentTrack;
+          }
+        }
+      }
+    }
+
     // Sort: Devialet Hi-Res first, then Sonos coordinators by name, then grouped members, then offline
     zones.sort((a, b) => {
       if (a.online !== b.online) return a.online ? -1 : 1;
@@ -1107,6 +1199,7 @@ export async function discoverAudioZones(forceRefresh = false): Promise<AudioZon
       return a.name.localeCompare(b.name);
     });
 
+    annotateAirPlaySyncMetadata(zones);
     cachedZones = zones;
     lastDiscoveryAt = Date.now();
     return zones;
@@ -1406,6 +1499,95 @@ async function playTrackOnHardwareZone(params: {
   const lanStreamHttpUrl =
     lanDirectOverrideUrl ||
     `http://${lanIp}:${localPort}/api/audio-zones/stream/${sessionId}.${ext}`;
+  const startSec = Math.max(0, Math.floor(Number(params.startSec || 0)));
+
+  // CROSS-BRAND AIRPLAY 2 PTP MULTI-ROOM SYNC (Devialet Phantom + Sonos simultaneously!)
+  const useAirPlaySync =
+    isAirPlaySyncAvailable() &&
+    airplaySyncMemberIds.length >= 2 &&
+    (airplaySyncMemberIds.includes(params.zoneId) || airplaySyncMemberIds.includes(targetCoord.id));
+
+  if (useAirPlaySync) {
+    const syncZones = cachedZones.filter(
+      (z) => z.online && airplaySyncMemberIds.includes(z.id)
+    );
+    if (syncZones.length >= 2) {
+      const syncSignalPath = buildAirPlaySyncSignalPath(
+        descriptor,
+        syncZones.map((z) => z.name)
+      );
+      const loopbackInput = localFilePath
+        ? localFilePath
+        : mode === 'radio-proxy' && remoteUrl
+          ? remoteUrl
+          : lanDirectOverrideUrl
+            ? lanDirectOverrideUrl.replace(`http://${lanIp}:${localPort}`, `http://127.0.0.1:${localPort}`)
+            : `http://127.0.0.1:${localPort}/api/audio-zones/stream/${sessionId}.${ext}`;
+
+      const coordKey = targetCoord.id;
+      await startAirPlaySyncPlayback({
+        lanIp,
+        ffmpegBin: getAudioZonesFfmpegBinary(),
+        inputSource: loopbackInput,
+        isRadio: Boolean(normalizedTrack.isRadio),
+        startSec,
+        targets: buildAirPlayTargetsFromZones(syncZones),
+        track: normalizedTrack,
+        signalPath: syncSignalPath,
+        onNaturalEnd: () => {
+          const queue = activeQueueByCoordinatorId.get(coordKey) || [];
+          const qMode = activeQueueModeByCoordinatorId.get(coordKey) || {
+            shuffle: false,
+            repeat: false,
+          };
+          const nextTrack = pickNextQueueTrack(queue, normalizedTrack, qMode);
+          if (nextTrack && airplaySyncMemberIds.length >= 2) {
+            void playTrackOnHardwareZone({
+              zoneId: coordKey,
+              track: nextTrack,
+              startSec: 0,
+            }).catch((err) => {
+              console.warn('[AirPlaySync] Auto-next failed:', err);
+            });
+          }
+        },
+      });
+
+      const queueMode = activeQueueModeByCoordinatorId.get(coordKey) || {
+        shuffle: false,
+        repeat: false,
+      };
+      activeTrackByCoordinatorId.set(coordKey, {
+        sessionId,
+        track: normalizedTrack,
+        signalPath: syncSignalPath,
+        startedAt: Date.now(),
+        sawPlaying: true,
+        lastElapsedSec: startSec,
+        lastDurationSec: actualDurationSec,
+        pausedByUser: false,
+        shuffle: queueMode.shuffle,
+        repeat: queueMode.repeat,
+        advancing: false,
+        consecutiveErrors: 0,
+      });
+
+      annotateAirPlaySyncMetadata(cachedZones);
+      return {
+        zone: targetCoord,
+        sessionId,
+        signalPath: syncSignalPath,
+        durationSec: actualDurationSec,
+      };
+    }
+  } else {
+    // If single-speaker UPnP playback is started on a speaker previously driven by AirPlay Sync, stop sync cleanly
+    const curSync = getAirPlaySyncPlaybackState();
+    if (curSync.active && curSync.memberIds.includes(targetCoord.id)) {
+      stopAirPlaySyncPlayback(true);
+    }
+  }
+
   const speakerUri =
     params.track.isRadio && targetCoord.kind === 'sonos'
       ? `x-rincon-mp3radio://${lanIp}:${localPort}/api/audio-zones/stream/${sessionId}.${ext}`
@@ -1454,7 +1636,6 @@ async function playTrackOnHardwareZone(params: {
   );
 
   // Optional seek for seamless Zone Transfer mid-track
-  const startSec = Math.max(0, Math.floor(Number(params.startSec || 0)));
   if (!normalizedTrack.isRadio && startSec > 2) {
     setTimeout(() => {
       void sendSoapAction({
@@ -1718,6 +1899,77 @@ async function handleZoneStreamServing(
       res.end('Blocked radio URL');
       return true;
     }
+
+    const pipeTranscodedMp3 = (sourceUrl: string): boolean => {
+      res.writeHead(200, {
+        'Content-Type': 'audio/mpeg',
+        'Access-Control-Allow-Origin': '*',
+        'Cache-Control': 'no-store',
+        'Transfer-Encoding': 'chunked',
+      });
+      if (req.method === 'HEAD') {
+        res.end();
+        return true;
+      }
+      const ffmpegBin = getAudioZonesFfmpegBinary();
+      const ff = spawn(
+        ffmpegBin,
+        [
+          '-loglevel',
+          'error',
+          '-reconnect',
+          '1',
+          '-reconnect_streamed',
+          '1',
+          '-reconnect_delay_max',
+          '5',
+          '-user_agent',
+          'Filmio-HiFi-Core/1.0',
+          '-i',
+          sourceUrl,
+          '-vn',
+          '-c:a',
+          'libmp3lame',
+          '-b:a',
+          '256k',
+          '-ar',
+          '44100',
+          '-ac',
+          '2',
+          '-f',
+          'mp3',
+          'pipe:1',
+        ],
+        { stdio: ['ignore', 'pipe', 'pipe'] }
+      );
+      const cleanup = () => {
+        try {
+          if (!ff.killed) ff.kill('SIGKILL');
+        } catch {
+          // ignore
+        }
+      };
+      req.on('close', cleanup);
+      ff.on('error', () => {
+        if (!res.writableEnded) res.end();
+      });
+      ff.on('close', () => {
+        if (!res.writableEnded) res.end();
+      });
+      ff.stdout.pipe(res);
+      return true;
+    };
+
+    // HLS (.m3u8, e.g. Radio ZU) and raw ADTS AAC+ (.aacp, e.g. Kiss FM) are transcoded cleanly
+    // to 256k MP3 so BOTH Devialet Phantom UPnP and Sonos x-rincon-mp3radio decode them reliably.
+    const needsMp3Transcode =
+      isHlsRadioStreamUrl(session.remoteUrl) ||
+      /\.aacp?(?:$|\?|#)/i.test(session.remoteUrl) ||
+      /_aac(?:$|\?|#)/i.test(session.remoteUrl);
+    if (needsMp3Transcode) {
+      return pipeTranscodedMp3(session.remoteUrl);
+    }
+
     const controller = new AbortController();
     req.on('close', () => controller.abort());
     const upstream = await fetch(session.remoteUrl, {
@@ -1730,6 +1982,13 @@ async function handleZoneStreamServing(
       signal: controller.signal,
     });
     const contentType = upstream.headers.get('content-type') || 'audio/mpeg';
+    if (
+      isHlsRadioStreamUrl(upstream.url || session.remoteUrl, contentType) ||
+      /audio\/aac/i.test(contentType)
+    ) {
+      controller.abort();
+      return pipeTranscodedMp3(upstream.url || session.remoteUrl);
+    }
     res.writeHead(upstream.status, {
       'Content-Type': contentType,
       'Access-Control-Allow-Origin': '*',
@@ -1840,6 +2099,8 @@ export async function handleAudioZonesRequest(
         coreName: process.env.FILMIO_NODE_NAME || 'QNAP Filmio Core',
         lanIp: getLanIpv4Address(),
         port: getLocalServerPort(),
+        airplaySyncAvailable: isAirPlaySyncAvailable(),
+        airplaySyncMemberIds: [...airplaySyncMemberIds],
         zones,
         scannedAt: lastDiscoveryAt || Date.now(),
       });
@@ -1863,6 +2124,7 @@ export async function handleAudioZonesRequest(
         if (coord.id !== target.id) {
           await hydrateZoneLiveState(target);
         }
+        annotateAirPlaySyncMetadata(cachedZones);
         sendJson(res, 200, {
           ok: true,
           zone: target,
@@ -1873,6 +2135,7 @@ export async function handleAudioZonesRequest(
         return true;
       }
       await Promise.all(cachedZones.map((z) => hydrateZoneLiveState(z)));
+      annotateAirPlaySyncMetadata(cachedZones);
       sendJson(res, 200, { ok: true, zones: cachedZones });
       return true;
     }
@@ -1929,6 +2192,32 @@ export async function handleAudioZonesRequest(
       const zone = await resolveZoneOrCoordinator(zoneId, true);
 
       const coordId = zone.coordinatorId || zone.id;
+      const syncState = getAirPlaySyncPlaybackState();
+      if (
+        action !== 'mode' &&
+        syncState.active &&
+        (syncState.memberIds.includes(zone.id) || syncState.memberIds.includes(coordId))
+      ) {
+        if (action === 'pause') {
+          setAirPlaySyncPaused(true);
+        } else if (action === 'play') {
+          setAirPlaySyncPaused(false);
+        } else if (action === 'stop') {
+          activeTrackByCoordinatorId.delete(coordId);
+          stopAirPlaySyncPlayback(true);
+        } else if (action === 'seek' && syncState.track && !syncState.track.isRadio) {
+          const positionSec = Math.max(0, Number(body.positionSec || 0) || 0);
+          await playTrackOnHardwareZone({
+            zoneId: zone.id,
+            track: syncState.track,
+            startSec: positionSec,
+          });
+        }
+        annotateAirPlaySyncMetadata(cachedZones);
+        sendJson(res, 200, { ok: true, zone });
+        return true;
+      }
+
       if (action === 'mode') {
         const prevMode = activeQueueModeByCoordinatorId.get(coordId) || {
           shuffle: false,
@@ -2131,14 +2420,125 @@ export async function handleAudioZonesRequest(
         await applySingleUpnpVolume();
       }
 
+      // Mirror live volume/mute directly into active AirPlay 2 PTP member if playing in sync group
+      const syncVolState = getAirPlaySyncPlaybackState();
+      if (syncVolState.active && syncVolState.memberIds.includes(zone.id)) {
+        if (effectiveMuted !== null) {
+          setAirPlaySyncMemberMute(zone.id, effectiveMuted, targetVol ?? zone.volume);
+        } else if (targetVol !== null) {
+          setAirPlaySyncMemberVolume(zone.id, targetVol);
+        }
+      }
+
       sendJson(res, 200, { ok: true, zone });
       return true;
     }
 
-    // 7. Sonos Multi-Room Grouping (join / ungroup / group_all)
+    // 7. Multi-Room Grouping: Sonos native (TV HDMI + music) AND Cross-Brand AirPlay 2 PTP Sync (Devialet + Sonos)
     if (pathname === '/api/audio-zones/group' && req.method === 'POST') {
       const body = await readJsonBody(req);
       const action = String(body.action || 'join').trim().toLowerCase();
+      const mode = String(body.mode || '').trim().toLowerCase();
+
+      if (cachedZones.length === 0) {
+        await discoverAudioZones(false);
+      }
+
+      const coordinatorId = String(body.coordinatorId || '').trim();
+      const memberId = String(body.memberId || '').trim();
+      const coordCandidate = coordinatorId ? cachedZones.find((z) => z.id === coordinatorId) : undefined;
+      const memberCandidate = memberId ? cachedZones.find((z) => z.id === memberId) : undefined;
+
+      const involvesDevialet =
+        coordCandidate?.kind === 'devialet' || memberCandidate?.kind === 'devialet';
+      const targetsExistingAirPlaySync =
+        airplaySyncMemberIds.length >= 2 &&
+        ((memberId && airplaySyncMemberIds.includes(memberId)) ||
+          (coordinatorId && airplaySyncMemberIds.includes(coordinatorId)));
+      const useAirPlayGroupPath =
+        mode === 'airplay' ||
+        action === 'sync_all' ||
+        action === 'sync_clear' ||
+        (action === 'join' && (involvesDevialet || airplaySyncMemberIds.length >= 2)) ||
+        (action === 'ungroup' && targetsExistingAirPlaySync);
+
+      if (useAirPlayGroupPath) {
+        if (!isAirPlaySyncAvailable()) {
+          sendJson(res, 503, {
+            ok: false,
+            error: 'Motorul AirPlay 2 Multi-Room (cliairplay) nu este disponibil pe QNAP.',
+          });
+          return true;
+        }
+        const validAirPlayIds = cachedZones
+          .filter((z) => z.online && (z.kind === 'devialet' || z.kind === 'sonos'))
+          .map((z) => z.id);
+        const mappedAction: 'join' | 'ungroup' | 'group_all' | 'clear' =
+          action === 'sync_all' || action === 'group_all'
+            ? 'group_all'
+            : action === 'sync_clear' || action === 'clear'
+              ? 'clear'
+              : action === 'ungroup'
+                ? 'ungroup'
+                : 'join';
+
+        const prevSyncPlayback = getAirPlaySyncPlaybackState();
+        const prevSingleTrack =
+          prevSyncPlayback.track ||
+          activeTrackByCoordinatorId.get(coordinatorId)?.track ||
+          activeTrackByCoordinatorId.get(memberId)?.track ||
+          Array.from(activeTrackByCoordinatorId.values()).find((s) => !s.pausedByUser)?.track ||
+          null;
+        const prevElapsed = prevSyncPlayback.active
+          ? getAirPlaySyncElapsedSec()
+          : 0;
+
+        // Ensure a valid partner exists when joining a single Devialet speaker without explicit coordinator
+        const fallbackPartnerId =
+          coordinatorId ||
+          cachedZones.find((z) => z.online && z.kind === 'sonos' && z.id !== memberId)?.id ||
+          '';
+
+        const nextMemberIds = computeAirPlaySyncGroupMutation(
+          airplaySyncMemberIds,
+          mappedAction,
+          {
+            coordinatorId: fallbackPartnerId,
+            memberId,
+            validIds: validAirPlayIds,
+          }
+        );
+        airplaySyncMemberIds = nextMemberIds;
+
+        if (mappedAction === 'clear' || nextMemberIds.length < 2) {
+          stopAirPlaySyncPlayback(true);
+        } else if (mappedAction === 'ungroup' && memberId) {
+          removeAirPlaySyncMember(memberId);
+        } else if (prevSingleTrack) {
+          // Immediately start / re-sync the live Music or Radio track across ALL AirPlay 2 group members!
+          try {
+            await playTrackOnHardwareZone({
+              zoneId: nextMemberIds[0],
+              track: prevSingleTrack,
+              startSec: prevSingleTrack.isRadio ? 0 : prevElapsed,
+            });
+          } catch (syncErr) {
+            console.warn('[AirPlaySync] Auto-start on group change warning:', syncErr);
+          }
+        }
+
+        annotateAirPlaySyncMetadata(cachedZones);
+        sendJson(res, 200, {
+          ok: true,
+          mode: 'airplay',
+          airplaySyncMemberIds: [...airplaySyncMemberIds],
+          zones: cachedZones,
+        });
+        return true;
+      }
+
+      let expectedMemberId = '';
+      let expectedCoordinatorId = '';
 
       if (action === 'ungroup') {
         const memberId = String(body.memberId || '').trim();
@@ -2155,6 +2555,8 @@ export async function handleAudioZonesRequest(
           action: 'BecomeCoordinatorOfStandaloneGroup',
           args: { InstanceID: 0 },
         });
+        expectedMemberId = member.id;
+        expectedCoordinatorId = member.id;
       } else if (action === 'join') {
         const coordinatorId = String(body.coordinatorId || '').trim();
         const memberId = String(body.memberId || '').trim();
@@ -2177,6 +2579,8 @@ export async function handleAudioZonesRequest(
               CurrentURIMetaData: '',
             },
           });
+          expectedMemberId = member.id;
+          expectedCoordinatorId = coord.id;
         }
       } else if (action === 'group_all') {
         const coordinatorId = String(body.coordinatorId || '').trim();
@@ -2200,18 +2604,33 @@ export async function handleAudioZonesRequest(
             })
           )
         );
+        if (otherSonos.length > 0) {
+          expectedMemberId = otherSonos[0].id;
+          expectedCoordinatorId = coord.id;
+        }
       } else {
         sendJson(res, 400, { ok: false, error: `Unsupported group action: ${action}` });
         return true;
       }
 
-      // Refresh Sonos topology right after grouping change
-      const zones = await discoverAudioZones(true);
+      // Sonos S2 (especially portable Wi-Fi speakers like Roam 2) needs ~450ms to propagate
+      // ZoneGroupTopology across the household mesh before GetZoneGroupState reflects the new group.
+      if (expectedMemberId) {
+        await new Promise((r) => setTimeout(r, 450));
+      }
+      let zones = await discoverAudioZones(true);
+      if (expectedMemberId && expectedCoordinatorId) {
+        const updated = zones.find((z) => z.id === expectedMemberId);
+        if (updated && updated.coordinatorId !== expectedCoordinatorId) {
+          await new Promise((r) => setTimeout(r, 650));
+          zones = await discoverAudioZones(true);
+        }
+      }
       sendJson(res, 200, { ok: true, zones });
       return true;
     }
 
-    // 8. Devialet Phantom DOS2 Audio Settings (Night Mode)
+    // 8. Devialet Phantom DOS2 Audio Settings (Night Mode + Input Source Selector: Optical / Bluetooth)
     if (pathname === '/api/audio-zones/devialet-settings' && req.method === 'POST') {
       const body = await readJsonBody(req);
       const zoneId = String(body.zoneId || '').trim();
@@ -2230,6 +2649,63 @@ export async function handleAudioZonesRequest(
           body: JSON.stringify({ nightMode: body.nightMode ? 'on' : 'off' }),
         });
         zone.nightMode = body.nightMode;
+      }
+      if (typeof body.sourceType === 'string' && body.sourceType.trim()) {
+        const wanted = body.sourceType.trim().toLowerCase();
+        if (wanted !== 'optical' && wanted !== 'bluetooth') {
+          sendJson(res, 400, {
+            ok: false,
+            error: 'Intrare nesuportată (folosește optical sau bluetooth).',
+          });
+          return true;
+        }
+        const sourcesRes = await httpRequestText({
+          ip: zone.ip,
+          port: 80,
+          path: '/ipcontrol/v1/groups/current/sources',
+          timeoutMs: 3000,
+        });
+        if (sourcesRes.status !== 200 || !sourcesRes.body.trim().startsWith('{')) {
+          sendJson(res, 502, {
+            ok: false,
+            error: 'Nu am putut citi intrările Devialet Phantom.',
+          });
+          return true;
+        }
+        const parsedSources = JSON.parse(sourcesRes.body) as {
+          sources?: Array<{ sourceId?: string; type?: string }>;
+        };
+        const match = (parsedSources.sources || []).find((s) => {
+          const t = String(s.type || '').toLowerCase();
+          return wanted === 'optical'
+            ? t === 'optical' || t === 'opticaljack' || t.startsWith('optical')
+            : t === 'bluetooth';
+        });
+        if (!match?.sourceId) {
+          sendJson(res, 404, {
+            ok: false,
+            error: `Intrarea ${wanted} nu este disponibilă pe acest Phantom.`,
+          });
+          return true;
+        }
+        const actRes = await httpRequestText({
+          ip: zone.ip,
+          port: 80,
+          path: `/ipcontrol/v1/groups/current/sources/${encodeURIComponent(match.sourceId)}/playback/play`,
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: '{}',
+          timeoutMs: 4000,
+        });
+        if (actRes.status < 200 || actRes.status >= 300) {
+          sendJson(res, 502, {
+            ok: false,
+            error: `Devialet a respins comutarea pe ${wanted} (HTTP ${actRes.status}).`,
+          });
+          return true;
+        }
+        zone.devialetSourceType = String(match.type || wanted).toLowerCase();
+        zone.transportState = 'PLAYING';
       }
       sendJson(res, 200, { ok: true, zone });
       return true;

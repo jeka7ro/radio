@@ -17,6 +17,7 @@ import { FavoritesView } from './views/FavoritesView';
 import { SettingsView } from './views/SettingsView';
 import { SmartTvLampaView } from './views/SmartTvLampaViewCore';
 import { HiFiRoonView } from './views/HiFiRoonView';
+import { FilmioRemoteView } from './views/FilmioRemoteView';
 import {
   SMART_TV_UA_REGEX,
   MOBILE_PHONE_UA_REGEX,
@@ -83,7 +84,26 @@ export const App: React.FC = () => {
     if (typeof window === 'undefined') return false;
     const params = new URLSearchParams(window.location.search);
     const pathname = window.location.pathname.toLowerCase();
-    return pathname === '/hifi' || pathname.startsWith('/hifi/') || params.has('hifi');
+    const hostname = window.location.hostname.toLowerCase();
+    return (
+      hostname === 'hifi.filmio.my' ||
+      pathname === '/hifi' ||
+      pathname.startsWith('/hifi/') ||
+      params.has('hifi')
+    );
+  });
+
+  const [isRemoteMode, setIsRemoteMode] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    const params = new URLSearchParams(window.location.search);
+    const pathname = window.location.pathname.toLowerCase();
+    const hostname = window.location.hostname.toLowerCase();
+    return (
+      hostname === 'remote.filmio.my' ||
+      pathname === '/remote' ||
+      pathname.startsWith('/remote/') ||
+      params.has('remote')
+    );
   });
 
   const [isSmartTvMode, setIsSmartTvMode] = useState<boolean>(() => {
@@ -138,17 +158,31 @@ export const App: React.FC = () => {
       } catch {
         // ignore
       }
+      setIsRemoteMode(false);
       setIsHiFiMode(true);
+    };
+    const handleOpenRemote = () => {
+      try {
+        window.history.pushState({}, '', '/remote');
+      } catch {
+        // ignore
+      }
+      setIsHiFiMode(false);
+      setIsRemoteMode(true);
     };
     const handlePopState = () => {
       const p = window.location.pathname.toLowerCase();
-      setIsHiFiMode(p === '/hifi' || p.startsWith('/hifi/'));
+      const h = window.location.hostname.toLowerCase();
+      setIsHiFiMode(h === 'hifi.filmio.my' || p === '/hifi' || p.startsWith('/hifi/'));
+      setIsRemoteMode(h === 'remote.filmio.my' || p === '/remote' || p.startsWith('/remote/'));
     };
     window.addEventListener('aether:open-hifi', handleOpenHiFi);
+    window.addEventListener('aether:open-remote', handleOpenRemote);
     window.addEventListener('popstate', handlePopState);
     return () => {
       window.removeEventListener('aether:enter-smart-tv', handleEnterSmartTv);
       window.removeEventListener('aether:open-hifi', handleOpenHiFi);
+      window.removeEventListener('aether:open-remote', handleOpenRemote);
       window.removeEventListener('popstate', handlePopState);
     };
   }, []);
@@ -300,7 +334,7 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('keydown', handleTvRemoteKeyDown);
   }, [setActiveTab, isSmartTvMode]);
 
-  // Ensure Hi-Fi mode (/hifi) gets native document scrolling on iPadOS/iOS/Desktop (never trapped by smart-tv-mode fixed body)
+  // Ensure Hi-Fi (/hifi) and Remote (/remote) get native document scrolling on iPadOS/iOS/Desktop (never trapped by smart-tv-mode fixed body)
   useEffect(() => {
     const html = document.documentElement;
     if (isHiFiMode) {
@@ -309,14 +343,21 @@ export const App: React.FC = () => {
     } else {
       html.classList.remove('hifi-mode');
     }
+    if (isRemoteMode) {
+      html.classList.add('remote-mode');
+      html.classList.remove('smart-tv-mode');
+    } else {
+      html.classList.remove('remote-mode');
+    }
     return () => {
       html.classList.remove('hifi-mode');
+      html.classList.remove('remote-mode');
     };
-  }, [isHiFiMode]);
+  }, [isHiFiMode, isRemoteMode]);
 
   // Dynamically update document title
   useEffect(() => {
-    if (isHiFiMode) return;
+    if (isHiFiMode || isRemoteMode) return;
     if (isSmartTvMode) {
       document.title = 'Filmio';
       return;
@@ -327,13 +368,38 @@ export const App: React.FC = () => {
     } else {
       document.title = 'Filmio';
     }
-  }, [isHiFiMode, isSmartTvMode, activeTab, selectedCountry.localizedName, currentStation, playerStatus, t]);
+  }, [isHiFiMode, isRemoteMode, isSmartTvMode, activeTab, selectedCountry.localizedName, currentStation, playerStatus, t]);
+
+  if (isRemoteMode) {
+    return (
+      <TvErrorBoundary>
+        <FilmioRemoteView
+          onOpenFullApp={() => {
+            if (window.location.hostname.toLowerCase() === 'remote.filmio.my') {
+              window.location.assign('https://filmio.my/tv');
+              return;
+            }
+            try {
+              window.history.pushState({}, '', '/tv');
+            } catch {
+              // ignore
+            }
+            setIsRemoteMode(false);
+          }}
+        />
+      </TvErrorBoundary>
+    );
+  }
 
   if (isHiFiMode) {
     return (
       <TvErrorBoundary>
         <HiFiRoonView
           onBackToFilmio={() => {
+            if (window.location.hostname.toLowerCase() === 'hifi.filmio.my') {
+              window.location.assign('https://filmio.my/tv');
+              return;
+            }
             try {
               window.history.pushState({}, '', '/tv');
             } catch {

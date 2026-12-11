@@ -89,6 +89,7 @@ export function isDisallowedTargetUrl(parsedUrl, reqHost = '') {
   const isSelfOrigin =
     host === 'filmio.my' ||
     host === 'www.filmio.my' ||
+    host.endsWith('.filmio.my') ||
     host.endsWith('.netlify.app') ||
     (cleanReqHost && host === cleanReqHost);
   if (isSelfOrigin && lowerPath.startsWith('/api/')) {

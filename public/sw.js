@@ -1,4 +1,4 @@
-const CACHE_NAME = 'aether-radio-v80';
+const CACHE_NAME = 'aether-radio-v81';
 const STATIC_ASSETS = [
   '/',
   '/index.html',
@@ -238,9 +238,13 @@ self.addEventListener('fetch', (event) => {
     url.pathname === '/tv' ||
     url.pathname === '/hifi' ||
     url.pathname === '/hifi/' ||
+    url.pathname === '/remote' ||
+    url.pathname === '/remote/' ||
     url.pathname === '/index.html'
   ) {
-    const isHiFiNav = url.pathname.toLowerCase().startsWith('/hifi');
+    const lowerPath = url.pathname.toLowerCase();
+    const isHiFiNav = lowerPath.startsWith('/hifi');
+    const isRemoteNav = lowerPath.startsWith('/remote');
     event.respondWith(
       fetch(request, { cache: 'no-store' })
         .then((response) => {
@@ -250,6 +254,9 @@ self.addEventListener('fetch', (event) => {
             caches.open(CACHE_NAME).then((cache) => {
               if (isHiFiNav) {
                 cache.put('/hifi', clonePrimary);
+                cache.put(request, cloneSecondary);
+              } else if (isRemoteNav) {
+                cache.put('/remote', clonePrimary);
                 cache.put(request, cloneSecondary);
               } else {
                 cache.put('/index.html', clonePrimary);
@@ -264,9 +271,13 @@ self.addEventListener('fetch', (event) => {
             ? (await caches.match('/hifi')) ||
               (await caches.match(request)) ||
               (await caches.match('/index.html'))
-            : (await caches.match('/index.html')) ||
-              (await caches.match('/')) ||
-              (await caches.match(request));
+            : isRemoteNav
+              ? (await caches.match('/remote')) ||
+                (await caches.match(request)) ||
+                (await caches.match('/index.html'))
+              : (await caches.match('/index.html')) ||
+                (await caches.match('/')) ||
+                (await caches.match(request));
           return (
             cachedHtml ||
             new Response('Offline', {

@@ -43,14 +43,18 @@ if ('serviceWorker' in navigator) {
     document.documentElement.classList.contains('smart-tv-mode') ||
     SMART_TV_UA_REGEX.test(uaStr) ||
     isFramedWebView;
-  const isHiFiHttpsPwa =
+  const lowerPath = window.location.pathname.toLowerCase();
+  const isStandaloneSubAppHttpsPwa =
     window.location.protocol === 'https:' &&
-    window.location.pathname.toLowerCase().startsWith('/hifi');
+    (lowerPath.startsWith('/hifi') ||
+      lowerPath.startsWith('/remote') ||
+      devHost === 'hifi.filmio.my' ||
+      devHost === 'remote.filmio.my');
   const isLocalDev =
     devHost === 'localhost' ||
     devHost === '127.0.0.1' ||
     window.location.port === '8769' ||
-    (!isHiFiHttpsPwa &&
+    (!isStandaloneSubAppHttpsPwa &&
       (devHost.endsWith('.lhr.life') ||
         devHost.endsWith('.trycloudflare.com') ||
         devHost.endsWith('.serveousercontent.com')));

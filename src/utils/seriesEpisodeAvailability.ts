@@ -429,3 +429,257 @@ export function formatSeasonCompactRatio(
   }
   return `${status.releasedCount}/${status.totalCount}`;
 }
+
+/**
+ * Checks whether a Kinozal/Rutor/NNMClub series release title matches a requested season number.
+ * Correctly handles multi-season packs ("[1-2 сезон]", "[S01-S04]"), Russian prose ("(сезон 6, ...)",
+ * "6 сезон"), bracket tags ("[S06]", "[04x01-02 из 17]"), and unnumbered Season 1 releases.
+ */
+export function matchesSeriesSeasonReleaseTitle(
+  releaseTitle: string | null | undefined,
+  season: number
+): boolean {
+  const rel = String(releaseTitle || '').trim();
+  if (!rel || !Number.isFinite(season) || season <= 0) return false;
+
+  // 1. Multi-season ranges: [1-2 сезон], [S01-S04], [S01-12], 1-4 сезоны
+  const multiMatch =
+    rel.match(/\[\s*S?0*(\d{1,2})\s*[-–—]\s*S?0*(\d{1,2})(?:\s*сезон[аы]?|\s*\])/i) ||
+    rel.match(/\bS0*(\d{1,2})\s*[-–—]\s*S0*(\d{1,2})\b/i) ||
+    rel.match(/(?:^|[^\d])0*(\d{1,2})\s*[-–—]\s*0*(\d{1,2})\s*сезон/i);
+  if (multiMatch) {
+    const startS = Number(multiMatch[1]);
+    const endS = Number(multiMatch[2]);
+    if (startS > 0 && endS >= startS && endS <= MAX_REASONABLE_SEASON) {
+      return season >= startS && season <= endS;
+    }
+  }
+
+  // 2. Explicit single season number (covers [S06], [04x01-02], (6 сезон), (сезон 6, ...), S04E01)
+  const explicitS = extractExplicitSeasonNumber(rel);
+  if (explicitS !== null) {
+    return explicitS === season;
+  }
+  const enSeasonMatch = rel.match(/\bS0*(\d{1,2})(?:E\d+|\b)/i);
+  if (enSeasonMatch) {
+    return Number(enSeasonMatch[1]) === season;
+  }
+
+  // 3. No season indicator in title -> only matches Season 1
+  return season === 1;
+}
+
+export interface SeriesTorrentCompletenessScore {
+  /** 2 = Complete season pack ([S04], 1-16 из 16), 1 = Active/large ongoing pack, 0 = Obsolete tiny partial (1-4 ep out of >=6) */
+  tier: 0 | 1 | 2;
+  episodeCount: number;
+}
+
+/**
+ * Scores a series torrent's completeness so complete season packs ([S04], 1-14 из 14)
+ * always beat archived partial releases ([04x01-02 из 17]) whose indexers freeze stale peak seeder counts.
+ */
+export function getSeriesTorrentCompletenessScore(
+  releaseTitle: string | null | undefined
+): SeriesTorrentCompletenessScore {
+  const rel = String(releaseTitle || '').trim();
+  if (!rel) return { tier: 1, episodeCount: 0 };
+
+  const parsed = parseTorrentSeasonEpisodeRange(rel);
+  if (parsed) {
+    if (parsed.isCompleteSeasonPack) {
+      return { tier: 2, episodeCount: parsed.releasedCount };
+    }
+    const isTinyArchivedPartial =
+      (parsed.totalPlanned !== null &&
+        parsed.totalPlanned >= 6 &&
+        parsed.releasedCount <= 4) ||
+      (parsed.totalPlanned === null &&
+        parsed.releasedCount <= 2 &&
+        /\[\s*S?0*\d{1,2}\s*[xх]\s*0*1\s*[-–—]\s*0*2\s*\]/i.test(rel));
+    return {
+      tier: isTinyArchivedPartial ? 0 : 1,
+      episodeCount: parsed.releasedCount,
+    };
+  }
+
+  // No partial range: explicit season pack markers ([S04], [S02 + Фильм], [1-2 сезон], Season 4, 4 сезон) are complete packs
+  if (
+    /\[\s*S0*\d{1,2}(?:\s*[-–—]\s*S?0*\d{1,2})?(?:\s*[+,][^\]]*)?\s*\]/i.test(rel) ||
+    /\b(?:Season\s*0*\d{1,2}|S0*\d{1,2}(?!E\d))\b/i.test(rel) ||
+    /(?:^|[^\d])0*\d{1,2}(?:\s*[-–—]\s*0*\d{1,2})?\s*сезон/i.test(rel) ||
+    /сезон\s*0*\d{1,2}\b/i.test(rel)
+  ) {
+    return { tier: 2, episodeCount: 999 };
+  }
+
+  return { tier: 1, episodeCount: 0 };
+}
+
+export interface SeriesTorrentRankable {
+  releaseTitle: string;
+  quality: string;
+  seeders: number;
+}
+
+function getRankQualityScore(quality: string): number {
+  if (quality === '4K UHD') return 4;
+  if (quality === '1080p Full HD') return 3;
+  if (quality === '720p HD') return 2;
+  return 1;
+}
+
+/**
+ * Comparator for ranking series torrents in `/api/filelist/resolve` and Kinozal search:
+ * 1. Seeded (>= 1) before dead (0).
+ * 2. Quality tier (4K UHD > 1080p Full HD > 720p HD > 480p SD).
+ * 3. Completeness tier when both candidates have healthy seeders (>= 5, or both < 5):
+ *    Complete season packs (tier 2) > Large ongoing packs (tier 1, most episodes first) > Tiny archived partials (tier 0).
+ * 4. Higher seeder count as tie-breaker.
+ */
+export function compareSeriesTorrentsForPlayback(
+  a: SeriesTorrentRankable,
+  b: SeriesTorrentRankable
+): number {
+  const aSeeded = (a.seeders || 0) >= 1 ? 1 : 0;
+  const bSeeded = (b.seeders || 0) >= 1 ? 1 : 0;
+  if (bSeeded !== aSeeded) return bSeeded - aSeeded;
+
+  const qa = getRankQualityScore(a.quality);
+  const qb = getRankQualityScore(b.quality);
+  if (qb !== qa) return qb - qa;
+
+  const aHealthy = (a.seeders || 0) >= 5;
+  const bHealthy = (b.seeders || 0) >= 5;
+  if (aHealthy === bHealthy) {
+    const ca = getSeriesTorrentCompletenessScore(a.releaseTitle);
+    const cb = getSeriesTorrentCompletenessScore(b.releaseTitle);
+    if (cb.tier !== ca.tier) return cb.tier - ca.tier;
+    if (cb.tier !== 2 && cb.episodeCount !== ca.episodeCount) {
+      return cb.episodeCount - ca.episodeCount;
+    }
+  } else {
+    return bHealthy ? 1 : -1;
+  }
+
+  return (b.seeders || 0) - (a.seeders || 0);
+}
+
+export interface SeriesProgressMapLiteEntry {
+  currentTime?: number;
+  duration?: number;
+  updatedAt?: number;
+  isWatched?: boolean;
+}
+
+export interface ValidSeriesResumeTarget {
+  season: number;
+  episode: number;
+  startSec: number;
+}
+
+/**
+ * Self-heals a series whose selectedSeason/selectedEpisode is outside the authoritative
+ * season list (for example when cross-series state poisoned 1-season "The Innocent" with S4E1).
+ * Restores the most recent valid unwatched episode & timestamp (e.g. S1E7 @ 623s) instead of
+ * trapping playback on a non-existent season or resetting the user back to S1E1.
+ */
+export function resolveValidSeriesResumeTarget(params: {
+  selectedSeason: number;
+  selectedEpisode: number;
+  validSeasons: number[];
+  validEpisodesBySeason?: Map<number, number[]>;
+  episodeProgressMap?: Record<string, SeriesProgressMapLiteEntry> | null;
+}): ValidSeriesResumeTarget | null {
+  const {
+    selectedSeason,
+    selectedEpisode,
+    validSeasons,
+    validEpisodesBySeason,
+    episodeProgressMap,
+  } = params;
+  if (!Array.isArray(validSeasons) || validSeasons.length === 0) return null;
+
+  const validSeasonSet = new Set(validSeasons);
+  if (validSeasonSet.has(selectedSeason)) {
+    const validEps = validEpisodesBySeason?.get(selectedSeason);
+    if (validEps && validEps.length > 0 && !validEps.includes(selectedEpisode)) {
+      return {
+        season: selectedSeason,
+        episode: validEps[0] || 1,
+        startSec: 0,
+      };
+    }
+    return null;
+  }
+
+  const parsedEntries: Array<{
+    season: number;
+    episode: number;
+    currentTime: number;
+    updatedAt: number;
+    isWatched: boolean;
+  }> = [];
+
+  for (const [key, entry] of Object.entries(episodeProgressMap || {})) {
+    if (!entry || typeof entry !== 'object') continue;
+    const m = key.match(/^S(\d+)E(\d+)$/i);
+    if (!m) continue;
+    const s = Number(m[1]);
+    const e = Number(m[2]);
+    if (!validSeasonSet.has(s) || e <= 0) continue;
+    const validEps = validEpisodesBySeason?.get(s);
+    if (validEps && validEps.length > 0 && !validEps.includes(e)) continue;
+    const cur = Math.max(0, Math.floor(Number(entry.currentTime) || 0));
+    const dur = Math.max(0, Math.floor(Number(entry.duration) || 0));
+    const isWatched =
+      Boolean(entry.isWatched) || (dur > 60 && cur / dur >= 0.92);
+    parsedEntries.push({
+      season: s,
+      episode: e,
+      currentTime: cur,
+      updatedAt: Number(entry.updatedAt) || 0,
+      isWatched,
+    });
+  }
+
+  const inProgressUnwatched = parsedEntries
+    .filter((x) => !x.isWatched && x.currentTime > 0)
+    .sort((a, b) => b.updatedAt - a.updatedAt || b.season - a.season || b.episode - a.episode);
+  if (inProgressUnwatched.length > 0) {
+    const best = inProgressUnwatched[0];
+    return {
+      season: best.season,
+      episode: best.episode,
+      startSec: best.currentTime,
+    };
+  }
+
+  const watchedEntries = parsedEntries
+    .filter((x) => x.isWatched)
+    .sort((a, b) => b.season - a.season || b.episode - a.episode);
+  if (watchedEntries.length > 0) {
+    const lastWatched = watchedEntries[0];
+    const epsInSeason = validEpisodesBySeason?.get(lastWatched.season);
+    if (epsInSeason && epsInSeason.length > 0) {
+      const nextEp = epsInSeason.find((ep) => ep > lastWatched.episode);
+      if (nextEp) {
+        return { season: lastWatched.season, episode: nextEp, startSec: 0 };
+      }
+      const nextSeason = validSeasons.find((s) => s > lastWatched.season);
+      if (nextSeason) {
+        const nextSeasonEps = validEpisodesBySeason?.get(nextSeason);
+        return {
+          season: nextSeason,
+          episode: nextSeasonEps?.[0] || 1,
+          startSec: 0,
+        };
+      }
+    }
+    return { season: lastWatched.season, episode: lastWatched.episode, startSec: 0 };
+  }
+
+  const fallbackSeason = validSeasons[0];
+  const fallbackEp = validEpisodesBySeason?.get(fallbackSeason)?.[0] || 1;
+  return { season: fallbackSeason, episode: fallbackEp, startSec: 0 };
+}

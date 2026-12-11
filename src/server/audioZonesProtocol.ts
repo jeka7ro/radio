@@ -104,8 +104,12 @@ export interface AudioZoneInfo {
   maxSampleRateHz: number;
   maxBitDepth: number;
   supportsGrouping: boolean;
+  supportsAirPlaySync?: boolean;
+  airplaySyncGrouped?: boolean;
+  airplaySyncMemberIds?: string[];
   supportsNightMode?: boolean;
   nightMode?: boolean;
+  devialetSourceType?: string;
   avTransportPath: string;
   renderingControlPath: string;
   currentTrack?: AudioZoneTrackSnapshot | null;
@@ -491,4 +495,185 @@ export function computeZoneVolumeUpdate(
   const shouldUnmute = volume > 0 && currentlyMuted;
   const muted = volume > 0 ? false : currentlyMuted;
   return { volume, muted, shouldUnmute };
+}
+
+/**
+ * Resolves the authoritative Sonos coordinator to group other Sonos rooms into.
+ * Critical rule: NEVER let a selected-but-STOPPED room (e.g., Roam 2) hijack grouping
+ * away from an actively PLAYING room (e.g., Living Room Sonos Arc playing LG TV HDMI eARC).
+ */
+export function resolveSonosGroupHost(
+  zones: readonly AudioZoneInfo[],
+  activeZoneId?: string | null
+): AudioZoneInfo | null {
+  const onlineSonos = zones.filter((z) => z.kind === 'sonos' && z.online);
+  if (onlineSonos.length === 0) return null;
+
+  const byId = new Map<string, AudioZoneInfo>();
+  for (const z of onlineSonos) byId.set(z.id, z);
+
+  const toCoordinator = (zone: AudioZoneInfo): AudioZoneInfo => {
+    const coord = byId.get(zone.coordinatorId);
+    return coord && coord.online ? coord : zone;
+  };
+
+  // Deduplicated coordinators
+  const coordMap = new Map<string, AudioZoneInfo>();
+  for (const z of onlineSonos) {
+    const c = toCoordinator(z);
+    if (!coordMap.has(c.id)) coordMap.set(c.id, c);
+  }
+  const coordinators = Array.from(coordMap.values());
+
+  const activeZone = activeZoneId ? byId.get(activeZoneId) || null : null;
+  const activeCoord = activeZone ? toCoordinator(activeZone) : null;
+
+  // 1. If the user's currently selected Sonos zone's coordinator is actively PLAYING, honor it
+  if (activeCoord && activeCoord.transportState === 'PLAYING') {
+    return activeCoord;
+  }
+
+  // 2. Otherwise, ALWAYS prefer an actively PLAYING Sonos coordinator (e.g., TV HDMI eARC on Sonos Arc)
+  const playingCoords = coordinators.filter((c) => c.transportState === 'PLAYING');
+  if (playingCoords.length > 0) {
+    playingCoords.sort((a, b) => {
+      // Prefer existing multi-room group coordinator first
+      const grpDiff = (b.groupMemberIds?.length || 1) - (a.groupMemberIds?.length || 1);
+      if (grpDiff !== 0) return grpDiff;
+      // Prefer home-theater soundbar (Arc / Beam / Playbar / Playbase / Ray) playing TV audio
+      const htRe = /\b(arc|beam|playbar|playbase|ray)\b/i;
+      const aHt = htRe.test(`${a.model} ${a.subtitle}`) ? 1 : 0;
+      const bHt = htRe.test(`${b.model} ${b.subtitle}`) ? 1 : 0;
+      if (bHt !== aHt) return bHt - aHt;
+      return 0;
+    });
+    return playingCoords[0];
+  }
+
+  // 3. No Sonos is playing -> honor selected Sonos zone's coordinator
+  if (activeCoord) return activeCoord;
+
+  // 4. Fallback to first available Sonos coordinator
+  return coordinators[0] || onlineSonos[0];
+}
+
+/**
+ * Returns true if a live radio stream URL or HTTP Content-Type is an HLS playlist (.m3u8),
+ * which hardware UPnP/Sonos renderers cannot decode directly without FFmpeg audio piping.
+ */
+export function isHlsRadioStreamUrl(url: string, contentType?: string | null): boolean {
+  const cleanUrl = String(url || '').trim();
+  const cleanCt = String(contentType || '').toLowerCase();
+  if (/\.m3u8(?:$|\?|#)/i.test(cleanUrl)) return true;
+  if (cleanCt.includes('mpegurl') || cleanCt.includes('x-mpegurl')) return true;
+  return false;
+}
+
+/**
+ * Maps a raw Devialet DOS2 source type identifier to a clean UI badge label.
+ */
+export function formatDevialetSourceLabel(sourceType?: string | null): string | null {
+  const raw = String(sourceType || '').trim().toLowerCase();
+  if (!raw) return null;
+  if (raw === 'optical' || raw === 'opticaljack' || raw.startsWith('optical')) return 'Optical';
+  if (raw === 'bluetooth') return 'Bluetooth';
+  if (raw === 'upnp') return 'UPnP Hi-Fi';
+  if (raw === 'airplay2' || raw === 'airplay') return 'AirPlay 2';
+  if (raw === 'spotifyconnect') return 'Spotify';
+  if (raw === 'tidalconnect') return 'TIDAL';
+  if (raw === 'qobuzconnect') return 'Qobuz';
+  if (raw === 'raat') return 'Roon';
+  if (raw === 'chromecast') return 'Cast';
+  return null;
+}
+
+/**
+ * Pure state machine for cross-brand AirPlay 2 Sync Group membership (e.g. Devialet Phantom + Sonos).
+ * Automatically deduplicates, filters offline/invalid IDs, and dissolves any group with < 2 members.
+ */
+export function computeAirPlaySyncGroupMutation(
+  currentMemberIds: readonly string[],
+  action: 'join' | 'ungroup' | 'group_all' | 'clear',
+  params: {
+    coordinatorId?: string;
+    memberId?: string;
+    validIds: readonly string[];
+  }
+): string[] {
+  const validSet = new Set(params.validIds.filter(Boolean));
+  const cleanCurrent = Array.from(new Set(currentMemberIds.filter((id) => validSet.has(id))));
+
+  if (action === 'clear') return [];
+
+  if (action === 'group_all') {
+    const all = Array.from(validSet);
+    return all.length >= 2 ? all : [];
+  }
+
+  if (action === 'ungroup') {
+    const next = cleanCurrent.filter((id) => id !== params.memberId);
+    return next.length >= 2 ? next : [];
+  }
+
+  // action === 'join'
+  const next = [...cleanCurrent];
+  const pushUnique = (id?: string) => {
+    if (id && validSet.has(id) && !next.includes(id)) {
+      next.push(id);
+    }
+  };
+  pushUnique(params.coordinatorId);
+  pushUnique(params.memberId);
+  return next.length >= 2 ? next : [];
+}
+
+/**
+ * Builds an honest Signal Path description for synchronized AirPlay 2 PTP multi-room playback
+ * across mixed hardware brands (Devialet Phantom + Sonos).
+ */
+export function buildAirPlaySyncSignalPath(
+  track: AudioTrackDescriptor,
+  memberNames: readonly string[]
+): SignalPathSummary {
+  const isRadio = Boolean(track.isRadio);
+  const rawCodec = String(track.codec || (isRadio ? 'MP3/AAC' : 'FLAC')).toUpperCase();
+  const sampleRateHz = track.sampleRateHz || 44100;
+  const bitDepth = track.bitDepth || 16;
+  const khz =
+    sampleRateHz % 1000 === 0
+      ? `${sampleRateHz / 1000} kHz`
+      : `${(sampleRateHz / 1000).toFixed(1)} kHz`;
+
+  const sourceDetail = isRadio
+    ? `Radio Live · ${rawCodec}`
+    : `${rawCodec} ${khz} ${bitDepth}-bit${track.sourceLabel ? ` · ${track.sourceLabel}` : ''}`;
+
+  const outputNames =
+    memberNames.length > 0 ? memberNames.join(' + ') : 'Grup AirPlay 2 Multi-Room';
+
+  return {
+    grade: 'enhanced',
+    headline: 'AirPlay 2 Multi-Room Sync',
+    formatBadge: 'ALAC 16/44.1 · PTP',
+    stages: [
+      {
+        label: 'Sursă audio',
+        detail: sourceDetail,
+        kind: 'source',
+        grade: !isRadio && /\b(FLAC|ALAC|WAV|PCM)\b/.test(rawCodec) ? 'lossless' : 'high_quality',
+      },
+      {
+        label: 'Sincronizare LAN',
+        detail: 'QNAP Core → AirPlay 2 ALAC · Ceas PTP IEEE 1588',
+        kind: 'transport',
+        grade: 'enhanced',
+      },
+      {
+        label: 'Ieșire sincronizată',
+        detail: outputNames,
+        kind: 'output',
+        grade: 'enhanced',
+      },
+    ],
+  };
 }

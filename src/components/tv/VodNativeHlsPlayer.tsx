@@ -1450,7 +1450,7 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
               }
             };
 
-            const first = await readChunkWithTimeout(14000);
+            const first = await readChunkWithTimeout(11500);
             if (!first.done && first.value) {
               receivedFirstChunk = true;
             }
@@ -1458,16 +1458,18 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
               if (!controller.signal.aborted) {
                 isSeekingFileListRef.current = false;
                 flMseReaderDoneRef.current = true;
-                if (flRetryCountRef.current < 2) {
+                // 0 bytes emitted before stream EOF (e.g. dead torrent / startup stall watchdog):
+                // fail over immediately instead of retrying the same stalled torrent twice.
+                if (onStreamError && !userIntentionallyPausedRef.current) {
+                  hideFrozenFrame();
+                  onStreamError();
+                } else if (flRetryCountRef.current < 1) {
                   flRetryCountRef.current += 1;
                   window.setTimeout(() => {
                     if (!controller.signal.aborted && videoRef.current === video) {
                       loadFileListStreamIntoVideo(video, flStreamUrl);
                     }
                   }, 1000);
-                } else if (onStreamError && !userIntentionallyPausedRef.current) {
-                  hideFrozenFrame();
-                  onStreamError();
                 }
               }
               return;
@@ -5298,6 +5300,340 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
   onNextEpisodeRef.current = onNextEpisode;
   const onClosePlayerRef = useRef(onClosePlayer);
   onClosePlayerRef.current = onClosePlayer;
+
+  const remoteSubStateRef = useRef({
+    embeddedSubtitleTracks,
+    onSelectEmbeddedSubtitle,
+    handleSelectQuickSubTrack,
+    activeSkipSegment,
+    isSkipIntroVisible,
+    subFontPx,
+    updateSubFontPx,
+    hlsUrl,
+    isForeign,
+  });
+  remoteSubStateRef.current = {
+    embeddedSubtitleTracks,
+    onSelectEmbeddedSubtitle,
+    handleSelectQuickSubTrack,
+    activeSkipSegment,
+    isSkipIntroVisible,
+    subFontPx,
+    updateSubFontPx,
+    hlsUrl,
+    isForeign,
+  };
+
+  // Super Smart Remote (/remote) live command bridge for VodNativeHlsPlayer
+  useEffect(() => {
+    const onRemoteVodCmd = (ev: Event) => {
+      const detail = (ev as CustomEvent<{
+        type?: string;
+        payload?: Record<string, unknown>;
+      }>).detail;
+      const type = detail?.type;
+      const payload = detail?.payload || {};
+      if (!type) return;
+
+      const s = remoteSubStateRef.current;
+      const v = videoRef.current;
+
+      if (type === 'seek_to') {
+        const sec = Number(payload.seconds);
+        if (Number.isFinite(sec) && sec >= 0) {
+          seekToAbsoluteSecondsRef.current(sec);
+        }
+        return;
+      }
+
+      if (type === 'volume_set' && v) {
+        const vol = Math.max(0, Math.min(1, Number(payload.volume)));
+        if (Number.isFinite(vol)) {
+          v.volume = vol;
+          if (vol > 0 && v.muted) {
+            v.muted = false;
+            setIsAutoMuted(false);
+          }
+          showTransportToast(`Volum: ${Math.round(vol * 100)}%`);
+        }
+        return;
+      }
+
+      if (type === 'volume_delta' && v) {
+        const delta = Number(payload.delta) || 0;
+        const nextVol = Math.max(0, Math.min(1, Math.round((v.volume + delta) * 20) / 20));
+        v.volume = nextVol;
+        if (nextVol > 0 && v.muted) {
+          v.muted = false;
+          setIsAutoMuted(false);
+        }
+        showTransportToast(`Volum: ${Math.round(nextVol * 100)}%`);
+        return;
+      }
+
+      if (type === 'mute_toggle' && v) {
+        v.muted = !v.muted;
+        if (!v.muted && v.volume === 0) {
+          v.volume = 0.8;
+        }
+        setIsAutoMuted(v.muted);
+        showTransportToast(v.muted ? 'Sunet oprit (Mut)' : 'Sunet pornit');
+        return;
+      }
+
+      if (type === 'skip_intro') {
+        const seg = s.activeSkipSegment;
+        if (seg && seg.endSec > 0) {
+          setDismissedSegmentIds((prev) =>
+            prev.includes(seg.id) ? prev : [...prev, seg.id]
+          );
+          seekToAbsoluteSecondsRef.current(seg.endSec);
+          showTransportToast(seg.toastLabel || 'Sărit peste intro');
+        } else {
+          triggerSeekRef.current(85);
+        }
+        return;
+      }
+
+      if (type === 'sub_font_delta') {
+        const deltaPx = Number(payload.deltaPx) || 0;
+        if (deltaPx !== 0) {
+          const nextPx = Math.max(14, Math.min(48, s.subFontPx + deltaPx));
+          s.updateSubFontPx(nextPx);
+          showTransportToast(`Mărime subtitrare: ${nextPx}px`);
+        }
+        return;
+      }
+
+      if (type === 'sub_offset_delta') {
+        const deltaSec = Number(payload.deltaSec) || 0;
+        if (deltaSec !== 0) {
+          setSubOffsetSec((prev) => {
+            const next = Math.round((prev + deltaSec) * 10) / 10;
+            showTransportToast(`Sincron subtitrare: ${next >= 0 ? '+' : ''}${next.toFixed(1)}s`);
+            return next;
+          });
+        }
+        return;
+      }
+
+      if (type === 'cycle_fit') {
+        cycleVideoFitModeRef.current();
+        return;
+      }
+
+      if (type === 'select_subtitle') {
+        const kind = String(payload.kind || 'toggle');
+        if (kind === 'off') {
+          onClearSubtitleRef.current?.();
+          setActiveSubTrackId(null);
+          showTransportToast('Subtitrări: Oprite');
+          return;
+        }
+        if (kind === 'toggle') {
+          void handleToggleSubtitlesRef.current();
+          return;
+        }
+        if (kind === 'mkv') {
+          const mkvIdx = Number(payload.mkvIndex);
+          const mkvTrack = (s.embeddedSubtitleTracks || []).find((t) => t.index === mkvIdx);
+          if (mkvTrack && s.onSelectEmbeddedSubtitle) {
+            setActiveSubTrackId(null);
+            s.onSelectEmbeddedSubtitle(mkvTrack);
+            showTransportToast(`Subtitrare MKV: ${mkvTrack.langLabel}`);
+          }
+          return;
+        }
+        if (kind === 'online') {
+          const trackId = String(payload.id || '');
+          const langCode = String(payload.langCode || '').toLowerCase();
+          const list = availableSubsRef.current || [];
+          const matched =
+            (trackId ? list.find((t) => t.id === trackId) : null) ||
+            (langCode ? list.find((t) => t.langCode2 === langCode) : null);
+          if (matched) {
+            void s.handleSelectQuickSubTrack(matched);
+            showTransportToast(`Subtitrare: ${matched.langLabel}`);
+          }
+          return;
+        }
+      }
+
+      if (type === 'select_audio') {
+        const targetId = Number(payload.id);
+        const list = audioTracksRef.current || [];
+        const idx = list.findIndex((t, i) => t.id === targetId || i === targetId);
+        if (idx < 0) return;
+        const trk = list[idx];
+        const needsServerReload = Boolean(
+          s.hlsUrl && (s.hlsUrl.includes('/api/filelist/') || s.hlsUrl.includes('/api/tv-proxy'))
+        );
+        if (v && streamOffsetRef.current + v.currentTime > 3 && needsServerReload) {
+          startAtSecondsRef.current = Math.floor(streamOffsetRef.current + v.currentTime);
+          appliedStartRef.current = false;
+        }
+        setActiveAudioTrack(trk.id);
+        if (needsServerReload) {
+          setForcedAudioIdx(idx);
+        }
+        if (!s.isForeign) {
+          saveActiveProfileMediaPrefs({
+            defaultAudioPref: inferAudioPrefFromTrackName(trk.name),
+          });
+        }
+        onSelectAudioTrackIndexRef.current?.(idx);
+        if (dashRef.current) {
+          const dashTracks = dashRef.current.getTracksFor('audio') || [];
+          if (dashTracks[trk.id]) dashRef.current.setCurrentTrack(dashTracks[trk.id]);
+        } else if (hlsRef.current && (!s.hlsUrl || !s.hlsUrl.includes('/api/tv-proxy'))) {
+          hlsRef.current.audioTrack = trk.id;
+        } else if (!hlsRef.current && (!s.hlsUrl || !s.hlsUrl.includes('/api/tv-proxy'))) {
+          const vAny = v as unknown as {
+            audioTracks?: { length: number; [k: number]: { enabled?: boolean } };
+          } | null;
+          if (vAny?.audioTracks && vAny.audioTracks.length > 0) {
+            for (let i = 0; i < vAny.audioTracks.length; i++) {
+              if (vAny.audioTracks[i]) vAny.audioTracks[i].enabled = i === trk.id;
+            }
+          }
+        }
+        showTransportToast(`Audio: ${trk.name}`);
+      }
+    };
+
+    window.addEventListener('aether:remote-vod-cmd', onRemoteVodCmd);
+    return () => {
+      window.removeEventListener('aether:remote-vod-cmd', onRemoteVodCmd);
+    };
+  }, []);
+
+  // Broadcast live player telemetry to useFilmioRemoteReceiver (throttled smoothly on integer seconds)
+  const lastRemoteSnapAtRef = useRef<number>(0);
+  const lastRemoteSnapKeyRef = useRef<string>('');
+  useEffect(() => {
+    const v = videoRef.current;
+    const muted = Boolean(v?.muted || isAutoMuted);
+    const volume = typeof v?.volume === 'number' && Number.isFinite(v.volume) ? v.volume : 1;
+    const visibleAudio = filterDisplayAudioItems(
+      audioTracks.map((trk, idx) => ({ trk, idx })),
+      (item) => item.trk.name,
+      isForeign
+    ).map((entry) => ({
+      id: entry.trk.id,
+      name: entry.trk.name,
+      active: entry.trk.id === activeAudioTrack || entry.idx === forcedAudioIdx,
+    }));
+    const activeAudioObj = visibleAudio.find((a) => a.active);
+
+    const subLangRank: Record<string, number> = {
+      ro: 1,
+      ru: 2,
+      en: 3,
+      it: 4,
+      es: 5,
+      fr: 6,
+      de: 7,
+    };
+    const subtitleOptions: Array<{
+      id: string;
+      kind: 'mkv' | 'online';
+      langCode: string;
+      label: string;
+      active: boolean;
+      mkvIndex?: number;
+    }> = [];
+    const seenMkvLang = new Set<string>();
+    const sortedMkv = [...(embeddedSubtitleTracks || [])].sort(
+      (a, b) => (subLangRank[a.langCode2] || 99) - (subLangRank[b.langCode2] || 99)
+    );
+    for (const trk of sortedMkv) {
+      if (!trk.isText || seenMkvLang.has(trk.langCode2)) continue;
+      const rank = subLangRank[trk.langCode2] || 99;
+      if (rank === 99 && subtitleOptions.length >= 10) continue;
+      seenMkvLang.add(trk.langCode2);
+      subtitleOptions.push({
+        id: `mkv_${trk.index}`,
+        kind: 'mkv',
+        langCode: trk.langCode2 || 'und',
+        label: `${trk.langLabel} (MKV)`,
+        active: Boolean(subtitleLabel && subtitleLabel.includes(trk.label)),
+        mkvIndex: trk.index,
+      });
+    }
+    const perLangCount: Record<string, number> = {};
+    const sortedOnline = [...(availableSubs || [])].sort(
+      (a, b) => (subLangRank[a.langCode2] || 99) - (subLangRank[b.langCode2] || 99)
+    );
+    for (const trk of sortedOnline) {
+      const lc = trk.langCode2 || 'und';
+      const rank = subLangRank[lc] || 99;
+      if (rank === 99) continue;
+      perLangCount[lc] = (perLangCount[lc] || 0) + 1;
+      if (perLangCount[lc] > 3) continue;
+      const baseLbl = String(trk.langLabel || lc.toUpperCase()).replace(/\s*#\d+\s*$/, '').trim();
+      subtitleOptions.push({
+        id: trk.id,
+        kind: 'online',
+        langCode: lc,
+        label: perLangCount[lc] > 1 ? `${baseLbl} #${perLangCount[lc]}` : baseLbl,
+        active: activeSubTrackId === trk.id,
+      });
+    }
+
+    const detail = {
+      active: true,
+      currentTime: Math.max(0, Math.floor(displayTimeSec || 0)),
+      duration: Math.max(0, Math.floor(effectiveDurationSec || 0)),
+      paused: Boolean(isPaused),
+      muted,
+      volume: Math.round(volume * 100) / 100,
+      isLoading: status === 'loading',
+      activeAudioId: activeAudioObj?.id ?? activeAudioTrack,
+      activeAudioLabel: activeAudioObj?.name || '',
+      audioTracks: visibleAudio,
+      activeSubId: activeSubTrackId || (subtitleLabel ? 'active' : null),
+      activeSubLabel: subtitleLabel || '',
+      subFontPx,
+      subOffsetSec,
+      subtitleTracks: subtitleOptions,
+      hasSkipIntro: Boolean(isSkipIntroVisible && activeSkipSegment),
+      skipIntroLabel: activeSkipSegment?.label || '',
+    };
+
+    const metaKey = `${detail.paused}|${detail.muted}|${detail.volume}|${detail.isLoading}|${detail.activeAudioId}|${detail.activeSubId}|${detail.activeSubLabel}|${detail.subFontPx}|${detail.subOffsetSec}|${detail.hasSkipIntro}|${detail.audioTracks.length}|${detail.subtitleTracks.length}`;
+    const now = Date.now();
+    if (metaKey !== lastRemoteSnapKeyRef.current || now - lastRemoteSnapAtRef.current >= 1400) {
+      lastRemoteSnapKeyRef.current = metaKey;
+      lastRemoteSnapAtRef.current = now;
+      window.dispatchEvent(new CustomEvent('aether:vod-live-snapshot', { detail }));
+    }
+  }, [
+    displayTimeSec,
+    effectiveDurationSec,
+    isPaused,
+    isAutoMuted,
+    status,
+    audioTracks,
+    activeAudioTrack,
+    forcedAudioIdx,
+    isForeign,
+    embeddedSubtitleTracks,
+    availableSubs,
+    activeSubTrackId,
+    subtitleLabel,
+    subFontPx,
+    subOffsetSec,
+    isSkipIntroVisible,
+    activeSkipSegment,
+  ]);
+
+  useEffect(() => {
+    return () => {
+      window.dispatchEvent(
+        new CustomEvent('aether:vod-live-snapshot', { detail: { active: false } })
+      );
+    };
+  }, []);
 
   const cycleVideoFitMode = () => {
     onWakeOsd?.();

@@ -1,0 +1,1121 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowUpDown,
+  Calendar,
+  Check,
+  ChevronDown,
+  Clock,
+  Film,
+  Heart,
+  Layers,
+  Loader2,
+  Play,
+  RotateCcw,
+  Star,
+  Tv,
+  Users,
+  X,
+} from 'lucide-react';
+import {
+  formatRemoteTime,
+  type RemoteVodState,
+} from '../../utils/remoteControlProtocol';
+import { resolveSafeVodPosterUrl } from '../../views/smartTvLampaHelpers';
+import { resolveTmdbExternalImdbId } from '../tv/SmartTvAdult18Section';
+import { fetchIedemItemDetail } from '../../services/iedemVodService';
+import { isEpisodeFutureAirDate } from '../../utils/seriesEpisodeAvailability';
+
+export interface RemoteEpisodeProgressEntry {
+  currentTime?: number;
+  duration?: number;
+  updatedAt?: number;
+  isWatched?: boolean;
+  watched?: boolean;
+}
+
+export function resolveEpisodeWatchStatus(
+  epMap: Record<string, RemoteEpisodeProgressEntry> | undefined,
+  season: number,
+  episode: number,
+  tvWatched?: boolean,
+  tvProgressPct?: number
+): {
+  isWatched: boolean;
+  progressPct: number;
+  currentTime: number;
+  duration: number;
+} {
+  const entry =
+    epMap?.[`S${season}E${episode}`] ||
+    epMap?.[`s${season}e${episode}`] ||
+    epMap?.[`${season}:${episode}`] ||
+    epMap?.[`${season}x${episode}`];
+  const currentTime = Number(entry?.currentTime || 0);
+  const duration = Number(entry?.duration || 0);
+  const ratioWatched = duration > 60 && currentTime / duration >= 0.9;
+  const isWatched = Boolean(
+    tvWatched || entry?.isWatched || entry?.watched || ratioWatched
+  );
+  const computedPct =
+    duration > 60 && currentTime > 10
+      ? Math.min(99, Math.max(4, Math.round((currentTime / duration) * 100)))
+      : 0;
+  const progressPct = isWatched
+    ? 100
+    : Math.max(computedPct, Number(tvProgressPct || 0));
+  return { isWatched, progressPct, currentTime, duration };
+}
+
+export interface RemoteDetailItem {
+  id: string;
+  imdbId?: string;
+  kpId?: string;
+  iedemFid?: number;
+  name: string;
+  type: 'movie' | 'series';
+  poster?: string;
+  backdrop?: string;
+  releaseInfo?: string;
+  year?: string;
+  rating?: string;
+  imdbRating?: string;
+  runtime?: string;
+  description?: string;
+  genres?: string[];
+  cast?: string[];
+  director?: string[];
+  networkBadge?: string;
+  isAdult18?: boolean;
+  eroticPct?: number;
+  season?: number;
+  episode?: number;
+  currentTime?: number;
+  duration?: number;
+  updatedAt?: number;
+  watched?: boolean;
+  episodeProgressMap?: Record<string, RemoteEpisodeProgressEntry>;
+}
+
+interface RemoteDetailEpisode {
+  season: number;
+  episode: number;
+  title?: string;
+  thumbnail?: string;
+  overview?: string;
+  released?: string;
+  tvWatched?: boolean;
+  tvProgressPct?: number;
+}
+
+interface EnrichedVodMeta {
+  description?: string;
+  backdrop?: string;
+  poster?: string;
+  imdbRating?: string;
+  runtime?: string;
+  releaseInfo?: string;
+  genres?: string[];
+  cast?: string[];
+  director?: string[];
+  resolvedImdbId?: string;
+  seasons: Record<number, RemoteDetailEpisode[]>;
+}
+
+interface RemoteVodDetailModalProps {
+  item: RemoteDetailItem | null;
+  activeVod: RemoteVodState | null;
+  resumeProgress?: {
+    season?: number;
+    episode?: number;
+    currentTime?: number;
+    duration?: number;
+    watched?: boolean;
+    episodeProgressMap?: Record<string, RemoteEpisodeProgressEntry>;
+  } | null;
+  isSaved: boolean;
+  targetDeviceName: string;
+  onClose: () => void;
+  onPlayOnTv: (
+    item: RemoteDetailItem,
+    opts?: { season?: number; episode?: number; startSec?: number }
+  ) => void | Promise<void>;
+  onToggleSave?: (item: RemoteDetailItem) => void | Promise<void>;
+}
+
+const metaMemoryCache = new Map<string, EnrichedVodMeta>();
+
+export const RemoteVodDetailModal: React.FC<RemoteVodDetailModalProps> = ({
+  item,
+  activeVod,
+  resumeProgress,
+  isSaved,
+  targetDeviceName,
+  onClose,
+  onPlayOnTv,
+  onToggleSave,
+}) => {
+  const [meta, setMeta] = useState<EnrichedVodMeta | null>(null);
+  const [isLoadingMeta, setIsLoadingMeta] = useState(false);
+  const [selectedSeason, setSelectedSeason] = useState<number>(1);
+  const [sortDesc, setSortDesc] = useState<boolean>(false);
+  const [isLaunching, setIsLaunching] = useState<boolean>(false);
+  const [isSavingFav, setIsSavingFav] = useState<boolean>(false);
+  const [isAboutExpanded, setIsAboutExpanded] = useState<boolean>(false);
+  const episodesAnchorRef = useRef<HTMLDivElement | null>(null);
+
+  // Close cleanly on Escape key
+  useEffect(() => {
+    if (!item) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [item, onClose]);
+
+  const isCurrentlyPlayingThis = useMemo(() => {
+    if (!item || !activeVod) return false;
+    const aId = String(activeVod.imdbId || activeVod.id || '').split(':')[0].toLowerCase();
+    const bId = String(item.imdbId || item.id || '').split(':')[0].toLowerCase();
+    if (aId && bId && aId === bId) return true;
+    return (
+      Boolean(activeVod.name) &&
+      activeVod.name.trim().toLowerCase() === item.name.trim().toLowerCase()
+    );
+  }, [item, activeVod]);
+
+  const effectiveSeason = useMemo(() => {
+    if (isCurrentlyPlayingThis && activeVod?.season) return activeVod.season;
+    if (resumeProgress?.season) return resumeProgress.season;
+    if (item?.season) return item.season;
+    return 1;
+  }, [isCurrentlyPlayingThis, activeVod?.season, resumeProgress?.season, item?.season]);
+
+  const effectiveEpisode = useMemo(() => {
+    if (isCurrentlyPlayingThis && activeVod?.episode) return activeVod.episode;
+    if (resumeProgress?.episode) return resumeProgress.episode;
+    if (item?.episode) return item.episode;
+    return undefined;
+  }, [isCurrentlyPlayingThis, activeVod?.episode, resumeProgress?.episode, item?.episode]);
+
+  const effectiveCurrentTime = useMemo(() => {
+    if (isCurrentlyPlayingThis && typeof activeVod?.currentTime === 'number' && activeVod.currentTime > 10) {
+      return activeVod.currentTime;
+    }
+    if (typeof resumeProgress?.currentTime === 'number' && resumeProgress.currentTime > 10) {
+      return resumeProgress.currentTime;
+    }
+    if (typeof item?.currentTime === 'number' && item.currentTime > 10) {
+      return item.currentTime;
+    }
+    return 0;
+  }, [isCurrentlyPlayingThis, activeVod?.currentTime, resumeProgress?.currentTime, item?.currentTime]);
+
+  const effectiveDuration = useMemo(() => {
+    if (isCurrentlyPlayingThis && activeVod?.duration && activeVod.duration > 60) {
+      return activeVod.duration;
+    }
+    if (resumeProgress?.duration && resumeProgress.duration > 60) {
+      return resumeProgress.duration;
+    }
+    if (item?.duration && item.duration > 60) {
+      return item.duration;
+    }
+    return 0;
+  }, [isCurrentlyPlayingThis, activeVod?.duration, resumeProgress?.duration, item?.duration]);
+
+  useEffect(() => {
+    if (!item) {
+      setMeta(null);
+      return;
+    }
+    setSelectedSeason(effectiveSeason || 1);
+    setSortDesc(false);
+    setIsLaunching(false);
+    setIsAboutExpanded(false);
+
+    const cacheKey = `${item.type}:${item.imdbId || item.id}:${item.name}`;
+    const cached = metaMemoryCache.get(cacheKey);
+    if (cached) {
+      setMeta(cached);
+      setIsLoadingMeta(false);
+      return;
+    }
+
+    let cancelled = false;
+    setIsLoadingMeta(true);
+    setMeta(null);
+
+    const loadDetails = async () => {
+      try {
+        let imdbId =
+          (item.imdbId && item.imdbId.startsWith('tt') ? item.imdbId : '') ||
+          (item.id && item.id.startsWith('tt') ? item.id.split(':')[0] : '');
+
+        // Resolve TMDB items (e.g., Cinema 18+) to canonical IMDb ID when needed
+        if (!imdbId) {
+          const tmdbMatch = String(item.id || '').match(/^tmdb_(movie|tv)_(\d+)$/);
+          if (tmdbMatch) {
+            const resolved = await resolveTmdbExternalImdbId(item.type, tmdbMatch[2]).catch(() => null);
+            if (resolved && resolved.startsWith('tt')) {
+              imdbId = resolved;
+            }
+          }
+        }
+
+        const result: EnrichedVodMeta = {
+          description: item.description,
+          backdrop: item.backdrop,
+          poster: item.poster,
+          imdbRating: item.imdbRating || item.rating,
+          runtime: item.runtime,
+          releaseInfo: item.releaseInfo || item.year,
+          genres: item.genres,
+          cast: item.cast,
+          director: item.director,
+          resolvedImdbId: imdbId || undefined,
+          seasons: {},
+        };
+
+        // 1. Kinopoisk / iEdem enrichment for Russian films/series/shows
+        if (item.iedemFid && item.iedemFid > 0) {
+          const iedemRes = await fetchIedemItemDetail(item.iedemFid).catch(() => null);
+          if (iedemRes) {
+            if (!result.description && iedemRes.description) {
+              result.description = iedemRes.description;
+            }
+            if (!result.releaseInfo && iedemRes.year) {
+              result.releaseInfo = String(iedemRes.year);
+            }
+            if (!result.runtime && iedemRes.duration && iedemRes.duration > 60) {
+              result.runtime = `${Math.round(iedemRes.duration / 60)} min`;
+            }
+          }
+        }
+
+        if (!imdbId && item.kpId && /^\d+$/.test(String(item.kpId))) {
+          const kpData = await fetch(
+            `https://kinopoiskapiunofficial.tech/api/v2.2/films/${encodeURIComponent(String(item.kpId))}`,
+            { headers: { 'X-API-KEY': '8c8e1a50-6322-4135-8875-5d40a5420d86' } }
+          )
+            .then((r) => (r.ok ? r.json() : null))
+            .catch(() => null);
+          if (kpData) {
+            if (kpData.imdbId && String(kpData.imdbId).startsWith('tt')) {
+              imdbId = String(kpData.imdbId);
+              result.resolvedImdbId = imdbId;
+            }
+            if (!result.description && (kpData.description || kpData.shortDescription)) {
+              result.description = String(kpData.description || kpData.shortDescription);
+            }
+            if (!result.imdbRating && (kpData.ratingImdb || kpData.ratingKinopoisk)) {
+              result.imdbRating = String(kpData.ratingImdb || kpData.ratingKinopoisk);
+            }
+            if (!result.runtime && kpData.filmLength) {
+              result.runtime = `${kpData.filmLength} min`;
+            }
+            if (!result.releaseInfo && kpData.year) {
+              result.releaseInfo = String(kpData.year);
+            }
+            if (!result.backdrop && kpData.coverUrl) {
+              result.backdrop = kpData.coverUrl;
+            }
+            if ((!result.genres || result.genres.length === 0) && Array.isArray(kpData.genres)) {
+              result.genres = kpData.genres
+                .map((g: { genre?: string }) => g?.genre)
+                .filter(Boolean)
+                .slice(0, 4);
+            }
+          }
+        }
+
+        // 2. Fallback title lookup on Cinemeta when IMDb ID is still unknown (e.g. Kinozal/FileList titles)
+        if (!imdbId && item.name && item.name.trim().length >= 2) {
+          const cmSearch = await fetch(
+            `https://v3-cinemeta.strem.io/catalog/${item.type}/top/search=${encodeURIComponent(item.name.trim())}.json`
+          )
+            .then((r) => (r.ok ? r.json() : null))
+            .catch(() => null);
+          const firstMatch = Array.isArray(cmSearch?.metas) ? cmSearch.metas[0] : null;
+          if (firstMatch && String(firstMatch.imdb_id || firstMatch.id || '').startsWith('tt')) {
+            const normTarget = item.name.toLowerCase().replace(/[^a-zа-яё0-9]/gi, '');
+            const normCand = String(firstMatch.name || '').toLowerCase().replace(/[^a-zа-яё0-9]/gi, '');
+            if (normCand && (normCand === normTarget || normCand.includes(normTarget) || normTarget.includes(normCand))) {
+              imdbId = String(firstMatch.imdb_id || firstMatch.id).split(':')[0];
+              result.resolvedImdbId = imdbId;
+            }
+          }
+        }
+
+        // 3. Canonical Cinemeta meta (backdrop, overview, IMDb score, runtime, cast, director, episodes)
+        if (imdbId) {
+          const cmMeta = await fetch(
+            `https://v3-cinemeta.strem.io/meta/${item.type}/${encodeURIComponent(imdbId)}.json`
+          )
+            .then((r) => (r.ok ? r.json() : null))
+            .catch(() => null);
+
+          const m = cmMeta?.meta;
+          if (m) {
+            if (!result.description && m.description) result.description = String(m.description);
+            if (!result.backdrop && (m.background || m.poster)) {
+              result.backdrop = m.background || m.poster;
+            }
+            if (!result.poster && m.poster) result.poster = m.poster;
+            if (m.imdbRating) result.imdbRating = String(m.imdbRating);
+            if (!result.runtime && m.runtime) result.runtime = String(m.runtime);
+            if (!result.releaseInfo && (m.releaseInfo || m.year)) {
+              result.releaseInfo = String(m.releaseInfo || m.year);
+            }
+            if ((!result.genres || result.genres.length === 0) && Array.isArray(m.genres)) {
+              result.genres = m.genres.slice(0, 5);
+            }
+            if (Array.isArray(m.cast) && m.cast.length > 0) {
+              result.cast = m.cast.slice(0, 6);
+            }
+            if (Array.isArray(m.director) && m.director.length > 0) {
+              result.director = m.director.slice(0, 3);
+            }
+
+            if (item.type === 'series' && Array.isArray(m.videos)) {
+              const seasons: Record<number, RemoteDetailEpisode[]> = {};
+              const nowMs = Date.now();
+              for (const v of m.videos) {
+                const s = Number(v.season || 0);
+                const e = Number(v.episode || 0);
+                if (s <= 0 || e <= 0) continue;
+                const relStr = v.released ? String(v.released).slice(0, 10) : undefined;
+                if (relStr && isEpisodeFutureAirDate(relStr, nowMs)) continue;
+                if (!seasons[s]) seasons[s] = [];
+                seasons[s].push({
+                  season: s,
+                  episode: e,
+                  title: v.name || v.title || undefined,
+                  thumbnail:
+                    v.thumbnail ||
+                    `https://episodes.metahub.space/${imdbId}/${s}/${e}/w780.jpg`,
+                  overview: (v.overview || v.description || '').trim().slice(0, 180) || undefined,
+                  released: relStr,
+                });
+              }
+              for (const sKey of Object.keys(seasons)) {
+                seasons[Number(sKey)].sort((a, b) => a.episode - b.episode);
+              }
+              result.seasons = seasons;
+            }
+          }
+        }
+
+        if (cancelled) return;
+        metaMemoryCache.set(cacheKey, result);
+        setMeta(result);
+
+        const seasonNums = Object.keys(result.seasons)
+          .map(Number)
+          .filter((n) => n > 0)
+          .sort((a, b) => a - b);
+        if (seasonNums.length > 0 && !seasonNums.includes(effectiveSeason || 1)) {
+          setSelectedSeason(seasonNums[0]);
+        }
+      } finally {
+        if (!cancelled) setIsLoadingMeta(false);
+      }
+    };
+
+    void loadDetails();
+    return () => {
+      cancelled = true;
+    };
+  }, [item, effectiveSeason]);
+
+  const availableSeasons = useMemo(() => {
+    const set = new Set<number>();
+    if (isCurrentlyPlayingThis && Array.isArray(activeVod?.availableSeasons)) {
+      for (const s of activeVod.availableSeasons) {
+        if (s > 0) set.add(s);
+      }
+    }
+    if (meta?.seasons) {
+      for (const k of Object.keys(meta.seasons)) {
+        const n = Number(k);
+        if (n > 0 && (meta.seasons[n]?.length || 0) > 0) set.add(n);
+      }
+    }
+    return Array.from(set).sort((a, b) => a - b);
+  }, [isCurrentlyPlayingThis, activeVod?.availableSeasons, meta?.seasons]);
+
+  const displayedEpisodes = useMemo(() => {
+    if (!item || item.type !== 'series') return [];
+    const cmEps = meta?.seasons?.[selectedSeason] || [];
+    const tvEps =
+      isCurrentlyPlayingThis &&
+      activeVod &&
+      selectedSeason === (activeVod.season || 1) &&
+      Array.isArray(activeVod.episodesInSeason)
+        ? activeVod.episodesInSeason
+        : [];
+
+    const cmByEp = new Map(cmEps.map((e) => [e.episode, e]));
+    const fallbackBackdrop = meta?.backdrop || item.backdrop || item.poster || '';
+
+    const merged: RemoteDetailEpisode[] =
+      tvEps.length > 0
+        ? tvEps.map((ep) => {
+            const cm = cmByEp.get(ep.episode);
+            return {
+              season: selectedSeason,
+              episode: ep.episode,
+              title: ep.title || cm?.title,
+              thumbnail: ep.thumbnail || cm?.thumbnail || fallbackBackdrop || undefined,
+              overview: ep.overview || cm?.overview,
+              released: ep.released || cm?.released,
+              tvWatched: ep.watched,
+              tvProgressPct: ep.progressPct,
+            };
+          })
+        : cmEps.map((ep) => ({
+            ...ep,
+            thumbnail: ep.thumbnail || fallbackBackdrop || undefined,
+          }));
+
+    return sortDesc ? [...merged].reverse() : merged;
+  }, [item, meta, selectedSeason, isCurrentlyPlayingThis, activeVod, sortDesc]);
+
+  const effectiveEpisodeProgressMap = useMemo(() => {
+    const merged: Record<string, RemoteEpisodeProgressEntry> = {
+      ...(item?.episodeProgressMap || {}),
+      ...(resumeProgress?.episodeProgressMap || {}),
+    };
+    return merged;
+  }, [item?.episodeProgressMap, resumeProgress?.episodeProgressMap]);
+
+  const seasonWatchedCount = useMemo(() => {
+    if (!displayedEpisodes.length) return 0;
+    let count = 0;
+    for (const ep of displayedEpisodes) {
+      const st = resolveEpisodeWatchStatus(
+        effectiveEpisodeProgressMap,
+        selectedSeason,
+        ep.episode,
+        ep.tvWatched,
+        ep.tvProgressPct
+      );
+      if (st.isWatched) count++;
+    }
+    return count;
+  }, [displayedEpisodes, effectiveEpisodeProgressMap, selectedSeason]);
+
+  if (!item) return null;
+
+  const posterUrl = resolveSafeVodPosterUrl(item) || meta?.poster || item.poster;
+  const backdropUrl = meta?.backdrop || item.backdrop || posterUrl;
+  const ratingText = meta?.imdbRating || item.imdbRating || item.rating;
+  const yearText = meta?.releaseInfo || item.releaseInfo || item.year;
+  const runtimeText = meta?.runtime || item.runtime;
+  const genresList = (meta?.genres && meta.genres.length > 0 ? meta.genres : item.genres) || [];
+  const descriptionText = meta?.description || item.description;
+  const castList = meta?.cast || item.cast || [];
+  const directorList = meta?.director || item.director || [];
+
+  const enrichedLaunchItem: RemoteDetailItem = {
+    ...item,
+    imdbId: meta?.resolvedImdbId || item.imdbId,
+    poster: posterUrl || item.poster,
+    backdrop: backdropUrl || item.backdrop,
+    description: descriptionText,
+    imdbRating: ratingText,
+    rating: ratingText,
+    releaseInfo: yearText,
+    genres: genresList,
+  };
+
+  const progressPct =
+    effectiveCurrentTime > 10 && effectiveDuration > 60
+      ? Math.min(100, Math.max(4, Math.round((effectiveCurrentTime / effectiveDuration) * 100)))
+      : 0;
+
+  const hasResume = effectiveCurrentTime > 15 && progressPct < 92;
+
+  const primaryCtaLabel = isCurrentlyPlayingThis
+    ? item.type === 'series' && effectiveSeason && effectiveEpisode
+      ? `Rulează acum · S${effectiveSeason}:E${effectiveEpisode}`
+      : 'Rulează acum pe TV'
+    : hasResume
+      ? item.type === 'series' && effectiveSeason && effectiveEpisode
+        ? `Continuă S${effectiveSeason}:E${effectiveEpisode} · ${formatRemoteTime(effectiveCurrentTime)}`
+        : `Continuă de la ${formatRemoteTime(effectiveCurrentTime)}`
+      : `Redă pe ${targetDeviceName}`;
+
+  const triggerPlay = async (opts?: { season?: number; episode?: number; startSec?: number }) => {
+    if (isLaunching) return;
+    setIsLaunching(true);
+    try {
+      await onPlayOnTv(enrichedLaunchItem, opts);
+      onClose();
+    } finally {
+      setIsLaunching(false);
+    }
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 bg-black/75 backdrop-blur-md flex items-end sm:items-center justify-center p-0 sm:p-4"
+      onClick={onClose}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={`Detalii ${item.name}`}
+        onClick={(e) => e.stopPropagation()}
+        className="w-full sm:max-w-2xl max-h-[92dvh] rounded-t-[28px] sm:rounded-[28px] bg-[#121318] border border-white/[0.12] shadow-[0_24px_80px_rgba(0,0,0,0.85)] overflow-hidden flex flex-col"
+        style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}
+      >
+        {/* Scrollable Content */}
+        <div className="overflow-y-auto overflow-x-hidden flex-1">
+          {/* Hero Backdrop Header */}
+          <div className="relative min-h-[220px] sm:min-h-[250px] bg-[#0B0C10] overflow-hidden flex items-end p-4 sm:p-6">
+            {backdropUrl && (
+              <img
+                src={backdropUrl}
+                alt=""
+                aria-hidden="true"
+                referrerPolicy="no-referrer"
+                className="absolute inset-0 w-full h-full object-cover opacity-45 scale-105"
+              />
+            )}
+            <div
+              aria-hidden="true"
+              className="absolute inset-0 bg-gradient-to-t from-[#121318] via-[#121318]/70 to-black/35"
+            />
+
+            {/* Top-Right Close Button */}
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Închide detalii"
+              style={{ touchAction: 'manipulation' }}
+              className="absolute top-3.5 right-3.5 z-20 w-11 h-11 min-w-[44px] min-h-[44px] rounded-full bg-black/60 hover:bg-black/80 text-white border border-white/15 flex items-center justify-center cursor-pointer transition active:scale-95"
+            >
+              <X className="w-5 h-5" />
+            </button>
+
+            {/* Poster + Title Hero Cluster (always dark cinema scrim so text stays high-contrast in both Dark & Light modes) */}
+            <div className="relative z-10 flex items-end gap-4 w-full pt-8 min-w-0">
+              {posterUrl ? (
+                <img
+                  src={posterUrl}
+                  alt={item.name}
+                  referrerPolicy="no-referrer"
+                  className="w-[96px] h-[144px] sm:w-[116px] sm:h-[174px] rounded-2xl object-cover shrink-0 border border-white/20 shadow-2xl bg-zinc-900"
+                />
+              ) : (
+                <div className="w-[96px] h-[144px] sm:w-[116px] sm:h-[174px] rounded-2xl bg-[#1A1C24] border border-white/15 shrink-0 flex items-center justify-center text-[#E2BE74]">
+                  <Film className="w-8 h-8" />
+                </div>
+              )}
+
+              <div className="min-w-0 flex-1 space-y-2 pb-0.5">
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <span
+                    style={{ backgroundColor: 'rgba(226,190,116,0.18)', color: '#E2BE74' }}
+                    className="px-2.5 py-0.5 rounded-full text-xs font-semibold border border-[#E2BE74]/30"
+                  >
+                    {item.type === 'series' ? 'Serial' : 'Film'}
+                  </span>
+                  {ratingText && (
+                    <span
+                      style={{ backgroundColor: 'rgba(0,0,0,0.65)', color: '#E2BE74' }}
+                      className="px-2.5 py-0.5 rounded-full text-xs font-bold tabular-nums inline-flex items-center gap-1 border border-white/15"
+                    >
+                      <Star className="w-3 h-3 fill-current" />
+                      <span>IMDb {ratingText}</span>
+                    </span>
+                  )}
+                  {item.networkBadge && (
+                    <span
+                      style={{ backgroundColor: 'rgba(255,255,255,0.12)', color: '#ffffff' }}
+                      className="px-2.5 py-0.5 rounded-full text-xs font-medium"
+                    >
+                      {item.networkBadge}
+                    </span>
+                  )}
+                  {typeof item.eroticPct === 'number' && (
+                    <span
+                      style={{ backgroundColor: 'rgba(225,29,72,0.85)', color: '#ffffff' }}
+                      className="px-2 py-0.5 rounded-full text-xs font-bold tabular-nums"
+                    >
+                      18+ · {item.eroticPct}%
+                    </span>
+                  )}
+                </div>
+
+                <h2
+                  style={{ color: '#ffffff' }}
+                  className="text-xl sm:text-2xl font-bold leading-tight line-clamp-2 drop-shadow"
+                >
+                  {item.name}
+                </h2>
+
+                <div
+                  style={{ color: 'rgba(255,255,255,0.78)' }}
+                  className="flex items-center gap-2.5 text-xs sm:text-sm flex-wrap tabular-nums"
+                >
+                  {yearText && (
+                    <span className="inline-flex items-center gap-1">
+                      <Calendar className="w-3.5 h-3.5 opacity-75" />
+                      <span>{yearText}</span>
+                    </span>
+                  )}
+                  {runtimeText && (
+                    <span className="inline-flex items-center gap-1">
+                      <Clock className="w-3.5 h-3.5 opacity-75" />
+                      <span>{runtimeText}</span>
+                    </span>
+                  )}
+                  {availableSeasons.length > 0 && (
+                    <span className="inline-flex items-center gap-1">
+                      <Layers className="w-3.5 h-3.5 opacity-75" />
+                      <span>
+                        {availableSeasons.length === 1
+                          ? '1 sezon'
+                          : `${availableSeasons.length} sezoane`}
+                      </span>
+                    </span>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Body Content */}
+          <div className="p-4 sm:p-6 space-y-5">
+            {/* Resume Progress Strip if available */}
+            {progressPct > 0 && (
+              <div className="space-y-1.5 rounded-2xl bg-white/[0.05] border border-white/[0.08] p-3">
+                <div className="flex items-center justify-between text-xs font-medium text-white/75 tabular-nums">
+                  <span>
+                    {item.type === 'series' && effectiveSeason && effectiveEpisode
+                      ? `Progres · Sezonul ${effectiveSeason}, Episodul ${effectiveEpisode}`
+                      : 'Progres vizionare'}
+                  </span>
+                  <span>
+                    {formatRemoteTime(effectiveCurrentTime)}
+                    {effectiveDuration > 0 ? ` / ${formatRemoteTime(effectiveDuration)}` : ''}
+                  </span>
+                </div>
+                <div className="h-2 w-full rounded-full bg-white/10 overflow-hidden">
+                  <div
+                    className="h-full rounded-full bg-[#E2BE74]"
+                    style={{ width: `${progressPct}%` }}
+                  />
+                </div>
+              </div>
+            )}
+
+            {/* Primary CTA Buttons — Play on TV ONLY when user explicitly taps here */}
+            <div className="flex flex-wrap items-center gap-2.5">
+              {isCurrentlyPlayingThis ? (
+                <>
+                  <button
+                    type="button"
+                    disabled={isLaunching}
+                    onClick={() =>
+                      void triggerPlay({
+                        season: effectiveSeason,
+                        episode: effectiveEpisode,
+                        startSec: 0,
+                      })
+                    }
+                    style={{ touchAction: 'manipulation' }}
+                    className="flex-1 min-w-[180px] min-h-[48px] px-4 rounded-2xl bg-[#E2BE74] hover:bg-[#ecd091] active:scale-[0.98] text-black font-bold text-sm inline-flex items-center justify-center gap-2 transition cursor-pointer shadow-lg"
+                  >
+                    {isLaunching ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <RotateCcw className="w-4 h-4" />
+                    )}
+                    <span>Redă de la început</span>
+                  </button>
+                  <div className="min-h-[48px] px-3.5 rounded-2xl bg-emerald-500/15 border border-emerald-400/25 text-emerald-300 text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5">
+                    <Tv className="w-4 h-4 shrink-0" />
+                    <span className="truncate">{primaryCtaLabel}</span>
+                  </div>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  disabled={isLaunching}
+                  onClick={() =>
+                    void triggerPlay({
+                      season: item.type === 'series' ? effectiveSeason : undefined,
+                      episode: item.type === 'series' ? effectiveEpisode || 1 : undefined,
+                      startSec: hasResume ? effectiveCurrentTime : 0,
+                    })
+                  }
+                  style={{ touchAction: 'manipulation' }}
+                  className="flex-1 min-w-[200px] min-h-[50px] px-5 rounded-2xl bg-[#E2BE74] hover:bg-[#ecd091] active:scale-[0.98] text-black font-bold text-sm sm:text-base inline-flex items-center justify-center gap-2 transition cursor-pointer shadow-[0_10px_28px_rgba(226,190,116,0.3)]"
+                >
+                  {isLaunching ? (
+                    <Loader2 className="w-5 h-5 animate-spin" />
+                  ) : (
+                    <Play className="w-5 h-5 fill-current" />
+                  )}
+                  <span className="truncate">{primaryCtaLabel}</span>
+                </button>
+              )}
+
+              {onToggleSave && (
+                <button
+                  type="button"
+                  disabled={isSavingFav}
+                  onClick={async () => {
+                    if (isSavingFav) return;
+                    setIsSavingFav(true);
+                    try {
+                      await onToggleSave(enrichedLaunchItem);
+                    } finally {
+                      setIsSavingFav(false);
+                    }
+                  }}
+                  style={{ touchAction: 'manipulation' }}
+                  className={`min-h-[48px] px-4 rounded-2xl border text-sm font-semibold inline-flex items-center justify-center gap-2 transition active:scale-95 cursor-pointer ${
+                    isSaved
+                      ? 'bg-[#E2BE74]/18 border-[#E2BE74]/40 text-[#E2BE74]'
+                      : 'bg-white/[0.07] hover:bg-white/[0.14] border-white/[0.1] text-white'
+                  }`}
+                >
+                  <Heart className={`w-4 h-4 ${isSaved ? 'fill-current' : ''}`} />
+                  <span>{isSaved ? 'Salvat' : 'Favorite'}</span>
+                </button>
+              )}
+            </div>
+
+            {/* Collapsible About / Synopsis / Cast Accordion (Collapsed by default so Episodes stay immediately visible) */}
+            <div className="rounded-2xl bg-white/[0.04] border border-white/[0.08] overflow-hidden">
+              <button
+                type="button"
+                aria-expanded={isAboutExpanded}
+                onClick={() => setIsAboutExpanded((v) => !v)}
+                style={{ touchAction: 'manipulation' }}
+                className="w-full min-h-[48px] px-4 py-3 text-left flex items-center justify-between gap-3 hover:bg-white/[0.05] transition cursor-pointer"
+              >
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="text-xs font-semibold uppercase tracking-wider text-white/60">
+                      Despre titlu{castList.length > 0 ? ' & Distribuție' : ''}
+                    </span>
+                    {!isAboutExpanded && genresList.length > 0 && (
+                      <span className="text-xs text-[#E2BE74]/85 truncate">
+                        · {genresList.slice(0, 3).join(' · ')}
+                      </span>
+                    )}
+                  </div>
+                  {!isAboutExpanded && (
+                    <p className="text-xs sm:text-[13px] text-white/55 line-clamp-1">
+                      {isLoadingMeta && !descriptionText
+                        ? 'Se încarcă detalii...'
+                        : descriptionText ||
+                          (castList.length > 0
+                            ? castList.join(', ')
+                            : 'Apasă pentru descriere și distribuție')}
+                    </p>
+                  )}
+                </div>
+                <span className="w-8 h-8 rounded-full bg-white/[0.07] flex items-center justify-center text-white/75 shrink-0">
+                  <ChevronDown
+                    className={`w-4 h-4 transition-transform duration-200 ${
+                      isAboutExpanded ? 'rotate-180 text-[#E2BE74]' : ''
+                    }`}
+                  />
+                </span>
+              </button>
+
+              {isAboutExpanded && (
+                <div className="px-4 pb-4 pt-1 space-y-3.5 border-t border-white/[0.07]">
+                  {genresList.length > 0 && (
+                    <div className="flex items-center gap-1.5 flex-wrap pt-1">
+                      {genresList.map((g) => (
+                        <span
+                          key={g}
+                          className="px-2.5 py-0.5 rounded-full text-xs font-medium bg-white/[0.07] text-white/80 border border-white/[0.08]"
+                        >
+                          {g}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+
+                  {isLoadingMeta && !descriptionText ? (
+                    <div className="space-y-2 animate-pulse">
+                      <div className="h-3.5 rounded bg-white/10 w-full" />
+                      <div className="h-3.5 rounded bg-white/10 w-11/12" />
+                      <div className="h-3.5 rounded bg-white/10 w-3/4" />
+                    </div>
+                  ) : descriptionText ? (
+                    <p className="text-sm sm:text-[15px] leading-relaxed text-white/85">
+                      {descriptionText}
+                    </p>
+                  ) : (
+                    <p className="text-sm text-white/50">
+                      Nu există descriere suplimentară pentru acest titlu.
+                    </p>
+                  )}
+
+                  {(castList.length > 0 || directorList.length > 0) && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-xl bg-white/[0.04] border border-white/[0.07] p-3">
+                      {castList.length > 0 && (
+                        <div className="space-y-1 min-w-0">
+                          <div className="text-[11px] font-semibold uppercase tracking-wider text-white/45 inline-flex items-center gap-1.5">
+                            <Users className="w-3.5 h-3.5 text-[#E2BE74]" />
+                            <span>Distribuție</span>
+                          </div>
+                          <p className="text-xs sm:text-sm text-white/80 leading-snug">
+                            {castList.join(', ')}
+                          </p>
+                        </div>
+                      )}
+                      {directorList.length > 0 && (
+                        <div className="space-y-1 min-w-0">
+                          <div className="text-[11px] font-semibold uppercase tracking-wider text-white/45">
+                            Regie
+                          </div>
+                          <p className="text-xs sm:text-sm text-white/80 leading-snug">
+                            {directorList.join(', ')}
+                          </p>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* Series Seasons & Episodes Picker */}
+            {item.type === 'series' && (
+              <div ref={episodesAnchorRef} className="space-y-3 pt-1">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <h3 className="text-sm sm:text-base font-semibold text-white inline-flex items-center gap-2 flex-wrap">
+                    <Layers className="w-4 h-4 text-[#E2BE74]" />
+                    <span>Episoade</span>
+                    {displayedEpisodes.length > 0 && (
+                      <span className="text-xs font-medium text-white/50 tabular-nums">
+                        ({displayedEpisodes.length})
+                      </span>
+                    )}
+                    {seasonWatchedCount > 0 && (
+                      <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-400/25 tabular-nums inline-flex items-center gap-1">
+                        <Check className="w-3 h-3 stroke-[3]" />
+                        <span>
+                          {seasonWatchedCount}/{displayedEpisodes.length} vizionate
+                        </span>
+                      </span>
+                    )}
+                  </h3>
+                  {displayedEpisodes.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => setSortDesc((v) => !v)}
+                      className="min-h-[36px] px-3 rounded-full bg-white/[0.07] hover:bg-white/[0.14] text-xs font-semibold text-white/80 inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <ArrowUpDown className="w-3.5 h-3.5 text-[#E2BE74]" />
+                      <span>{sortDesc ? 'N → 1' : '1 → N'}</span>
+                    </button>
+                  )}
+                </div>
+
+                {availableSeasons.length > 0 && (
+                  <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+                    {availableSeasons.map((sNum) => {
+                      const active = selectedSeason === sNum;
+                      return (
+                        <button
+                          key={sNum}
+                          type="button"
+                          onClick={() => setSelectedSeason(sNum)}
+                          className={`shrink-0 min-h-[38px] px-3.5 rounded-full text-xs font-semibold border transition cursor-pointer ${
+                            active
+                              ? 'bg-[#E2BE74] text-black border-[#E2BE74]'
+                              : 'bg-white/[0.06] hover:bg-white/[0.12] text-white/80 border-white/[0.08]'
+                          }`}
+                        >
+                          Sezonul {sNum}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {isLoadingMeta && displayedEpisodes.length === 0 ? (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    {[0, 1, 2, 3].map((i) => (
+                      <div
+                        key={i}
+                        className="h-24 rounded-2xl bg-white/[0.05] animate-pulse"
+                      />
+                    ))}
+                  </div>
+                ) : displayedEpisodes.length > 0 ? (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    {displayedEpisodes.map((ep) => {
+                      const isCurEp =
+                        isCurrentlyPlayingThis &&
+                        activeVod?.season === selectedSeason &&
+                        activeVod?.episode === ep.episode;
+                      const epStatus = resolveEpisodeWatchStatus(
+                        effectiveEpisodeProgressMap,
+                        selectedSeason,
+                        ep.episode,
+                        ep.tvWatched,
+                        ep.tvProgressPct
+                      );
+                      const isWatched = !isCurEp && epStatus.isWatched;
+                      const liveCurPct =
+                        isCurEp && activeVod && activeVod.duration > 60
+                          ? Math.min(
+                              100,
+                              Math.max(4, Math.round((activeVod.currentTime / activeVod.duration) * 100))
+                            )
+                          : epStatus.progressPct;
+                      const cleanEpTitle =
+                        ep.title &&
+                        !/^episod(?:ul|e)?\s*\d+$/i.test(ep.title.trim()) &&
+                        !/^серия\s*\d+$/i.test(ep.title.trim())
+                          ? ep.title.trim()
+                          : `Episodul ${ep.episode}`;
+                      return (
+                        <button
+                          key={`${selectedSeason}_${ep.episode}`}
+                          type="button"
+                          disabled={isLaunching}
+                          onClick={() =>
+                            void triggerPlay({
+                              season: selectedSeason,
+                              episode: ep.episode,
+                              startSec:
+                                !epStatus.isWatched && epStatus.currentTime > 15
+                                  ? epStatus.currentTime
+                                  : 0,
+                            })
+                          }
+                          style={{ touchAction: 'manipulation' }}
+                          className={`group w-full overflow-hidden text-left rounded-2xl border p-2.5 flex items-center gap-3 transition active:scale-[0.99] cursor-pointer min-w-0 ${
+                            isCurEp
+                              ? 'bg-[#E2BE74]/14 border-[#E2BE74]/50 shadow-md'
+                              : isWatched
+                                ? 'bg-white/[0.03] hover:bg-white/[0.08] border-emerald-400/25'
+                                : 'bg-white/[0.05] hover:bg-white/[0.1] border-white/[0.08]'
+                          }`}
+                        >
+                          <div className="relative w-[114px] h-[64px] rounded-xl overflow-hidden bg-zinc-900 shrink-0 border border-white/10">
+                            {ep.thumbnail ? (
+                              <img
+                                src={ep.thumbnail}
+                                alt={cleanEpTitle}
+                                loading="lazy"
+                                referrerPolicy="no-referrer"
+                                onError={(e) => {
+                                  if (
+                                    posterUrl &&
+                                    e.currentTarget.src !== posterUrl &&
+                                    !e.currentTarget.dataset.fb
+                                  ) {
+                                    e.currentTarget.dataset.fb = '1';
+                                    e.currentTarget.src = posterUrl;
+                                  } else {
+                                    e.currentTarget.style.display = 'none';
+                                  }
+                                }}
+                                className={`w-full h-full object-cover group-hover:scale-105 transition-transform duration-300 ${
+                                  isWatched ? 'opacity-70' : ''
+                                }`}
+                              />
+                            ) : (
+                              <div className="w-full h-full flex items-center justify-center text-white/30">
+                                <Film className="w-5 h-5" />
+                              </div>
+                            )}
+                            <div
+                              aria-hidden="true"
+                              className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-black/20"
+                            />
+                            <span
+                              style={{ color: '#ffffff', backgroundColor: 'rgba(0,0,0,0.8)' }}
+                              className="absolute bottom-1.5 left-1.5 px-1.5 py-0.5 rounded text-[10px] font-bold tabular-nums leading-none"
+                            >
+                              E{ep.episode}
+                            </span>
+                            {isCurEp ? (
+                              <span
+                                style={{ color: '#000000', backgroundColor: '#E2BE74' }}
+                                className="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded text-[10px] font-bold leading-none shadow"
+                              >
+                                Acum
+                              </span>
+                            ) : isWatched ? (
+                              <span
+                                style={{ color: '#052E16', backgroundColor: '#34D399' }}
+                                className="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded-md text-[10px] font-bold leading-none inline-flex items-center gap-0.5 shadow"
+                              >
+                                <Check className="w-2.5 h-2.5 stroke-[3]" />
+                                <span>Vizionat</span>
+                              </span>
+                            ) : null}
+                            {/* Bottom Progress Bar (Emerald 100% if watched, Warm Gold if in-progress) */}
+                            {isWatched ? (
+                              <div className="absolute bottom-0 inset-x-0 h-1 bg-black/50">
+                                <div className="h-full w-full bg-emerald-400" />
+                              </div>
+                            ) : liveCurPct > 0 ? (
+                              <div className="absolute bottom-0 inset-x-0 h-1 bg-black/60">
+                                <div
+                                  className="h-full bg-[#E2BE74]"
+                                  style={{ width: `${Math.min(100, liveCurPct)}%` }}
+                                />
+                              </div>
+                            ) : null}
+                          </div>
+
+                          <div className="min-w-0 flex-1 space-y-0.5">
+                            <div
+                              className={`text-xs sm:text-sm font-semibold truncate ${
+                                isCurEp
+                                  ? 'text-[#E2BE74]'
+                                  : isWatched
+                                    ? 'text-white/70'
+                                    : 'text-white'
+                              }`}
+                            >
+                              {cleanEpTitle}
+                            </div>
+                            <div className="text-[11px] text-white/55 tabular-nums truncate">
+                              {isCurEp
+                                ? 'Rulează acum pe TV'
+                                : isWatched
+                                  ? `Vizionat · S${selectedSeason}:E${ep.episode}`
+                                  : epStatus.progressPct > 0
+                                    ? `Continuă · ${formatRemoteTime(epStatus.currentTime)} (${epStatus.progressPct}%)`
+                                    : ep.released || `Sezonul ${selectedSeason} · Ep. ${ep.episode}`}
+                            </div>
+                            {ep.overview && (
+                              <p className="text-[11px] text-white/45 line-clamp-2 leading-snug">
+                                {ep.overview}
+                              </p>
+                            )}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <p className="text-xs text-white/50">
+                    Lista de episoade va fi încărcată complet pe TV la pornirea redării.
+                  </p>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};

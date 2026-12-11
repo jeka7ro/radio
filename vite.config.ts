@@ -6,6 +6,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { spawn } from 'node:child_process';
 import { invokeWebHandlerOnNodeHttp } from './server/nodeHttpAdapter.ts';
+import { handleRemoteControlRequest } from './src/server/remoteControlServer.ts';
 // @ts-ignore — canonical isomorphic continuity & Web Fetch handlers shared with Netlify + QNAP
 import { dedupeAndMergeProgressMaps } from './src/shared/continuitySync.mjs';
 // @ts-ignore
@@ -74,6 +75,55 @@ function tvStreamProxyPlugin(): Plugin {
         const hifiDir = path.resolve(process.cwd(), 'dist/hifi');
         if (!fs.existsSync(hifiDir)) fs.mkdirSync(hifiDir, { recursive: true });
         fs.writeFileSync(path.join(hifiDir, 'index.html'), hifiHtml, 'utf8');
+
+        // Dedicated root-scoped HTML for https://hifi.filmio.my (zero scope overlap with filmio.my)
+        const hifiAppDir = path.resolve(process.cwd(), 'dist/hifi-app');
+        if (!fs.existsSync(hifiAppDir)) fs.mkdirSync(hifiAppDir, { recursive: true });
+        fs.writeFileSync(
+          path.join(hifiAppDir, 'index.html'),
+          hifiHtml.replace('href="/hifi-manifest.webmanifest"', 'href="/hifi-app-manifest.webmanifest"'),
+          'utf8'
+        );
+
+        // Emit dedicated static dist/remote/index.html so iOS/iPadOS "Add to Home Screen" opens Filmio Remote standalone (/remote), never /tv
+        const remoteHtml = baseHtml
+          .replace('href="/manifest.webmanifest"', 'href="/remote-manifest.webmanifest"')
+          .replace(/href="\/apple-touch-icon\.png"/g, 'href="/icons/remote-180.png"')
+          .replace(/href="\/favicon\.ico"/g, 'href="/icons/remote-192.png"')
+          .replace(/href="\/icons\/favicon-32x32\.png"/g, 'href="/icons/remote-192.png"')
+          .replace(/href="\/icons\/favicon\.svg"/g, 'href="/icons/remote-favicon.svg"')
+          .replace(/href="\/icons\/icon-192\.png"/g, 'href="/icons/remote-192.png"')
+          .replace(/href="\/icons\/icon-512\.png"/g, 'href="/icons/remote-512.png"')
+          .replace(/content="\/icons\/icon-512\.png"/g, 'content="/icons/remote-512.png"')
+          .replace(/content="\/icons\/icon-192\.png"/g, 'content="/icons/remote-192.png"')
+          .replace(/src="\/icons\/icon-192\.svg"/g, 'src="/icons/remote-favicon.svg"')
+          .replace(/content="#080b12"/g, 'content="#000000"')
+          .replace(/content="Filmio"/g, 'content="Filmio Remote"')
+          .replace('<title>Filmio</title>', '<title>Filmio Remote</title>')
+          .replace(
+            'rgba(56, 189, 248, 0.45)',
+            'rgba(226, 190, 116, 0.45)'
+          )
+          .replace(
+            'Film<span style="color:#38bdf8;">io</span>',
+            'Film<span style="color:#E2BE74;">io</span> Remote'
+          )
+          .replace(
+            'Se încarcă interfața Filmio TV...',
+            'Se încarcă Filmio Remote...'
+          );
+        const remoteDir = path.resolve(process.cwd(), 'dist/remote');
+        if (!fs.existsSync(remoteDir)) fs.mkdirSync(remoteDir, { recursive: true });
+        fs.writeFileSync(path.join(remoteDir, 'index.html'), remoteHtml, 'utf8');
+
+        // Dedicated root-scoped HTML for https://remote.filmio.my (zero scope overlap with filmio.my)
+        const remoteAppDir = path.resolve(process.cwd(), 'dist/remote-app');
+        if (!fs.existsSync(remoteAppDir)) fs.mkdirSync(remoteAppDir, { recursive: true });
+        fs.writeFileSync(
+          path.join(remoteAppDir, 'index.html'),
+          remoteHtml.replace('href="/remote-manifest.webmanifest"', 'href="/remote-app-manifest.webmanifest"'),
+          'utf8'
+        );
       }
     },
     transformIndexHtml(html, ctx) {
@@ -1712,6 +1762,10 @@ function tvStreamProxyPlugin(): Plugin {
         }
         if (req.url && req.url.startsWith('/api/youtube')) {
           const handled = await handleYouTubeRequest(req, res);
+          if (handled) return;
+        }
+        if (req.url && req.url.startsWith('/api/remote')) {
+          const handled = await handleRemoteControlRequest(req, res);
           if (handled) return;
         }
         next();

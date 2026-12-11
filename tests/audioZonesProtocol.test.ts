@@ -1,17 +1,23 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildAirPlaySyncSignalPath,
   buildDidlLiteMetadata,
   buildSignalPath,
   buildSoapEnvelope,
+  computeAirPlaySyncGroupMutation,
   computeZoneVolumeUpdate,
   extractSoapTagValue,
+  formatDevialetSourceLabel,
   formatHhMmSs,
+  isHlsRadioStreamUrl,
   isValidPrivateLanIpv4,
   parseHhMmSs,
   parseSonosZoneGroupStateXml,
   pickNextQueueTrack,
+  resolveSonosGroupHost,
   shouldAutoAdvanceZone,
+  type AudioZoneInfo,
 } from '../src/server/audioZonesProtocol.ts';
 
 test('isValidPrivateLanIpv4 allows only RFC1918 LAN IPv4 addresses and blocks SSRF targets', () => {
@@ -263,4 +269,170 @@ test('computeZoneVolumeUpdate clamps 0..100, unmutes when raised above 0, and av
     muted: true,
     shouldUnmute: false,
   });
+});
+
+test('resolveSonosGroupHost always picks actively PLAYING Sonos coordinator over selected idle Roam 2', () => {
+  const makeZone = (overrides: Partial<AudioZoneInfo> & { id: string; name: string }): AudioZoneInfo => ({
+    uuid: overrides.id.replace(/^sonos:/, ''),
+    kind: 'sonos',
+    model: 'Sonos Speaker',
+    subtitle: overrides.model || 'Sonos Speaker',
+    ip: '192.168.2.10',
+    port: 1400,
+    online: true,
+    groupId: overrides.id,
+    coordinatorId: overrides.id,
+    isCoordinator: true,
+    groupMemberIds: [overrides.id],
+    satellites: [],
+    volume: 30,
+    muted: false,
+    transportState: 'STOPPED',
+    elapsedSec: 0,
+    durationSec: 0,
+    maxSampleRateHz: 48000,
+    maxBitDepth: 24,
+    supportsGrouping: true,
+    avTransportPath: '/MediaRenderer/AVTransport/Control',
+    renderingControlPath: '/MediaRenderer/RenderingControl/Control',
+    ...overrides,
+  });
+
+  const devialet = makeZone({
+    id: 'devialet:1',
+    name: 'Phantom Ultimate 108 dB',
+    kind: 'devialet',
+    model: 'Phantom Ultimate 108 dB',
+    transportState: 'PLAYING',
+    supportsGrouping: false,
+  });
+  const livingRoom = makeZone({
+    id: 'sonos:ARC',
+    name: 'Living Room',
+    model: 'Sonos Arc',
+    transportState: 'PLAYING',
+  });
+  const port = makeZone({
+    id: 'sonos:PORT',
+    name: 'Living Room 2',
+    model: 'Sonos Port',
+    transportState: 'STOPPED',
+  });
+  const roam2 = makeZone({
+    id: 'sonos:ROAM2',
+    name: 'Roam 2',
+    model: 'Sonos Roam 2',
+    transportState: 'STOPPED',
+  });
+
+  const zones = [devialet, livingRoom, port, roam2];
+
+  // Exact regression case: user clicked Roam 2 (STOPPED) while Living Room (Arc) is PLAYING TV HDMI eARC!
+  // Host MUST stay Living Room so Roam 2 joins Living Room, NEVER vice-versa.
+  assert.equal(resolveSonosGroupHost(zones, 'sonos:ROAM2')?.id, 'sonos:ARC');
+
+  // Local device selected while Living Room is playing -> host is Living Room
+  assert.equal(resolveSonosGroupHost(zones, 'local')?.id, 'sonos:ARC');
+
+  // If BOTH Port and Arc are playing, and user explicitly selected Port -> honor active playing Port
+  const bothPlaying = [
+    devialet,
+    livingRoom,
+    { ...port, transportState: 'PLAYING' as const },
+    roam2,
+  ];
+  assert.equal(resolveSonosGroupHost(bothPlaying, 'sonos:PORT')?.id, 'sonos:PORT');
+  // If user selected local while both Port and Arc play -> prefer soundbar Arc
+  assert.equal(resolveSonosGroupHost(bothPlaying, 'local')?.id, 'sonos:ARC');
+
+  // If Roam 2 is already a member of Living Room's group and selected -> return coordinator (Living Room)
+  const grouped = [
+    devialet,
+    { ...livingRoom, groupMemberIds: ['sonos:ARC', 'sonos:ROAM2'] },
+    port,
+    {
+      ...roam2,
+      coordinatorId: 'sonos:ARC',
+      isCoordinator: false,
+      groupMemberIds: ['sonos:ARC', 'sonos:ROAM2'],
+      transportState: 'PLAYING' as const,
+    },
+  ];
+  assert.equal(resolveSonosGroupHost(grouped, 'sonos:ROAM2')?.id, 'sonos:ARC');
+
+  // When NO Sonos is playing, honor active Sonos selection
+  const allStopped = [
+    devialet,
+    { ...livingRoom, transportState: 'STOPPED' as const },
+    port,
+    roam2,
+  ];
+  assert.equal(resolveSonosGroupHost(allStopped, 'sonos:ROAM2')?.id, 'sonos:ROAM2');
+  assert.equal(resolveSonosGroupHost(allStopped, 'local')?.id, 'sonos:ARC');
+});
+
+test('isHlsRadioStreamUrl and formatDevialetSourceLabel classify radio streams and DOS2 inputs accurately', () => {
+  assert.equal(isHlsRadioStreamUrl('https://live4ro.antenaplay.ro/radiozu/radiozu-48000.m3u8'), true);
+  assert.equal(isHlsRadioStreamUrl('https://cdn.example.com/stream.m3u8?token=abc'), true);
+  assert.equal(isHlsRadioStreamUrl('https://stream.example.com/live', 'application/vnd.apple.mpegurl'), true);
+  assert.equal(isHlsRadioStreamUrl('https://live.kissfm.ro/kissfm.aacp', 'audio/aacp'), false);
+  assert.equal(isHlsRadioStreamUrl('https://stream.example.com/radio.mp3', 'audio/mpeg'), false);
+
+  assert.equal(formatDevialetSourceLabel('optical'), 'Optical');
+  assert.equal(formatDevialetSourceLabel('opticaljack'), 'Optical');
+  assert.equal(formatDevialetSourceLabel('bluetooth'), 'Bluetooth');
+  assert.equal(formatDevialetSourceLabel('upnp'), 'UPnP Hi-Fi');
+  assert.equal(formatDevialetSourceLabel('airplay2'), 'AirPlay 2');
+  assert.equal(formatDevialetSourceLabel(''), null);
+});
+
+test('computeAirPlaySyncGroupMutation manages cross-brand Devialet + Sonos sync membership cleanly', () => {
+  const allOnlineIds = ['devialet:PHANTOM', 'sonos:ARC', 'sonos:PORT', 'sonos:ROAM2'];
+
+  // Joining Phantom with Living Room creates a 2-speaker sync group
+  const g1 = computeAirPlaySyncGroupMutation([], 'join', {
+    coordinatorId: 'sonos:ARC',
+    memberId: 'devialet:PHANTOM',
+    validIds: allOnlineIds,
+  });
+  assert.deepEqual(g1, ['sonos:ARC', 'devialet:PHANTOM']);
+
+  // Adding Roam 2 appends it without duplicates
+  const g2 = computeAirPlaySyncGroupMutation(g1, 'join', {
+    coordinatorId: 'sonos:ARC',
+    memberId: 'sonos:ROAM2',
+    validIds: allOnlineIds,
+  });
+  assert.deepEqual(g2, ['sonos:ARC', 'devialet:PHANTOM', 'sonos:ROAM2']);
+
+  // Removing Roam 2 leaves the 2-speaker group intact
+  const g3 = computeAirPlaySyncGroupMutation(g2, 'ungroup', {
+    memberId: 'sonos:ROAM2',
+    validIds: allOnlineIds,
+  });
+  assert.deepEqual(g3, ['sonos:ARC', 'devialet:PHANTOM']);
+
+  // Removing Phantom drops below 2 members -> dissolves sync group cleanly to []
+  const g4 = computeAirPlaySyncGroupMutation(g3, 'ungroup', {
+    memberId: 'devialet:PHANTOM',
+    validIds: allOnlineIds,
+  });
+  assert.deepEqual(g4, []);
+
+  // group_all includes every online AirPlay-capable speaker (Devialet + all Sonos)
+  const gAll = computeAirPlaySyncGroupMutation([], 'group_all', {
+    validIds: allOnlineIds,
+  });
+  assert.deepEqual(gAll, allOnlineIds);
+
+  // Signal path reflects honest PTP AirPlay 2 ALAC multi-room sync
+  const sp = buildAirPlaySyncSignalPath(
+    { title: 'Kiss FM Romania', isRadio: true, codec: 'MP3/AAC' },
+    ['Phantom Ultimate 108 dB', 'Living Room', 'Roam 2']
+  );
+  assert.equal(sp.headline, 'AirPlay 2 Multi-Room Sync');
+  assert.equal(sp.formatBadge, 'ALAC 16/44.1 · PTP');
+  assert.equal(sp.stages.length, 3);
+  assert.ok(sp.stages[2].detail.includes('Phantom Ultimate 108 dB'));
+  assert.ok(sp.stages[2].detail.includes('Living Room'));
 });

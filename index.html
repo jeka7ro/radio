@@ -362,10 +362,11 @@
         document.addEventListener('touchmove', function (e) {
           if (!e.touches || e.touches.length !== 1) return;
           var targetEl = e.target;
-          // Never intercept or cancel native 120Hz iPadOS/iOS inertial scrolling on Filmio Hi-Fi (/hifi)
+          // Never intercept or cancel native 120Hz iPadOS/iOS inertial scrolling on Filmio Hi-Fi (/hifi) or Remote (/remote)
           if (
             window.location.pathname.toLowerCase().indexOf('/hifi') === 0 ||
-            (targetEl && targetEl.closest && targetEl.closest('.apple-hifi-root'))
+            window.location.pathname.toLowerCase().indexOf('/remote') === 0 ||
+            (targetEl && targetEl.closest && (targetEl.closest('.apple-hifi-root') || targetEl.closest('.filmio-remote-root')))
           ) {
             return;
           }
@@ -477,9 +478,13 @@
     <script>
       (function () {
         try {
-          if (window.location.pathname.toLowerCase().indexOf('/hifi') === 0) {
+          var _host = (window.location.hostname || '').toLowerCase();
+          var _path = (window.location.pathname || '').toLowerCase();
+          var _isHiFiSub = _host === 'hifi.filmio.my' || _path === '/hifi-app' || _path.indexOf('/hifi-app/') === 0;
+          var _isRemoteSub = _host === 'remote.filmio.my' || _path === '/remote-app' || _path.indexOf('/remote-app/') === 0;
+          if (_isHiFiSub || _path === '/hifi' || _path.indexOf('/hifi/') === 0) {
             var m = document.getElementById('app-manifest-link');
-            if (m) m.setAttribute('href', '/hifi-manifest.webmanifest');
+            if (m) m.setAttribute('href', _isHiFiSub ? '/hifi-app-manifest.webmanifest' : '/hifi-manifest.webmanifest');
             document.title = 'Filmio Hi-Fi';
             var metas = document.querySelectorAll('meta[name="apple-mobile-web-app-title"], meta[name="application-name"], meta[property="og:title"]');
             for (var i = 0; i < metas.length; i++) metas[i].setAttribute('content', 'Filmio Hi-Fi');
@@ -502,6 +507,31 @@
             if (ogImg) ogImg.setAttribute('content', '/icons/hifi-512.png');
             var msTile = document.querySelector('meta[name="msapplication-TileImage"]');
             if (msTile) msTile.setAttribute('content', '/icons/hifi-192.png');
+          } else if (_isRemoteSub || _path === '/remote' || _path.indexOf('/remote/') === 0) {
+            var rm = document.getElementById('app-manifest-link');
+            if (rm) rm.setAttribute('href', _isRemoteSub ? '/remote-app-manifest.webmanifest' : '/remote-manifest.webmanifest');
+            document.title = 'Filmio Remote';
+            var rMetas = document.querySelectorAll('meta[name="apple-mobile-web-app-title"], meta[name="application-name"], meta[property="og:title"]');
+            for (var ri = 0; ri < rMetas.length; ri++) rMetas[ri].setAttribute('content', 'Filmio Remote');
+            var rTc = document.querySelectorAll('meta[name="theme-color"]');
+            for (var rj = 0; rj < rTc.length; rj++) rTc[rj].setAttribute('content', '#000000');
+            var rAti = document.querySelectorAll('link[rel="apple-touch-icon"], link[rel="apple-touch-icon-precomposed"]');
+            for (var rk = 0; rk < rAti.length; rk++) rAti[rk].setAttribute('href', '/icons/remote-180.png');
+            var rIcons = document.querySelectorAll('link[rel="icon"], link[rel="shortcut icon"]');
+            for (var ric = 0; ric < rIcons.length; ric++) {
+              var rsz = rIcons[ric].getAttribute('sizes') || '';
+              if (rIcons[ric].getAttribute('type') === 'image/svg+xml') {
+                rIcons[ric].setAttribute('href', '/icons/remote-favicon.svg');
+              } else if (rsz === '512x512') {
+                rIcons[ric].setAttribute('href', '/icons/remote-512.png');
+              } else {
+                rIcons[ric].setAttribute('href', '/icons/remote-192.png');
+              }
+            }
+            var rOgImg = document.querySelector('meta[property="og:image"]');
+            if (rOgImg) rOgImg.setAttribute('content', '/icons/remote-512.png');
+            var rMsTile = document.querySelector('meta[name="msapplication-TileImage"]');
+            if (rMsTile) rMsTile.setAttribute('content', '/icons/remote-192.png');
           }
         } catch (err) {}
       })();

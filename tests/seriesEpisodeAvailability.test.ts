@@ -3,10 +3,14 @@ import assert from 'node:assert/strict';
 import {
   parseTorrentSeasonEpisodeRange,
   extractExplicitSeasonNumber,
+  matchesSeriesSeasonReleaseTitle,
+  getSeriesTorrentCompletenessScore,
+  compareSeriesTorrentsForPlayback,
   isEpisodeFutureAirDate,
   computeSeasonReleaseStatus,
   formatSeasonReleaseProgressLabel,
   formatSeasonCompactRatio,
+  resolveValidSeriesResumeTarget,
 } from '../src/utils/seriesEpisodeAvailability.ts';
 
 test('parseTorrentSeasonEpisodeRange parses Russian Kinozal partial bracket formats accurately', () => {
@@ -288,4 +292,113 @@ test('formatSeasonReleaseProgressLabel and formatSeasonCompactRatio format parti
   assert.equal(formatSeasonReleaseProgressLabel(complete, trEn), '8 of 8 released');
   assert.equal(formatSeasonReleaseProgressLabel(complete, trRu), 'Вышли 8 из 8');
   assert.equal(formatSeasonCompactRatio(complete), '8/8');
+});
+
+test('matchesSeriesSeasonReleaseTitle strictly excludes Season 6 NNMClub "(сезон 6, ...)" when Season 1 is requested', () => {
+  const s6Nnm = 'Полярный (2026) WEBRip [H.264/1080p] (сезон 6, серии 1-16 из 16)';
+  const s1Clean = 'Полярный / Серии: 1-14 из 14 + фильм о сериале (2019, WEBRip 1080p)';
+  const s12Pack = 'Полярный / Полярный-17 [1-2 сезон] (2019-2021) WEBRip 720p';
+
+  assert.equal(matchesSeriesSeasonReleaseTitle(s6Nnm, 1), false);
+  assert.equal(matchesSeriesSeasonReleaseTitle(s6Nnm, 6), true);
+  assert.equal(matchesSeriesSeasonReleaseTitle(s1Clean, 1), true);
+  assert.equal(matchesSeriesSeasonReleaseTitle(s1Clean, 2), false);
+  assert.equal(matchesSeriesSeasonReleaseTitle(s12Pack, 1), true);
+  assert.equal(matchesSeriesSeasonReleaseTitle(s12Pack, 2), true);
+  assert.equal(matchesSeriesSeasonReleaseTitle(s12Pack, 3), false);
+});
+
+test('compareSeriesTorrentsForPlayback ranks complete season packs [S04]/[S05]/[S03] above archived partial torrents with frozen stale seeders', () => {
+  const s4Candidates = [
+    {
+      id: -893200724,
+      releaseTitle: 'Полярный [04x01-02 из 17] (2024) WEBRip 1080p',
+      quality: '1080p Full HD',
+      seeders: 341,
+    },
+    {
+      id: -1573842070,
+      releaseTitle: 'Полярный [04x01-08 из 17] (2024) WEBRip 1080p',
+      quality: '1080p Full HD',
+      seeders: 294,
+    },
+    {
+      id: -1559211415,
+      releaseTitle: 'Полярный [04x01-12] (2024) HDTV 1080p от Files-x',
+      quality: '1080p Full HD',
+      seeders: 90,
+    },
+    {
+      id: -8912819,
+      releaseTitle: 'Полярный [S04] (2024) WEBRip 1080p',
+      quality: '1080p Full HD',
+      seeders: 85,
+    },
+  ];
+  const sortedS4 = [...s4Candidates].sort(compareSeriesTorrentsForPlayback);
+  assert.equal(sortedS4[0].id, -8912819, 'Complete [S04] pack must beat archived partial [04x01-02 из 17]');
+  assert.equal(sortedS4[1].id, -1559211415, 'Larger 12-ep pack must beat 8-ep and 2-ep archived partials');
+  assert.equal(sortedS4[sortedS4.length - 1].id, -893200724, 'Tiny 2-ep archived partial must rank last');
+
+  // Verify completeness tiers explicitly
+  assert.equal(getSeriesTorrentCompletenessScore('Полярный [S04] (2024) WEBRip 1080p').tier, 2);
+  assert.equal(getSeriesTorrentCompletenessScore('Полярный [01-14 из 14] (2019) HDTV 1080p').tier, 2);
+  assert.equal(getSeriesTorrentCompletenessScore('Полярный [04x01-08 из 17] (2024) WEBRip 1080p').tier, 1);
+  assert.equal(getSeriesTorrentCompletenessScore('Полярный [04x01-02 из 17] (2024) WEBRip 1080p').tier, 0);
+  assert.equal(getSeriesTorrentCompletenessScore('Полярный [05x01-02 из 12] (2025) HDTV 1080p').tier, 0);
+  assert.equal(getSeriesTorrentCompletenessScore('Полярный [03x01-04 из 16] (2023) WEBRip 1080p').tier, 0);
+
+  // Ongoing brand-new series where ONLY 3 of 8 episodes exist: higher episode count still beats older 1-ep release
+  const ongoing = [
+    { id: 1, releaseTitle: 'Тяжелый люкс [01x01 из 08] (2026) WEBRip 1080p', quality: '1080p Full HD', seeders: 200 },
+    { id: 2, releaseTitle: 'Тяжелый люкс [01x01-03 из 08] (2026) WEBRip 1080p', quality: '1080p Full HD', seeders: 120 },
+  ];
+  assert.equal([...ongoing].sort(compareSeriesTorrentsForPlayback)[0].id, 2);
+
+  // Dead complete pack (0 seeders) must NEVER beat active seeded partial release
+  const deadComplete = [
+    { id: 10, releaseTitle: 'Сериал [S01] (2024) WEBRip 1080p', quality: '1080p Full HD', seeders: 0 },
+    { id: 11, releaseTitle: 'Сериал [01x01-06 из 08] (2024) WEBRip 1080p', quality: '1080p Full HD', seeders: 40 },
+  ];
+  assert.equal([...deadComplete].sort(compareSeriesTorrentsForPlayback)[0].id, 11);
+});
+
+test('resolveValidSeriesResumeTarget self-heals poisoned S4E1 on 1-season The Innocent back to S1E7 @ 623s', () => {
+  const validBySeason = new Map([[1, [1, 2, 3, 4, 5, 6, 7, 8]]]);
+  const healed = resolveValidSeriesResumeTarget({
+    selectedSeason: 4,
+    selectedEpisode: 1,
+    validSeasons: [1],
+    validEpisodesBySeason: validBySeason,
+    episodeProgressMap: {
+      S1E1: { currentTime: 2801, duration: 3064, updatedAt: 100, isWatched: true },
+      S1E6: { currentTime: 3216, duration: 3455, updatedAt: 600, isWatched: true },
+      S1E7: { currentTime: 623, duration: 3244, updatedAt: 700, isWatched: false },
+      S4E1: { currentTime: 653, duration: 3244, updatedAt: 900, isWatched: false },
+    },
+  });
+  assert.deepEqual(healed, { season: 1, episode: 7, startSec: 623 });
+
+  // When S1E1..S1E6 are all watched and no unwatched entry exists, advances cleanly to S1E7 @ 0s
+  const nextAfterWatched = resolveValidSeriesResumeTarget({
+    selectedSeason: 4,
+    selectedEpisode: 1,
+    validSeasons: [1],
+    validEpisodesBySeason: validBySeason,
+    episodeProgressMap: {
+      S1E6: { currentTime: 3216, duration: 3455, updatedAt: 600, isWatched: true },
+    },
+  });
+  assert.deepEqual(nextAfterWatched, { season: 1, episode: 7, startSec: 0 });
+
+  // Already-valid season & episode returns null (no-op)
+  assert.equal(
+    resolveValidSeriesResumeTarget({
+      selectedSeason: 1,
+      selectedEpisode: 7,
+      validSeasons: [1],
+      validEpisodesBySeason: validBySeason,
+    }),
+    null
+  );
 });

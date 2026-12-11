@@ -56,9 +56,9 @@ const TMDB_GENRE_ID_TO_NAME: Record<number, string> = {
   10765: 'Sci-Fi & Fantasy',
 };
 
-type AdultMediaFilter = 'all' | 'movie' | 'series';
-type AdultThemeFilter = 'all' | 'erotic' | 'thriller' | 'drama' | 'romance' | 'comedy';
-type AdultSortOption = 'erotic_desc' | 'erotic_asc' | 'popular' | 'rating' | 'newest';
+export type AdultMediaFilter = 'all' | 'movie' | 'series';
+export type AdultThemeFilter = 'all' | 'erotic' | 'thriller' | 'drama' | 'romance' | 'comedy';
+export type AdultSortOption = 'erotic_desc' | 'erotic_asc' | 'popular' | 'rating' | 'newest';
 type DropdownKind = 'year' | 'country' | 'theme' | 'sort';
 
 interface FlagshipAdultItem {
@@ -306,7 +306,7 @@ function estimateTmdbEroticPct(
   return Math.max(35, Math.min(96, score + idSpread));
 }
 
-function getItemEroticPct(item: CinemetaItem): number {
+export function getItemEroticPct(item: CinemetaItem): number {
   const direct = eroticPctByItemId.get(item.id);
   if (typeof direct === 'number') return direct;
   if (item.imdbId) {
@@ -439,7 +439,7 @@ function mapFlagshipToCinemeta(f: FlagshipAdultItem): CinemetaItem {
   };
 }
 
-async function resolveTmdbExternalImdbId(
+export async function resolveTmdbExternalImdbId(
   type: 'movie' | 'series',
   tmdbNumId: string
 ): Promise<string> {
@@ -462,6 +462,293 @@ async function resolveTmdbExternalImdbId(
   } catch {
     return '';
   }
+}
+
+export interface Adult18CatalogQuery {
+  mediaType?: AdultMediaFilter;
+  yearFilter?: string;
+  countryFilter?: string;
+  themeFilter?: AdultThemeFilter;
+  sortBy?: AdultSortOption;
+  uiLang?: 'ro' | 'en' | 'ru';
+  query?: string;
+  page?: number;
+}
+
+export function sortAdult18CatalogItems(
+  items: CinemetaItem[],
+  sortBy: AdultSortOption
+): CinemetaItem[] {
+  const list = [...items];
+  if (sortBy === 'erotic_desc') {
+    list.sort((a, b) => {
+      const diff = getItemEroticPct(b) - getItemEroticPct(a);
+      if (diff !== 0) return diff;
+      return (
+        (parseFloat(String(b.imdbRating || '0')) || 0) -
+        (parseFloat(String(a.imdbRating || '0')) || 0)
+      );
+    });
+  } else if (sortBy === 'erotic_asc') {
+    list.sort((a, b) => {
+      const diff = getItemEroticPct(a) - getItemEroticPct(b);
+      if (diff !== 0) return diff;
+      return (
+        (parseFloat(String(b.imdbRating || '0')) || 0) -
+        (parseFloat(String(a.imdbRating || '0')) || 0)
+      );
+    });
+  } else if (sortBy === 'rating') {
+    list.sort(
+      (a, b) =>
+        (parseFloat(String(b.imdbRating || '0')) || 0) -
+        (parseFloat(String(a.imdbRating || '0')) || 0)
+    );
+  } else if (sortBy === 'newest') {
+    list.sort(
+      (a, b) =>
+        (parseInt(String(b.year || b.releaseInfo || '0'), 10) || 0) -
+        (parseInt(String(a.year || a.releaseInfo || '0'), 10) || 0)
+    );
+  }
+  return list;
+}
+
+export async function fetchAdult18CatalogPage(
+  params: Adult18CatalogQuery
+): Promise<{ items: CinemetaItem[]; hasMore: boolean }> {
+  const mediaType = params.mediaType || 'all';
+  const yearFilter = params.yearFilter || 'any';
+  const countryFilter = params.countryFilter || 'ALL';
+  const themeFilter = params.themeFilter || 'all';
+  const sortBy = params.sortBy || 'erotic_desc';
+  const fetchSortKey: AdultSortOption =
+    sortBy === 'erotic_asc' ? 'erotic_desc' : sortBy;
+  const uiLang = params.uiLang || 'ro';
+  const cleanQuery = (params.query || '').trim();
+  const targetPage = Math.max(1, params.page || 1);
+  const isSearching = cleanQuery.length > 0;
+  const cacheSortKey = fetchSortKey === 'erotic_desc' ? 'erotic' : fetchSortKey;
+  const cacheKey = `${mediaType}|${yearFilter}|${countryFilter}|${themeFilter}|${cacheSortKey}|${uiLang}|q:${cleanQuery.toLowerCase()}|p${targetPage}`;
+  const cached = adultCatalogMemCache.get(cacheKey);
+  if (cached && Date.now() - cached.ts < 5 * 60 * 1000) {
+    return { items: cached.items, hasMore: cached.hasMore };
+  }
+
+  const tmdbLang = uiLang === 'ru' ? 'ru-RU' : 'en-US';
+  const minVotes =
+    countryFilter !== 'ALL' || yearFilter === '2026' || yearFilter === '2025'
+      ? '10'
+      : fetchSortKey === 'rating'
+        ? '60'
+        : '25';
+
+  const buildDiscoverUrl = (kind: 'movie' | 'tv', explicitOnly = false) => {
+    const qs = new URLSearchParams({
+      api_key: TMDB_DISCOVER_KEY,
+      language: tmdbLang,
+      include_adult: 'true',
+      sort_by: getTmdbSortParam(kind, fetchSortKey),
+      'vote_count.gte': explicitOnly ? '15' : minVotes,
+      without_genres:
+        kind === 'movie'
+          ? TMDB_EXCLUDED_MOVIE_GENRES
+          : TMDB_EXCLUDED_TV_GENRES,
+      with_keywords: explicitOnly
+        ? TMDB_EXPLICIT_KEYWORDS
+        : kind === 'movie'
+          ? TMDB_EROTIC_MOVIE_KEYWORDS
+          : TMDB_EROTIC_TV_KEYWORDS,
+      page: String(targetPage),
+    });
+    if (countryFilter !== 'ALL') {
+      qs.set('with_origin_country', countryFilter);
+    }
+    const gId = getTmdbThemeGenreId(kind, themeFilter);
+    if (gId) {
+      qs.set('with_genres', gId);
+    }
+    const dateParams = getTmdbDateRangeParams(kind, yearFilter);
+    Object.entries(dateParams).forEach(([k, v]) => qs.set(k, v));
+    return `https://api.themoviedb.org/3/discover/${kind}?${qs.toString()}`;
+  };
+
+  const fetchJson = async (url: string) => {
+    try {
+      const res = await fetch(url);
+      if (!res.ok) return { results: [], total_pages: 1 };
+      return (await res.json()) as {
+        results?: Array<Record<string, unknown>>;
+        total_pages?: number;
+      };
+    } catch {
+      return { results: [], total_pages: 1 };
+    }
+  };
+
+  const buildSearchUrl = (kind: 'movie' | 'tv') => {
+    const qs = new URLSearchParams({
+      api_key: TMDB_DISCOVER_KEY,
+      language: tmdbLang,
+      include_adult: 'true',
+      query: cleanQuery,
+      page: String(targetPage),
+    });
+    return `https://api.themoviedb.org/3/search/${kind}?${qs.toString()}`;
+  };
+
+  const [explicitMovieData, movieData, tvData] = isSearching
+    ? await Promise.all([
+        Promise.resolve({ results: [], total_pages: 0 }),
+        mediaType === 'series'
+          ? Promise.resolve({ results: [], total_pages: 0 })
+          : fetchJson(buildSearchUrl('movie')),
+        mediaType === 'movie'
+          ? Promise.resolve({ results: [], total_pages: 0 })
+          : fetchJson(buildSearchUrl('tv')),
+      ])
+    : await Promise.all([
+        mediaType === 'series'
+          ? Promise.resolve({ results: [], total_pages: 0 })
+          : fetchJson(buildDiscoverUrl('movie', true)),
+        mediaType === 'series'
+          ? Promise.resolve({ results: [], total_pages: 0 })
+          : fetchJson(buildDiscoverUrl('movie', false)),
+        mediaType === 'movie'
+          ? Promise.resolve({ results: [], total_pages: 0 })
+          : fetchJson(buildDiscoverUrl('tv', false)),
+      ]);
+
+  const mapTmdbRow = (
+    row: Record<string, unknown>,
+    kind: 'movie' | 'tv',
+    isExplicitTier: boolean
+  ): CinemetaItem | null => {
+    const numId = Number(row.id);
+    const posterPath = String(row.poster_path || '').trim();
+    const rawTitle = String(
+      kind === 'movie'
+        ? row.title || row.original_title || ''
+        : row.name || row.original_name || ''
+    ).trim();
+    if (!numId || !rawTitle || !posterPath) return null;
+    const genreIds = Array.isArray(row.genre_ids)
+      ? (row.genre_ids as number[])
+      : [];
+    if (genreIds.some((gid) => TMDB_EXCLUDED_GENRE_SET.has(gid))) {
+      return null;
+    }
+    const rawDate = String(
+      kind === 'movie' ? row.release_date || '' : row.first_air_date || ''
+    );
+    const yr = rawDate.slice(0, 4);
+    if (
+      isSearching &&
+      yearFilter !== 'any' &&
+      !matchesYearFilter(Number(yr) || 0, yearFilter)
+    ) {
+      return null;
+    }
+    if (isSearching && themeFilter !== 'all') {
+      const reqGenreId = Number(getTmdbThemeGenreId(kind, themeFilter) || 0);
+      if (reqGenreId > 0 && genreIds.length > 0 && !genreIds.includes(reqGenreId)) {
+        return null;
+      }
+    }
+    const ratingNum = Number(row.vote_average || 0);
+    const mappedGenres = genreIds
+      .map((gid) => TMDB_GENRE_ID_TO_NAME[gid])
+      .filter(Boolean);
+    const origTitle = String(
+      kind === 'movie'
+        ? row.original_title || rawTitle
+        : row.original_name || rawTitle
+    ).trim();
+    const backdropPath = String(row.backdrop_path || '').trim();
+    const itemId = `tmdb_${kind}_${numId}`;
+    const estPct = estimateTmdbEroticPct(row, kind, isExplicitTier || row.adult === true);
+    const prevPct = eroticPctByItemId.get(itemId) || 0;
+    eroticPctByItemId.set(itemId, Math.max(prevPct, estPct));
+    return {
+      id: itemId,
+      name: rawTitle,
+      nameOriginal: origTitle,
+      type: kind === 'tv' ? 'series' : 'movie',
+      releaseInfo: yr || undefined,
+      year: yr || undefined,
+      imdbRating: ratingNum > 0 ? ratingNum.toFixed(1) : undefined,
+      description: String(row.overview || '').trim() || undefined,
+      genres: mappedGenres.length > 0 ? mappedGenres.slice(0, 3) : ['Erotic', 'Drama'],
+      poster: `https://image.tmdb.org/t/p/w500${posterPath}`,
+      background: backdropPath
+        ? `https://image.tmdb.org/t/p/w1280${backdropPath}`
+        : `https://image.tmdb.org/t/p/w780${posterPath}`,
+      isAdult18: true,
+    };
+  };
+
+  const liveExplicitMovies = (explicitMovieData.results || [])
+    .map((r) => mapTmdbRow(r, 'movie', true))
+    .filter((x): x is CinemetaItem => Boolean(x));
+  const liveMovies = mergeAdult18CatalogItems(
+    liveExplicitMovies,
+    (movieData.results || [])
+      .map((r) => mapTmdbRow(r, 'movie', false))
+      .filter((x): x is CinemetaItem => Boolean(x))
+  );
+  const liveSeries = (tvData.results || [])
+    .map((r) => mapTmdbRow(r, 'tv', false))
+    .filter((x): x is CinemetaItem => Boolean(x));
+
+  // Interleave movies & series cleanly on 'all' so both show immediately on page 1
+  const liveCombined: CinemetaItem[] = [];
+  const maxLive = Math.max(liveMovies.length, liveSeries.length);
+  for (let i = 0; i < maxLive; i++) {
+    if (liveMovies[i]) liveCombined.push(liveMovies[i]);
+    if (liveSeries[i]) liveCombined.push(liveSeries[i]);
+  }
+
+  let pageItems: CinemetaItem[] = [];
+  if (targetPage === 1) {
+    const qLower = cleanQuery.toLowerCase();
+    const qNorm = normalizeTitleKey(cleanQuery);
+    const matchingFlagships = FLAGSHIP_ADULT_18_ITEMS.filter((f) => {
+      if (mediaType !== 'all' && f.type !== mediaType) return false;
+      if (!matchesYearFilter(f.year, yearFilter)) return false;
+      if (countryFilter !== 'ALL' && !f.countries.includes(countryFilter)) {
+        return false;
+      }
+      if (themeFilter !== 'all' && !f.themes.includes(themeFilter)) {
+        return false;
+      }
+      if (qLower) {
+        const hay = `${f.name} ${f.year} ${f.genres.join(' ')} ${f.countries.join(' ')}`.toLowerCase();
+        if (!hay.includes(qLower) && !(qNorm && normalizeTitleKey(f.name).includes(qNorm))) {
+          return false;
+        }
+      }
+      return true;
+    }).map(mapFlagshipToCinemeta);
+
+    pageItems = mergeAdult18CatalogItems(matchingFlagships, liveCombined);
+  } else {
+    pageItems = liveCombined;
+  }
+
+  const maxTotalPages = Math.max(
+    Number(explicitMovieData.total_pages) || 0,
+    Number(movieData.total_pages) || 0,
+    Number(tvData.total_pages) || 0
+  );
+  const nextHasMore = targetPage < Math.min(maxTotalPages, 12);
+
+  adultCatalogMemCache.set(cacheKey, {
+    items: pageItems,
+    hasMore: nextHasMore,
+    ts: Date.now(),
+  });
+
+  return { items: pageItems, hasMore: nextHasMore };
 }
 
 export interface SmartTvAdult18SectionProps {
@@ -682,20 +969,6 @@ export const SmartTvAdult18Section: React.FC<SmartTvAdult18SectionProps> = React
     const fetchPage = useCallback(
       async (targetPage: number, append: boolean) => {
         const mySeq = ++fetchSeqRef.current;
-        const cleanQuery = debouncedSearch.trim();
-        const isSearching = cleanQuery.length > 0;
-        const cacheSortKey =
-          fetchSortKey === 'erotic_desc' ? 'erotic' : fetchSortKey;
-        const cacheKey = `${mediaType}|${yearFilter}|${countryFilter}|${themeFilter}|${cacheSortKey}|${uiLang}|q:${cleanQuery.toLowerCase()}|p${targetPage}`;
-        const cached = adultCatalogMemCache.get(cacheKey);
-        if (cached && Date.now() - cached.ts < 5 * 60 * 1000) {
-          setItems((prev) => (append ? mergeDedupe(prev, cached.items) : cached.items));
-          setHasMore(cached.hasMore);
-          setIsLoading(false);
-          setIsLoadingMore(false);
-          return;
-        }
-
         if (append) {
           setIsLoadingMore(true);
         } else {
@@ -703,223 +976,21 @@ export const SmartTvAdult18Section: React.FC<SmartTvAdult18SectionProps> = React
         }
 
         try {
-          const tmdbLang =
-            uiLang === 'ru' ? 'ru-RU' : uiLang === 'ro' ? 'en-US' : 'en-US';
-          const minVotes =
-            countryFilter !== 'ALL' || yearFilter === '2026' || yearFilter === '2025'
-              ? '10'
-              : fetchSortKey === 'rating'
-                ? '60'
-                : '25';
-
-          const buildDiscoverUrl = (kind: 'movie' | 'tv', explicitOnly = false) => {
-            const qs = new URLSearchParams({
-              api_key: TMDB_DISCOVER_KEY,
-              language: tmdbLang,
-              include_adult: 'true',
-              sort_by: getTmdbSortParam(kind, fetchSortKey),
-              'vote_count.gte': explicitOnly ? '15' : minVotes,
-              without_genres:
-                kind === 'movie'
-                  ? TMDB_EXCLUDED_MOVIE_GENRES
-                  : TMDB_EXCLUDED_TV_GENRES,
-              with_keywords: explicitOnly
-                ? TMDB_EXPLICIT_KEYWORDS
-                : kind === 'movie'
-                  ? TMDB_EROTIC_MOVIE_KEYWORDS
-                  : TMDB_EROTIC_TV_KEYWORDS,
-              page: String(targetPage),
-            });
-            if (countryFilter !== 'ALL') {
-              qs.set('with_origin_country', countryFilter);
-            }
-            const gId = getTmdbThemeGenreId(kind, themeFilter);
-            if (gId) {
-              qs.set('with_genres', gId);
-            }
-            const dateParams = getTmdbDateRangeParams(kind, yearFilter);
-            Object.entries(dateParams).forEach(([k, v]) => qs.set(k, v));
-            return `https://api.themoviedb.org/3/discover/${kind}?${qs.toString()}`;
-          };
-
-          const fetchJson = async (url: string) => {
-            try {
-              const res = await fetch(url);
-              if (!res.ok) return { results: [], total_pages: 1 };
-              return (await res.json()) as {
-                results?: Array<Record<string, unknown>>;
-                total_pages?: number;
-              };
-            } catch {
-              return { results: [], total_pages: 1 };
-            }
-          };
-
-          const buildSearchUrl = (kind: 'movie' | 'tv') => {
-            const qs = new URLSearchParams({
-              api_key: TMDB_DISCOVER_KEY,
-              language: tmdbLang,
-              include_adult: 'true',
-              query: cleanQuery,
-              page: String(targetPage),
-            });
-            return `https://api.themoviedb.org/3/search/${kind}?${qs.toString()}`;
-          };
-
-          const [explicitMovieData, movieData, tvData] = isSearching
-            ? await Promise.all([
-                Promise.resolve({ results: [], total_pages: 0 }),
-                mediaType === 'series'
-                  ? Promise.resolve({ results: [], total_pages: 0 })
-                  : fetchJson(buildSearchUrl('movie')),
-                mediaType === 'movie'
-                  ? Promise.resolve({ results: [], total_pages: 0 })
-                  : fetchJson(buildSearchUrl('tv')),
-              ])
-            : await Promise.all([
-                mediaType === 'series'
-                  ? Promise.resolve({ results: [], total_pages: 0 })
-                  : fetchJson(buildDiscoverUrl('movie', true)),
-                mediaType === 'series'
-                  ? Promise.resolve({ results: [], total_pages: 0 })
-                  : fetchJson(buildDiscoverUrl('movie', false)),
-                mediaType === 'movie'
-                  ? Promise.resolve({ results: [], total_pages: 0 })
-                  : fetchJson(buildDiscoverUrl('tv', false)),
-              ]);
-
-          const mapTmdbRow = (
-            row: Record<string, unknown>,
-            kind: 'movie' | 'tv',
-            isExplicitTier: boolean
-          ): CinemetaItem | null => {
-            const numId = Number(row.id);
-            const posterPath = String(row.poster_path || '').trim();
-            const rawTitle = String(
-              kind === 'movie'
-                ? row.title || row.original_title || ''
-                : row.name || row.original_name || ''
-            ).trim();
-            if (!numId || !rawTitle || !posterPath) return null;
-            const genreIds = Array.isArray(row.genre_ids)
-              ? (row.genre_ids as number[])
-              : [];
-            if (genreIds.some((gid) => TMDB_EXCLUDED_GENRE_SET.has(gid))) {
-              return null;
-            }
-            const rawDate = String(
-              kind === 'movie' ? row.release_date || '' : row.first_air_date || ''
-            );
-            const yr = rawDate.slice(0, 4);
-            if (
-              isSearching &&
-              yearFilter !== 'any' &&
-              !matchesYearFilter(Number(yr) || 0, yearFilter)
-            ) {
-              return null;
-            }
-            if (isSearching && themeFilter !== 'all') {
-              const reqGenreId = Number(getTmdbThemeGenreId(kind, themeFilter) || 0);
-              if (reqGenreId > 0 && genreIds.length > 0 && !genreIds.includes(reqGenreId)) {
-                return null;
-              }
-            }
-            const ratingNum = Number(row.vote_average || 0);
-            const mappedGenres = genreIds
-              .map((gid) => TMDB_GENRE_ID_TO_NAME[gid])
-              .filter(Boolean);
-            const origTitle = String(
-              kind === 'movie'
-                ? row.original_title || rawTitle
-                : row.original_name || rawTitle
-            ).trim();
-            const backdropPath = String(row.backdrop_path || '').trim();
-            const itemId = `tmdb_${kind}_${numId}`;
-            const estPct = estimateTmdbEroticPct(row, kind, isExplicitTier || row.adult === true);
-            const prevPct = eroticPctByItemId.get(itemId) || 0;
-            eroticPctByItemId.set(itemId, Math.max(prevPct, estPct));
-            return {
-              id: itemId,
-              name: rawTitle,
-              nameOriginal: origTitle,
-              type: kind === 'tv' ? 'series' : 'movie',
-              releaseInfo: yr || undefined,
-              year: yr || undefined,
-              imdbRating: ratingNum > 0 ? ratingNum.toFixed(1) : undefined,
-              description: String(row.overview || '').trim() || undefined,
-              genres: mappedGenres.length > 0 ? mappedGenres.slice(0, 3) : ['Erotic', 'Drama'],
-              poster: `https://image.tmdb.org/t/p/w500${posterPath}`,
-              background: backdropPath
-                ? `https://image.tmdb.org/t/p/w1280${backdropPath}`
-                : `https://image.tmdb.org/t/p/w780${posterPath}`,
-              isAdult18: true,
-            };
-          };
-
-          const liveExplicitMovies = (explicitMovieData.results || [])
-            .map((r) => mapTmdbRow(r, 'movie', true))
-            .filter((x): x is CinemetaItem => Boolean(x));
-          const liveMovies = mergeDedupe(
-            liveExplicitMovies,
-            (movieData.results || [])
-              .map((r) => mapTmdbRow(r, 'movie', false))
-              .filter((x): x is CinemetaItem => Boolean(x))
-          );
-          const liveSeries = (tvData.results || [])
-            .map((r) => mapTmdbRow(r, 'tv', false))
-            .filter((x): x is CinemetaItem => Boolean(x));
-
-          // Interleave movies & series cleanly on 'all' so both show immediately on page 1
-          const liveCombined: CinemetaItem[] = [];
-          const maxLive = Math.max(liveMovies.length, liveSeries.length);
-          for (let i = 0; i < maxLive; i++) {
-            if (liveMovies[i]) liveCombined.push(liveMovies[i]);
-            if (liveSeries[i]) liveCombined.push(liveSeries[i]);
-          }
-
-          let pageItems: CinemetaItem[] = [];
-          if (targetPage === 1) {
-            const qLower = cleanQuery.toLowerCase();
-            const qNorm = normalizeTitleKey(cleanQuery);
-            const matchingFlagships = FLAGSHIP_ADULT_18_ITEMS.filter((f) => {
-              if (mediaType !== 'all' && f.type !== mediaType) return false;
-              if (!matchesYearFilter(f.year, yearFilter)) return false;
-              if (countryFilter !== 'ALL' && !f.countries.includes(countryFilter)) {
-                return false;
-              }
-              if (themeFilter !== 'all' && !f.themes.includes(themeFilter)) {
-                return false;
-              }
-              if (qLower) {
-                const hay = `${f.name} ${f.year} ${f.genres.join(' ')} ${f.countries.join(' ')}`.toLowerCase();
-                if (!hay.includes(qLower) && !(qNorm && normalizeTitleKey(f.name).includes(qNorm))) {
-                  return false;
-                }
-              }
-              return true;
-            }).map(mapFlagshipToCinemeta);
-
-            pageItems = mergeDedupe(matchingFlagships, liveCombined);
-          } else {
-            pageItems = liveCombined;
-          }
-
-          const maxTotalPages = Math.max(
-            Number(explicitMovieData.total_pages) || 0,
-            Number(movieData.total_pages) || 0,
-            Number(tvData.total_pages) || 0
-          );
-          const nextHasMore = targetPage < Math.min(maxTotalPages, 12);
-
-          adultCatalogMemCache.set(cacheKey, {
-            items: pageItems,
-            hasMore: nextHasMore,
-            ts: Date.now(),
+          const result = await fetchAdult18CatalogPage({
+            mediaType,
+            yearFilter,
+            countryFilter,
+            themeFilter,
+            sortBy: fetchSortKey,
+            uiLang,
+            query: debouncedSearch,
+            page: targetPage,
           });
-
           if (mySeq !== fetchSeqRef.current) return;
-          setItems((prev) => (append ? mergeDedupe(prev, pageItems) : pageItems));
-          setHasMore(nextHasMore);
+          setItems((prev) =>
+            append ? mergeAdult18CatalogItems(prev, result.items) : result.items
+          );
+          setHasMore(result.hasMore);
         } finally {
           if (mySeq === fetchSeqRef.current) {
             setIsLoading(false);
@@ -930,41 +1001,10 @@ export const SmartTvAdult18Section: React.FC<SmartTvAdult18SectionProps> = React
       [mediaType, yearFilter, countryFilter, themeFilter, fetchSortKey, uiLang, debouncedSearch]
     );
 
-    const displayedItems = useMemo(() => {
-      const list = [...items];
-      if (sortBy === 'erotic_desc') {
-        list.sort((a, b) => {
-          const diff = getItemEroticPct(b) - getItemEroticPct(a);
-          if (diff !== 0) return diff;
-          return (
-            (parseFloat(String(b.imdbRating || '0')) || 0) -
-            (parseFloat(String(a.imdbRating || '0')) || 0)
-          );
-        });
-      } else if (sortBy === 'erotic_asc') {
-        list.sort((a, b) => {
-          const diff = getItemEroticPct(a) - getItemEroticPct(b);
-          if (diff !== 0) return diff;
-          return (
-            (parseFloat(String(b.imdbRating || '0')) || 0) -
-            (parseFloat(String(a.imdbRating || '0')) || 0)
-          );
-        });
-      } else if (sortBy === 'rating') {
-        list.sort(
-          (a, b) =>
-            (parseFloat(String(b.imdbRating || '0')) || 0) -
-            (parseFloat(String(a.imdbRating || '0')) || 0)
-        );
-      } else if (sortBy === 'newest') {
-        list.sort(
-          (a, b) =>
-            (parseInt(String(b.year || b.releaseInfo || '0'), 10) || 0) -
-            (parseInt(String(a.year || a.releaseInfo || '0'), 10) || 0)
-        );
-      }
-      return list;
-    }, [items, sortBy]);
+    const displayedItems = useMemo(
+      () => sortAdult18CatalogItems(items, sortBy),
+      [items, sortBy]
+    );
 
     useEffect(() => {
       setPage(1);
@@ -1707,7 +1747,7 @@ export const SmartTvAdult18Section: React.FC<SmartTvAdult18SectionProps> = React
   }
 );
 
-function mergeDedupe(base: CinemetaItem[], extra: CinemetaItem[]): CinemetaItem[] {
+export function mergeAdult18CatalogItems(base: CinemetaItem[], extra: CinemetaItem[]): CinemetaItem[] {
   const seenIds = new Set<string>();
   const seenYearsByTypeTitle = new Map<string, number[]>();
   const out: CinemetaItem[] = [];

@@ -94,6 +94,18 @@
   force = true
 
 [[redirects]]
+  from = "/api/remote/*"
+  to = "/.netlify/functions/tv-remote"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/api/remote"
+  to = "/.netlify/functions/tv-remote"
+  status = 200
+  force = true
+
+[[redirects]]
   from = "/start.json"
   to = "/.netlify/functions/msx-start"
   status = 200
@@ -202,10 +214,52 @@
     Referrer-Policy = "no-referrer"
 
 [[headers]]
+  for = "/remote"
+  [headers.values]
+    Cache-Control = "no-cache, no-store, must-revalidate"
+    Referrer-Policy = "no-referrer"
+
+[[headers]]
+  for = "/remote/*"
+  [headers.values]
+    Cache-Control = "no-cache, no-store, must-revalidate"
+    Referrer-Policy = "no-referrer"
+
+[[headers]]
   for = "/hifi-manifest.webmanifest"
   [headers.values]
     Content-Type = "application/manifest+json; charset=utf-8"
     Cache-Control = "no-cache"
+
+[[headers]]
+  for = "/hifi-app-manifest.webmanifest"
+  [headers.values]
+    Content-Type = "application/manifest+json; charset=utf-8"
+    Cache-Control = "no-cache"
+
+[[headers]]
+  for = "/remote-manifest.webmanifest"
+  [headers.values]
+    Content-Type = "application/manifest+json; charset=utf-8"
+    Cache-Control = "no-cache"
+
+[[headers]]
+  for = "/remote-app-manifest.webmanifest"
+  [headers.values]
+    Content-Type = "application/manifest+json; charset=utf-8"
+    Cache-Control = "no-cache"
+
+[[headers]]
+  for = "/hifi-app/index.html"
+  [headers.values]
+    Cache-Control = "no-cache, no-store, must-revalidate"
+    Referrer-Policy = "no-referrer"
+
+[[headers]]
+  for = "/remote-app/index.html"
+  [headers.values]
+    Cache-Control = "no-cache, no-store, must-revalidate"
+    Referrer-Policy = "no-referrer"
 
 [[headers]]
   for = "/manifest.webmanifest"
@@ -219,6 +273,12 @@
     Cache-Control = "public, max-age=31536000, immutable"
 
 [[headers]]
+  for = "/audio/*"
+  [headers.values]
+    Cache-Control = "public, max-age=31536000, immutable"
+    Accept-Ranges = "bytes"
+
+[[headers]]
   for = "/*"
   [headers.values]
     X-Content-Type-Options = "nosniff"
@@ -228,6 +288,54 @@
   for = "/sw.js"
   [headers.values]
     Cache-Control = "no-cache, no-store, must-revalidate"
+
+[[redirects]]
+  from = "https://hifi.filmio.my/"
+  to = "/hifi-app/index.html"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "https://hifi.filmio.my/index.html"
+  to = "/hifi-app/index.html"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "https://hifi.filmio.my/hifi"
+  to = "/hifi-app/index.html"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "https://hifi.filmio.my/hifi/"
+  to = "/hifi-app/index.html"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "https://remote.filmio.my/"
+  to = "/remote-app/index.html"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "https://remote.filmio.my/index.html"
+  to = "/remote-app/index.html"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "https://remote.filmio.my/remote"
+  to = "/remote-app/index.html"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "https://remote.filmio.my/remote/"
+  to = "/remote-app/index.html"
+  status = 200
+  force = true
 
 [[redirects]]
   from = "/hifi"
@@ -244,6 +352,23 @@
 [[redirects]]
   from = "/hifi/*"
   to = "/hifi/index.html"
+  status = 200
+
+[[redirects]]
+  from = "/remote"
+  to = "/remote/index.html"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/remote/"
+  to = "/remote/index.html"
+  status = 200
+  force = true
+
+[[redirects]]
+  from = "/remote/*"
+  to = "/remote/index.html"
   status = 200
 
 [[redirects]]
