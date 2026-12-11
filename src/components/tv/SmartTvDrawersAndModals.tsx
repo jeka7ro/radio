@@ -21,6 +21,7 @@ import {
 import { getCountryFlagEmoji } from "../../services/geoLanguageService";
 import { resolveAudioTrackIndexByPreference } from "../../services/subtitleSearchService";
 import { Station } from "../../types/radio";
+import { isSameRadioStation } from "../../utils/radioStationMatch";
 import { TrailerItem } from "../../views/smartTvLampaHelpers";
 import { StationAvatar } from "../common/StationAvatar";
 import { toggleRadioPip } from "../player/RadioPipPlayer";
@@ -1664,451 +1665,412 @@ export const SmartTvDrawersAndModals: React.FC<any> = ({
         </div>
       )}
 
-      {/* DEDICATED FULLSCREEN SMART TV RADIO PLAYER MODAL ("Плеер Радио — Cu Poză & Info Piesă") */}
-      {isTvRadioPlayerOpen && currentStation && (
-        <div
-          style={{
-            paddingTop: 'max(1.25rem, calc(var(--safe-top, env(safe-area-inset-top, 0px)) + 0.5rem))',
-            paddingBottom: 'max(1.25rem, calc(var(--safe-bottom, env(safe-area-inset-bottom, 0px)) + 0.5rem))',
-            paddingLeft: 'max(1.25rem, var(--safe-left, env(safe-area-inset-left, 0px)))',
-            paddingRight: 'max(1.25rem, var(--safe-right, env(safe-area-inset-right, 0px)))',
-          }}
-          className="fixed inset-0 z-[125] w-full max-w-[100vw] bg-[#101010]/95 flex flex-col justify-between p-3 sm:p-8 overflow-y-auto overflow-x-hidden overscroll-x-none"
-          onClick={() => setIsTvRadioPlayerOpen(false)}
-        >
-          {/* Ambient Blurred Cover Art Background */}
-          {activeRadioTrack?.coverUrl && (
-            <div aria-hidden="true" className="pointer-events-none fixed inset-0 overflow-hidden">
-              <img
-                src={activeRadioTrack.coverUrl}
-                alt=""
-                aria-hidden="true"
-                className="w-full h-full object-cover opacity-25 blur-3xl scale-110 pointer-events-none select-none"
-              />
-            </div>
-          )}
+      {/* DEDICATED FULLSCREEN SMART TV RADIO PLAYER MODAL (Apple Music / Roon Obsidian & Warm Gold Studio) */}
+      {isTvRadioPlayerOpen && currentStation && (() => {
+        const isCurrentRadioFav = favorites.some((f: Station) =>
+          isSameRadioStation(f, currentStation)
+        );
+        const heroCoverUrl =
+          activeRadioTrack?.coverUrl || activeRadioTrack?.artistAvatarUrl || '';
+        const heroTitle =
+          activeRadioTrack?.title || nowPlayingTitle || currentStation.name;
+        const heroArtist =
+          activeRadioTrack?.artist ||
+          (activeRadioTrack?.title || nowPlayingTitle
+            ? currentStation.name
+            : currentStation.country || 'Transmisiune în direct');
+        const stationList = radioStations.length > 0 ? radioStations : favorites;
+        const effectiveVolPct = Math.round((isMuted ? 0 : volume) * 100);
+        const openSongInMusic = () => {
+          if (!activeRadioTrack) return;
+          const q = activeRadioTrack.artist
+            ? `${activeRadioTrack.artist} ${activeRadioTrack.title}`
+            : activeRadioTrack.title;
+          window.dispatchEvent(
+            new CustomEvent('smartcinema:open-music-query', {
+              detail: {
+                query: q,
+                label: activeRadioTrack.artist
+                  ? `${activeRadioTrack.title} — ${activeRadioTrack.artist}`
+                  : activeRadioTrack.title,
+              },
+            })
+          );
+        };
+        const openArtistInMusic = () => {
+          if (!activeRadioTrack) return;
+          const artistQ = activeRadioTrack.artist || activeRadioTrack.title;
+          window.dispatchEvent(
+            new CustomEvent('smartcinema:open-music-query', {
+              detail: { query: artistQ, label: artistQ },
+            })
+          );
+        };
 
-          {/* Top Bar */}
+        return (
           <div
-            className="relative z-10 flex items-center justify-between gap-4"
-            onClick={(e) => e.stopPropagation()}
+            data-tv-radio-full-player="true"
+            role="dialog"
+            aria-modal="true"
+            aria-label={currentStation.name}
+            style={{
+              paddingTop: 'max(1.25rem, calc(var(--safe-top, env(safe-area-inset-top, 0px)) + 0.5rem))',
+              paddingBottom: 'max(1.25rem, calc(var(--safe-bottom, env(safe-area-inset-bottom, 0px)) + 0.5rem))',
+              paddingLeft: 'max(1.25rem, var(--safe-left, env(safe-area-inset-left, 0px)))',
+              paddingRight: 'max(1.25rem, var(--safe-right, env(safe-area-inset-right, 0px)))',
+            }}
+            className="fixed inset-0 z-[125] w-full max-w-[100vw] bg-[#06070A] flex flex-col justify-between p-4 sm:p-8 overflow-y-auto overflow-x-hidden overscroll-x-none"
+            onClick={() => setIsTvRadioPlayerOpen(false)}
           >
-            <button
-              type="button"
-              autoFocus
-              onTouchStart={(e) => {
-                const t = e.touches?.[0];
-                if (t) modalBackTouchRef.current = { x: t.clientX, y: t.clientY };
-              }}
-              onTouchEnd={(e) => {
-                const start = modalBackTouchRef.current;
-                modalBackTouchRef.current = null;
-                const t = e.changedTouches?.[0];
-                if (
-                  start &&
-                  t &&
-                  (Math.abs(t.clientX - start.x) > 20 ||
-                    Math.abs(t.clientY - start.y) > 20)
-                ) {
-                  return;
-                }
-                e.preventDefault();
-                e.stopPropagation();
-                runDeduplicatedBack(() => setIsTvRadioPlayerOpen(false));
-              }}
-              onClick={(e) => {
-                e.stopPropagation();
-                runDeduplicatedBack(() => setIsTvRadioPlayerOpen(false));
-              }}
-              className="min-h-[44px] min-w-[44px] h-11 px-5 rounded-full bg-white text-[#141414] hover:brightness-95 focus:outline-none focus:ring-4 focus:ring-white/50 font-extrabold text-xs sm:text-sm inline-flex items-center gap-2 shadow-xl cursor-pointer touch-manipulation"
-            >
-              <ArrowLeft className="w-4 h-4" />
-              <span>{tr('Înapoi la Radio', 'Back to Radio', 'Назад к радио')}</span>
-            </button>
+            {/* Full-bleed Ambient Artwork Wash */}
+            <div aria-hidden="true" className="pointer-events-none fixed inset-0 overflow-hidden">
+              {(heroCoverUrl || currentStation.favicon) && (
+                <img
+                  src={heroCoverUrl || currentStation.favicon}
+                  alt=""
+                  onError={(e) => {
+                    e.currentTarget.style.display = 'none';
+                  }}
+                  className="w-full h-full object-cover opacity-30 blur-[96px] scale-125 saturate-150 select-none"
+                />
+              )}
+              <div className="absolute inset-0 bg-gradient-to-b from-[#06070A]/75 via-[#06070A]/65 to-[#06070A]/95" />
+            </div>
 
-            <div className="flex items-center gap-2">
-              <span className="px-3.5 py-1.5 rounded-full bg-white/10 border border-white/20 text-zinc-200 text-xs font-extrabold uppercase tracking-wider inline-flex items-center gap-2">
+            {/* Minimal Top Bar */}
+            <div
+              className="relative z-10 max-w-6xl w-full mx-auto flex items-center justify-between gap-3"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <button
+                type="button"
+                autoFocus
+                onTouchStart={(e) => {
+                  const t = e.touches?.[0];
+                  if (t) modalBackTouchRef.current = { x: t.clientX, y: t.clientY };
+                }}
+                onTouchEnd={(e) => {
+                  const start = modalBackTouchRef.current;
+                  modalBackTouchRef.current = null;
+                  const t = e.changedTouches?.[0];
+                  if (
+                    start &&
+                    t &&
+                    (Math.abs(t.clientX - start.x) > 20 ||
+                      Math.abs(t.clientY - start.y) > 20)
+                  ) {
+                    return;
+                  }
+                  e.preventDefault();
+                  e.stopPropagation();
+                  runDeduplicatedBack(() => setIsTvRadioPlayerOpen(false));
+                }}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  runDeduplicatedBack(() => setIsTvRadioPlayerOpen(false));
+                }}
+                className="min-h-[44px] px-4 rounded-full bg-white/[0.08] hover:bg-white/[0.16] border border-white/[0.1] text-white font-semibold text-sm inline-flex items-center gap-2 backdrop-blur-xl transition cursor-pointer focus:outline-none focus:ring-2 focus:ring-[#E2BE74] touch-manipulation"
+              >
+                <ArrowLeft className="w-4 h-4 text-[#E2BE74]" />
+                <span>{tr('Înapoi', 'Back', 'Назад')}</span>
+              </button>
+
+              {/* Subtle Live Station Status Pill */}
+              <div className="hidden sm:inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-white/[0.06] border border-white/[0.09] backdrop-blur-xl text-xs font-medium text-white/80 min-w-0 max-w-[46vw]">
                 <span
-                  className={`w-2 h-2 rounded-full ${
+                  className={`w-2 h-2 rounded-full shrink-0 ${
                     playerStatus === 'playing'
-                      ? 'bg-blue-400 animate-ping'
-                      : 'bg-amber-400'
+                      ? 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.9)]'
+                      : playerStatus === 'loading'
+                        ? 'bg-[#E2BE74] animate-pulse'
+                        : 'bg-white/35'
                   }`}
                 />
-                {playerStatus === 'playing'
-                  ? tr('RADIO ÎN DIRECT • LIVE', 'LIVE RADIO ON AIR', 'РАДИО В ЭФИРЕ')
-                  : playerStatus === 'loading'
-                    ? tr('SE CONECTEAZĂ...', 'CONNECTING...', 'ПОДКЛЮЧЕНИЕ...')
-                    : tr('PAUZĂ', 'PAUSED', 'ПАУЗА')}
-              </span>
-            </div>
-          </div>
-
-          {/* Center Hero: Dual Giant Artwork (Station Logo + Song/Artist Cover at Equal Size) + Track Metadata + Controls */}
-          <div
-            className="relative z-10 my-auto py-6 max-w-6xl w-full mx-auto flex flex-col lg:flex-row items-center gap-8 sm:gap-10"
-            onClick={(e) => e.stopPropagation()}
-          >
-            {/* Left: Side-by-Side Equal-Size Giant Station Logo & Giant Song/Artist Cover */}
-            <div className="flex flex-wrap items-center justify-center gap-4 sm:gap-5 shrink-0">
-              {/* 1. Giant Station Logo Box */}
-              <div className="relative shrink-0">
-                <StationAvatar
-                  name={currentStation.name}
-                  favicon={currentStation.favicon}
-                  homepage={currentStation.homepage}
-                  size="xl"
-                  isPlaying={false}
-                  className="!w-44 !h-44 sm:!w-56 sm:!h-56 !rounded-3xl shadow-[0_25px_70px_rgba(0,0,0,0.85)] border-2 border-white/20"
-                />
-                <span className="absolute bottom-2.5 left-2.5 px-2.5 py-0.5 rounded-full bg-black/80 backdrop-blur-md border border-white/20 text-[10px] font-black uppercase tracking-wider text-zinc-200">
-                  {tr('Post Radio', 'Radio Station', 'Радиостанция')}
-                </span>
-              </div>
-
-              {/* 2. Giant Song / Artist Cover Box (Same exact size as Station Logo) */}
-              {(activeRadioTrack?.coverUrl ||
-                activeRadioTrack?.artistAvatarUrl) && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (!activeRadioTrack) return;
-                    const q = activeRadioTrack.artist
-                      ? `${activeRadioTrack.artist} ${activeRadioTrack.title}`
-                      : activeRadioTrack.title;
-                    window.dispatchEvent(
-                      new CustomEvent('smartcinema:open-music-query', {
-                        detail: {
-                          query: q,
-                          label: activeRadioTrack.artist
-                            ? `${activeRadioTrack.title} — ${activeRadioTrack.artist}`
-                            : activeRadioTrack.title,
-                        },
-                      })
-                    );
-                  }}
-                  title={tr(
-                    'Deschide piesa / artistul în Muzică (TIDAL MAX)',
-                    'Open song / artist in Music (TIDAL MAX)',
-                    'Открыть трек / артиста в Музыке (TIDAL MAX)'
-                  )}
-                  className="relative w-44 h-44 sm:w-56 sm:h-56 rounded-3xl overflow-hidden shadow-[0_25px_70px_rgba(0,0,0,0.85)] border-2 border-amber-400/40 shrink-0 group cursor-pointer focus:outline-none focus:ring-4 focus:ring-amber-400"
-                >
-                  <img
-                    src={
-                      activeRadioTrack.coverUrl ||
-                      activeRadioTrack.artistAvatarUrl
-                    }
-                    alt={activeRadioTrack.title || activeRadioTrack.artist}
-                    className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                  />
-                  {/* If both coverUrl and a distinct artistAvatarUrl exist, show Artist Photo badge in top-right */}
-                  {activeRadioTrack.artistAvatarUrl &&
-                    activeRadioTrack.coverUrl &&
-                    activeRadioTrack.artistAvatarUrl !==
-                      activeRadioTrack.coverUrl && (
-                      <img
-                        src={activeRadioTrack.artistAvatarUrl}
-                        alt={activeRadioTrack.artist || ''}
-                        className="absolute top-2.5 right-2.5 w-14 h-14 sm:w-16 sm:h-16 rounded-2xl object-cover border-2 border-amber-400 shadow-xl"
-                      />
-                    )}
-                  <span className="absolute bottom-2.5 left-2.5 px-2.5 py-0.5 rounded-full bg-black/80 backdrop-blur-md border border-amber-400/40 text-[10px] font-black uppercase tracking-wider text-amber-300">
-                    {tr('Piesa / Artist', 'Song / Artist', 'Трек / Артист')}
-                  </span>
-                </button>
-              )}
-            </div>
-
-            {/* Right: Station & Live Song Info + Full Player Controls */}
-            <div className="flex-1 min-w-0 text-center lg:text-left space-y-5 w-full">
-              <div className="flex flex-wrap items-center justify-center lg:justify-start gap-2">
-                <span className="px-3 py-1 rounded-full bg-white/10 text-zinc-200 text-xs font-bold inline-flex items-center gap-1.5">
-                  <span>{getCountryFlagEmoji(currentStation.countrycode)}</span>
-                  <span>
-                    {currentStation.country || currentStation.countrycode}
-                  </span>
+                <span className="truncate font-semibold text-white">
+                  {currentStation.name}
                 </span>
                 {currentStation.bitrate ? (
-                  <span className="px-3 py-1 rounded-full bg-white/20 border border-amber-500/40 text-zinc-200 text-xs font-bold">
-                    {currentStation.bitrate} kbps{' '}
-                    {currentStation.codec
-                      ? `• ${currentStation.codec.toUpperCase()}`
-                      : ''}
+                  <span className="text-white/45 shrink-0 tabular-nums">
+                    {currentStation.bitrate} kbps
                   </span>
                 ) : null}
               </div>
 
-              <div>
-                <h2 className="text-2xl sm:text-4xl font-extrabold text-white tracking-tight">
-                  {currentStation.name}
-                </h2>
-                {currentStation.tags && (
-                  <p className="text-xs sm:text-sm text-zinc-400 mt-1">
-                    {currentStation.tags
-                      .split(',')
-                      .slice(0, 5)
-                      .map((t: string) => t.trim())
-                      .filter(Boolean)
-                      .join(' • ')}
-                  </p>
-                )}
-              </div>
-
-              {/* Song Info Box (Large Artist Avatar + Title & Artist) */}
-              <div className="p-4 sm:p-5 rounded-3xl bg-white/[0.07] border border-white/15 flex items-center gap-4 text-left shadow-xl">
-                {activeRadioTrack?.artistAvatarUrl ||
-                activeRadioTrack?.coverUrl ? (
-                  <img
-                    src={
-                      activeRadioTrack.artistAvatarUrl ||
-                      activeRadioTrack.coverUrl
-                    }
-                    alt={activeRadioTrack.artist || activeRadioTrack.title}
-                    className="w-20 h-20 sm:w-24 sm:h-24 rounded-2xl object-cover shrink-0 border-2 border-amber-400/50 shadow-lg"
+              {/* Right Utility Icons: Favorite (Solid Red Heart), Reload, PiP */}
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  data-tv-radio-modal-fav="true"
+                  aria-pressed={isCurrentRadioFav}
+                  aria-label={
+                    isCurrentRadioFav
+                      ? tr('Elimină de la Favorite', 'Remove from Favorites', 'Удалить из избранного')
+                      : tr('Adaugă la Favorite', 'Add to Favorites', 'В избранное')
+                  }
+                  onClick={() => toggleFavorite(currentStation)}
+                  className={`w-11 h-11 rounded-full border flex items-center justify-center backdrop-blur-xl transition active:scale-95 cursor-pointer focus:outline-none focus:ring-2 focus:ring-white ${
+                    isCurrentRadioFav
+                      ? 'bg-rose-500/20 border-rose-500/50 text-rose-500 hover:bg-rose-500/30'
+                      : 'bg-white/[0.08] border-white/[0.1] text-white/75 hover:bg-white/[0.16] hover:text-white'
+                  }`}
+                >
+                  <Heart
+                    className={`w-5 h-5 ${
+                      isCurrentRadioFav ? 'fill-rose-500 text-rose-500' : ''
+                    }`}
                   />
-                ) : (
-                  <div className="w-20 h-20 sm:w-24 sm:h-24 rounded-2xl bg-white/10 border border-blue-500/30 flex items-center justify-center text-zinc-200 shrink-0">
-                    <Music className="w-9 h-9" />
-                  </div>
-                )}
-
-                <div className="min-w-0 flex-1 space-y-1.5">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="px-2 py-0.5 rounded bg-white/10 text-zinc-200 text-[10px] font-extrabold uppercase tracking-wider inline-flex items-center gap-1.5">
-                        {playerStatus === 'playing' ? (
-                          <span className="inline-flex items-end gap-0.5 h-3">
-                            <span className="w-0.5 h-full bg-amber-400 eq-bar rounded-full" />
-                            <span className="w-0.5 h-2 bg-amber-400 eq-bar eq-bar-2 rounded-full" />
-                            <span className="w-0.5 h-3 bg-amber-400 eq-bar eq-bar-3 rounded-full" />
-                          </span>
-                        ) : (
-                          <span></span>
-                        )}
-                        <span>{tr('Acum pe post', 'Now Playing', 'Сейчас играет')}</span>
-                      </span>
-                      {activeRadioTrack?.album && (
-                        <span className="text-xs text-zinc-300 truncate inline-flex items-center gap-1">
-                          <Disc className="w-3.5 h-3.5 shrink-0" />
-                          {activeRadioTrack.album}
-                        </span>
-                      )}
-                    </div>
-
-                    {/* 20-Bar Animated Audio Equalizer Spectrum */}
-                    <div
-                      className="flex items-end gap-[3px] h-7 px-3 py-1 rounded-full bg-black/50 border border-white/15 shrink-0"
-                      aria-hidden="true"
-                    >
-                      {Array.from({ length: 20 }).map((_, i) => (
-                        <span
-                          key={`radio_modal_eq_${i}`}
-                          style={{
-                            height:
-                              playerStatus === 'playing'
-                                ? `${Math.max(25, ((i * 37) % 85) + 15)}%`
-                                : '22%',
-                            animationDelay: `${(i % 7) * 0.11}s`,
-                            animationDuration: `${0.52 + (i % 5) * 0.13}s`,
-                          }}
-                          className={`w-1 rounded-full transition-all ${
-                            playerStatus === 'playing'
-                              ? 'bg-gradient-to-t from-amber-500 via-amber-400 to-yellow-200 eq-bar'
-                              : 'bg-zinc-600'
-                          }`}
-                        />
-                      ))}
-                    </div>
-                  </div>
-                  {activeRadioTrack ? (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const q = activeRadioTrack.artist
-                            ? `${activeRadioTrack.artist} ${activeRadioTrack.title}`
-                            : activeRadioTrack.title;
-                          window.dispatchEvent(
-                            new CustomEvent('smartcinema:open-music-query', {
-                              detail: {
-                                query: q,
-                                label: activeRadioTrack.artist
-                                  ? `${activeRadioTrack.title} — ${activeRadioTrack.artist}`
-                                  : activeRadioTrack.title,
-                              },
-                            })
-                          );
-                        }}
-                        title={tr(
-                          `Deschide piesa „${activeRadioTrack.title}” în Muzică`,
-                          `Open song "${activeRadioTrack.title}" in Music`,
-                          `Открыть трек «${activeRadioTrack.title}» в Музыке`
-                        )}
-                        className="text-lg sm:text-2xl font-extrabold text-white hover:text-amber-300 hover:underline truncate text-left block w-full cursor-pointer transition-colors"
-                      >
-                        {activeRadioTrack.title}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const artistQ =
-                            activeRadioTrack.artist || activeRadioTrack.title;
-                          window.dispatchEvent(
-                            new CustomEvent('smartcinema:open-music-query', {
-                              detail: {
-                                query: artistQ,
-                                label: artistQ,
-                              },
-                            })
-                          );
-                        }}
-                        title={tr(
-                          `Vezi toate piesele artistului „${activeRadioTrack.artist || currentStation.name}” în Muzică`,
-                          `View all songs by "${activeRadioTrack.artist || currentStation.name}" in Music`,
-                          `Все треки «${activeRadioTrack.artist || currentStation.name}» в Музыке`
-                        )}
-                        className="text-base sm:text-lg font-bold text-amber-300 hover:underline truncate inline-flex items-center gap-2 cursor-pointer"
-                      >
-                        <span></span>
-                        <span className="truncate">
-                          {activeRadioTrack.artist || currentStation.name}
-                        </span>
-                      </button>
-                    </>
-                  ) : (
-                    <>
-                      <div className="text-base sm:text-xl font-bold text-white truncate">
-                        {nowPlayingTitle ||
-                          `Transmisiune Live — ${currentStation.name}`}
-                      </div>
-                      <div className="text-xs sm:text-sm text-zinc-400 truncate">
-                        {currentStation.tags || 'Flux audio în direct'}
-                      </div>
-                    </>
-                  )}
-                </div>
-              </div>
-
-              {/* Transport & Volume Controls */}
-              <div className="flex flex-wrap items-center justify-center md:justify-start gap-3 pt-1">
-                <button
-                  type="button"
-                  onClick={playPreviousStation}
-                  className="h-12 px-5 rounded-full bg-[#262626] hover:bg-white hover:text-[#141414] focus:bg-white focus:text-[#141414] focus:outline-none text-white font-bold text-xs sm:text-sm inline-flex items-center gap-2 transition-colors cursor-pointer"
-                >
-                  <SkipBack className="w-5 h-5 fill-current" />
-                  <span>Anterior</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (playerStatus === 'playing') {
-                      stopRadio();
-                    } else {
-                      playStation(currentStation, radioStations);
-                    }
-                  }}
-                  className="h-14 px-8 rounded-full bg-gradient-to-r from-[#d4d4d4] via-[#ffffff] to-[#c8c8c8] text-[#141414] hover:brightness-95 focus:outline-none focus:ring-4 focus:ring-white/60 font-extrabold text-base inline-flex items-center gap-3 shadow-2xl cursor-pointer"
-                >
-                  {playerStatus === 'loading' ? (
-                    <Loader2 className="w-6 h-6 animate-spin" />
-                  ) : playerStatus === 'playing' ? (
-                    <Pause className="w-6 h-6 fill-current" />
-                  ) : (
-                    <Play className="w-6 h-6 fill-current" />
-                  )}
-                  <span>
-                    {playerStatus === 'playing' ? 'Pauză / Stop' : 'Play Live'}
-                  </span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={playNextAvailableStation}
-                  className="h-12 px-5 rounded-full bg-[#262626] hover:bg-white hover:text-[#141414] focus:bg-white focus:text-[#141414] focus:outline-none text-white font-bold text-xs sm:text-sm inline-flex items-center gap-2 transition-colors cursor-pointer"
-                >
-                  <span>Următorul</span>
-                  <SkipForward className="w-5 h-5 fill-current" />
                 </button>
 
                 <button
                   type="button"
                   onClick={() => triggerStreamReload()}
-                  title="Reîncarcă fluxul audio"
-                  className="w-12 h-12 rounded-full bg-[#262626] hover:bg-white hover:text-[#141414] focus:bg-white focus:text-[#141414] focus:outline-none text-zinc-200 flex items-center justify-center transition-colors cursor-pointer"
+                  title={tr('Reîncarcă fluxul audio', 'Reload stream', 'Перезагрузить поток')}
+                  aria-label="Reîncarcă fluxul audio"
+                  className="w-11 h-11 rounded-full bg-white/[0.08] hover:bg-white/[0.16] border border-white/[0.1] text-white/80 hover:text-white flex items-center justify-center backdrop-blur-xl transition active:scale-95 cursor-pointer focus:outline-none focus:ring-2 focus:ring-white"
                 >
-                  <RefreshCw className="w-5 h-5" />
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => toggleFavorite(currentStation)}
-                  className={`h-12 px-5 rounded-full font-bold text-xs sm:text-sm inline-flex items-center gap-2 transition-colors focus:outline-none focus:ring-4 focus:ring-white cursor-pointer ${
-                    favorites.some(
-                      (f: Station) => f.stationuuid === currentStation.stationuuid
-                    )
-                      ? 'bg-rose-500 text-white'
-                      : 'bg-[#262626] text-zinc-200 hover:bg-white hover:text-[#141414]'
-                  }`}
-                >
-                  <Heart
-                    className={`w-5 h-5 ${
-                      favorites.some(
-                        (f: Station) => f.stationuuid === currentStation.stationuuid
-                      )
-                        ? 'fill-current'
-                        : ''
-                    }`}
-                  />
-                  <span>Favorite</span>
+                  <RefreshCw className="w-[18px] h-[18px]" />
                 </button>
 
                 <button
                   type="button"
                   onClick={() => void toggleRadioPip()}
-                  title={tr(
-                    'MiniPlayer Picture-in-Picture (fereastră flotantă în afara paginii)',
-                    'Picture-in-Picture MiniPlayer (floating window outside page)',
-                    'Мини-плеер Картинка-в-картинке'
-                  )}
-                  className="h-12 px-5 rounded-full bg-[#262626] hover:bg-white hover:text-[#141414] focus:bg-white focus:text-[#141414] focus:outline-none text-zinc-200 font-bold text-xs sm:text-sm inline-flex items-center gap-2 transition-colors cursor-pointer"
+                  title={tr('MiniPlayer flotant (PiP)', 'Picture-in-Picture', 'Картинка в картинке')}
+                  aria-label="MiniPlayer flotant"
+                  className="w-11 h-11 rounded-full bg-white/[0.08] hover:bg-white/[0.16] border border-white/[0.1] text-white/80 hover:text-white flex items-center justify-center backdrop-blur-xl transition active:scale-95 cursor-pointer focus:outline-none focus:ring-2 focus:ring-white"
                 >
-                  <PictureInPicture2 className="w-5 h-5" />
-                  <span>PiP Flotant</span>
+                  <PictureInPicture2 className="w-[18px] h-[18px]" />
                 </button>
               </div>
             </div>
-          </div>
 
-          {/* Bottom Quick Station Switcher Strip */}
-          <div
-            className="relative z-10 pt-4 border-t border-white/10"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="text-xs font-bold uppercase tracking-wider text-zinc-400 mb-2.5">
-              Schimbă rapid postul radio ({ (radioStations.length > 0 ? radioStations : favorites).length })
+            {/* Center Editorial Hero Stage: Single Sculptural Artwork + Clean Typography + Transport & Volume */}
+            <div
+              className="relative z-10 my-auto py-6 sm:py-8 max-w-5xl w-full mx-auto grid grid-cols-1 lg:grid-cols-[auto_minmax(0,1fr)] items-center gap-8 lg:gap-14"
+              onClick={(e) => e.stopPropagation()}
+            >
+              {/* Single Heroic Artwork (Song Cover primary, with subtle corner Station Logo badge) */}
+              <div className="relative mx-auto shrink-0">
+                {heroCoverUrl ? (
+                  <button
+                    type="button"
+                    onClick={openSongInMusic}
+                    title={tr(
+                      'Deschide piesa în Muzică',
+                      'Open song in Music',
+                      'Открыть трек в Музыке'
+                    )}
+                    className="relative block w-60 h-60 sm:w-72 sm:h-72 lg:w-[340px] lg:h-[340px] rounded-[28px] overflow-hidden shadow-[0_32px_90px_rgba(0,0,0,0.85)] ring-1 ring-white/15 bg-zinc-950 group cursor-pointer focus:outline-none focus:ring-2 focus:ring-[#E2BE74]"
+                  >
+                    <img
+                      src={heroCoverUrl}
+                      alt={heroTitle}
+                      className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-500"
+                    />
+                  </button>
+                ) : (
+                  <div className="w-60 h-60 sm:w-72 sm:h-72 lg:w-[340px] lg:h-[340px] rounded-[28px] overflow-hidden shadow-[0_32px_90px_rgba(0,0,0,0.85)] ring-1 ring-white/15 bg-[#121318]">
+                    <StationAvatar
+                      name={currentStation.name}
+                      favicon={currentStation.favicon}
+                      homepage={currentStation.homepage}
+                      size="xl"
+                      isPlaying={false}
+                      className="!w-full !h-full !rounded-[28px]"
+                    />
+                  </div>
+                )}
+
+                {/* Discreet Corner Station Logo Badge when displaying Song Cover Art */}
+                {heroCoverUrl && currentStation.favicon && (
+                  <div className="absolute -bottom-3 -right-3 w-14 h-14 rounded-2xl overflow-hidden bg-[#0c0d12] border-2 border-[#06070A] shadow-2xl ring-1 ring-white/15">
+                    <StationAvatar
+                      name={currentStation.name}
+                      favicon={currentStation.favicon}
+                      homepage={currentStation.homepage}
+                      size="sm"
+                      isPlaying={false}
+                      className="!w-full !h-full !rounded-2xl"
+                    />
+                  </div>
+                )}
+              </div>
+
+              {/* Right Column: Clean Editorial Track Info + Transport + Volume */}
+              <div className="min-w-0 flex flex-col items-center lg:items-start text-center lg:text-left space-y-6 w-full max-w-xl mx-auto lg:mx-0">
+                <div className="w-full space-y-2.5 min-w-0">
+                  {/* Subtle Live Wave Indicator */}
+                  <div className="inline-flex items-center gap-2 text-xs font-semibold text-white/60">
+                    <span className="inline-flex items-end gap-[2.5px] h-3.5" aria-hidden="true">
+                      {[45, 90, 62, 100, 52].map((peak, i) => (
+                        <span
+                          key={`radio_clean_eq_${i}`}
+                          style={{
+                            height: playerStatus === 'playing' ? `${peak}%` : '28%',
+                            animationDelay: `${i * 0.12}s`,
+                            animationDuration: `${0.55 + (i % 3) * 0.14}s`,
+                          }}
+                          className={`w-[2.5px] rounded-full transition-all ${
+                            playerStatus === 'playing'
+                              ? 'bg-[#E2BE74] eq-bar'
+                              : 'bg-white/30'
+                          }`}
+                        />
+                      ))}
+                    </span>
+                    <span>
+                      {playerStatus === 'playing'
+                        ? tr('În direct', 'Live', 'В эфире')
+                        : playerStatus === 'loading'
+                          ? tr('Se conectează…', 'Connecting…', 'Подключение…')
+                          : tr('Pauză', 'Paused', 'Пауза')}
+                    </span>
+                    <span className="text-white/30">·</span>
+                    <span className="truncate max-w-[220px] text-white/75">
+                      {currentStation.name}
+                    </span>
+                  </div>
+
+                  {/* Primary Song Title */}
+                  {activeRadioTrack ? (
+                    <button
+                      type="button"
+                      onClick={openSongInMusic}
+                      className="block w-full text-center lg:text-left text-3xl sm:text-4xl lg:text-[42px] font-bold tracking-tight text-white hover:text-[#E2BE74] leading-[1.1] line-clamp-2 transition-colors cursor-pointer"
+                    >
+                      {heroTitle}
+                    </button>
+                  ) : (
+                    <h2 className="text-3xl sm:text-4xl lg:text-[42px] font-bold tracking-tight text-white leading-[1.1] line-clamp-2">
+                      {heroTitle}
+                    </h2>
+                  )}
+
+                  {/* Secondary Artist Line */}
+                  {activeRadioTrack ? (
+                    <button
+                      type="button"
+                      onClick={openArtistInMusic}
+                      className="block w-full text-center lg:text-left text-xl sm:text-2xl font-semibold text-[#E2BE74] hover:opacity-90 truncate transition cursor-pointer"
+                    >
+                      {heroArtist}
+                    </button>
+                  ) : (
+                    <p className="text-xl sm:text-2xl font-semibold text-white/70 truncate">
+                      {heroArtist}
+                    </p>
+                  )}
+
+                  {/* Calm Metadata Line: Album + Country + Codec */}
+                  {(activeRadioTrack?.album || currentStation.country || currentStation.codec) && (
+                    <p className="text-sm text-white/50 truncate inline-flex items-center justify-center lg:justify-start gap-2 max-w-full">
+                      {activeRadioTrack?.album && (
+                        <span className="inline-flex items-center gap-1.5 truncate">
+                          <Disc className="w-3.5 h-3.5 shrink-0 opacity-70" />
+                          <span className="truncate">{activeRadioTrack.album}</span>
+                        </span>
+                      )}
+                      {activeRadioTrack?.album && currentStation.country && (
+                        <span className="text-white/25">·</span>
+                      )}
+                      {currentStation.country && (
+                        <span className="shrink-0">
+                          {getCountryFlagEmoji(currentStation.countrycode)}{' '}
+                          {currentStation.country}
+                        </span>
+                      )}
+                    </p>
+                  )}
+                </div>
+
+                {/* Sculptural Transport Controls (Sole Gold Accent Play/Pause) */}
+                <div className="flex items-center justify-center lg:justify-start gap-5 pt-1">
+                  <button
+                    type="button"
+                    aria-label={tr('Postul anterior', 'Previous station', 'Предыдущая станция')}
+                    onClick={playPreviousStation}
+                    className="w-13 h-13 min-w-[52px] min-h-[52px] rounded-full bg-white/[0.08] hover:bg-white/[0.16] active:scale-95 border border-white/[0.1] text-white flex items-center justify-center backdrop-blur-xl transition cursor-pointer focus:outline-none focus:ring-2 focus:ring-white"
+                  >
+                    <SkipBack className="w-5 h-5 fill-current" />
+                  </button>
+
+                  <button
+                    type="button"
+                    aria-label={playerStatus === 'playing' ? 'Pauză' : 'Redă'}
+                    onClick={() => {
+                      if (playerStatus === 'playing') {
+                        stopRadio();
+                      } else {
+                        playStation(currentStation, radioStations);
+                      }
+                    }}
+                    className="w-[72px] h-[72px] rounded-full bg-[#E2BE74] hover:bg-[#ecd091] active:scale-95 text-black flex items-center justify-center shadow-[0_14px_40px_rgba(226,190,116,0.38)] transition cursor-pointer focus:outline-none focus:ring-4 focus:ring-[#E2BE74]/50"
+                  >
+                    {playerStatus === 'loading' ? (
+                      <Loader2 className="w-7 h-7 animate-spin" />
+                    ) : playerStatus === 'playing' ? (
+                      <Pause className="w-7 h-7 fill-current" />
+                    ) : (
+                      <Play className="w-7 h-7 fill-current ml-0.5" />
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    aria-label={tr('Postul următor', 'Next station', 'Следующая станция')}
+                    onClick={playNextAvailableStation}
+                    className="w-13 h-13 min-w-[52px] min-h-[52px] rounded-full bg-white/[0.08] hover:bg-white/[0.16] active:scale-95 border border-white/[0.1] text-white flex items-center justify-center backdrop-blur-xl transition cursor-pointer focus:outline-none focus:ring-2 focus:ring-white"
+                  >
+                    <SkipForward className="w-5 h-5 fill-current" />
+                  </button>
+                </div>
+
+                {/* Clean Interactive Volume Slider */}
+                <div className="w-full max-w-sm flex items-center gap-3 px-3.5 py-2.5 rounded-full bg-white/[0.06] border border-white/[0.08] backdrop-blur-xl">
+                  <button
+                    type="button"
+                    onClick={toggleMute}
+                    aria-label={isMuted ? 'Activează sunetul' : 'Mut'}
+                    className="w-8 h-8 rounded-full flex items-center justify-center text-white/75 hover:text-white transition cursor-pointer shrink-0"
+                  >
+                    {isMuted || effectiveVolPct === 0 ? (
+                      <VolumeX className="w-4 h-4 text-rose-400" />
+                    ) : (
+                      <Volume2 className="w-4 h-4 text-[#E2BE74]" />
+                    )}
+                  </button>
+                  <input
+                    type="range"
+                    aria-label="Volum radio"
+                    min={0}
+                    max={100}
+                    value={effectiveVolPct}
+                    onChange={(e) => setVolume(Number(e.target.value) / 100)}
+                    className="flex-1 h-1.5 accent-[#E2BE74] cursor-pointer"
+                  />
+                  <span className="text-xs font-semibold text-white/65 tabular-nums w-9 text-right shrink-0">
+                    {effectiveVolPct}%
+                  </span>
+                </div>
+              </div>
             </div>
-            <div className="flex items-center gap-3 overflow-x-auto pb-2 no-scrollbar">
-              {(radioStations.length > 0 ? radioStations : favorites)
-                .slice(0, 20)
-                .map((st: Station) => {
-                  const active = currentStation.stationuuid === st.stationuuid;
+
+            {/* Clean Bottom Quick Station Switcher Rail */}
+            <div
+              className="relative z-10 max-w-6xl w-full mx-auto pt-4 border-t border-white/[0.08]"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center gap-2.5 overflow-x-auto pb-1 no-scrollbar">
+                {stationList.slice(0, 24).map((st: Station) => {
+                  const active = isSameRadioStation(currentStation, st);
                   return (
                     <button
                       key={`modal_st_${st.stationuuid}`}
                       type="button"
-                      onClick={() =>
-                        playStation(
-                          st,
-                          radioStations.length > 0 ? radioStations : favorites
-                        )
-                      }
-                      className={`px-3.5 py-2 rounded-2xl border flex items-center gap-2.5 shrink-0 transition-all focus:outline-none focus:ring-4 focus:ring-white cursor-pointer ${
+                      onClick={() => playStation(st, stationList)}
+                      className={`px-3.5 py-2 rounded-full border flex items-center gap-2.5 shrink-0 transition cursor-pointer focus:outline-none focus:ring-2 focus:ring-[#E2BE74] ${
                         active
-                          ? 'bg-white text-[#141414] border-white font-extrabold shadow-lg'
-                          : 'bg-[#1f1f1f]/90 hover:bg-[#2a2a2a] text-zinc-200 border-white/10'
+                          ? 'bg-[#E2BE74] text-black border-[#E2BE74] font-bold shadow-lg'
+                          : 'bg-white/[0.06] hover:bg-white/[0.12] text-white/85 border-white/[0.08]'
                       }`}
                     >
                       <StationAvatar
@@ -2118,16 +2080,17 @@ export const SmartTvDrawersAndModals: React.FC<any> = ({
                         size="sm"
                         isPlaying={active && playerStatus === 'playing'}
                       />
-                      <span className="text-xs font-bold max-w-[130px] truncate">
+                      <span className="text-xs font-semibold max-w-[135px] truncate">
                         {st.name}
                       </span>
                     </button>
                   );
                 })}
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Live HLS TV Video Player Modal (when a TV channel is clicked outside the dedicated TV Online section) */}
       {section !== 'tv' && <TvPlayerModal isSmartTvFullMode />}

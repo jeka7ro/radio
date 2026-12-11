@@ -287,9 +287,29 @@ export function subscribeDeviceCommands(
   let closed = false;
   let es: EventSource | null = null;
   let reconnectTimer: number | null = null;
+  let watchdogTimer: number | null = null;
+  let sawNamedPing = false;
+
+  const armWatchdog = () => {
+    if (!sawNamedPing || closed) return;
+    if (watchdogTimer !== null) window.clearTimeout(watchdogTimer);
+    watchdogTimer = window.setTimeout(() => {
+      watchdogTimer = null;
+      if (closed) return;
+      if (es) {
+        es.close();
+        es = null;
+      }
+      connect();
+    }, 60_000);
+  };
 
   const connect = () => {
     if (closed) return;
+    if (es) {
+      es.close();
+      es = null;
+    }
     const url = `${endpoint.baseOrigin}/api/remote/events?role=device&profileId=${encodeURIComponent(profileId || 'p1')}&deviceId=${encodeURIComponent(deviceId)}`;
     try {
       es = new EventSource(url);
@@ -300,8 +320,15 @@ export function subscribeDeviceCommands(
 
     es.addEventListener('ready', () => {
       callbacks.onConnectionChange?.(true);
+      armWatchdog();
+    });
+    es.addEventListener('ping', () => {
+      sawNamedPing = true;
+      callbacks.onConnectionChange?.(true);
+      armWatchdog();
     });
     es.addEventListener('command', ((ev: MessageEvent) => {
+      armWatchdog();
       try {
         const parsed = JSON.parse(String(ev.data || '{}')) as RemoteCommand;
         if (parsed && parsed.cmdId && parsed.type) {
@@ -313,9 +340,14 @@ export function subscribeDeviceCommands(
     }) as EventListener);
     es.onopen = () => {
       callbacks.onConnectionChange?.(true);
+      armWatchdog();
     };
     es.onerror = () => {
       callbacks.onConnectionChange?.(false);
+      if (watchdogTimer !== null) {
+        window.clearTimeout(watchdogTimer);
+        watchdogTimer = null;
+      }
       if (es) {
         es.close();
         es = null;
@@ -329,14 +361,29 @@ export function subscribeDeviceCommands(
     };
   };
 
+  const onNetworkOrWake = () => {
+    if (closed) return;
+    if (!es || es.readyState === EventSource.CLOSED) {
+      connect();
+    }
+  };
+  window.addEventListener('online', onNetworkOrWake);
+  document.addEventListener('visibilitychange', onNetworkOrWake);
+
   connect();
 
   return {
     close: () => {
       closed = true;
+      window.removeEventListener('online', onNetworkOrWake);
+      document.removeEventListener('visibilitychange', onNetworkOrWake);
       if (reconnectTimer !== null) {
         window.clearTimeout(reconnectTimer);
         reconnectTimer = null;
+      }
+      if (watchdogTimer !== null) {
+        window.clearTimeout(watchdogTimer);
+        watchdogTimer = null;
       }
       if (es) {
         es.close();

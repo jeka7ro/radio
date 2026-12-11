@@ -12893,19 +12893,51 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
 
   const remoteRadioState = useMemo(() => {
     if (!currentStation || playerStatus === 'idle') return null;
+    const trackTitle = activeRadioTrack?.title || nowPlayingMeta?.title || undefined;
+    const trackArtist = activeRadioTrack?.artist || nowPlayingMeta?.artist || undefined;
+    const trackAlbum = activeRadioTrack?.album || nowPlayingMeta?.album || undefined;
+    const artwork =
+      activeRadioTrack?.coverUrl ||
+      nowPlayingMeta?.coverUrl ||
+      activeRadioTrack?.artistAvatarUrl ||
+      nowPlayingMeta?.artistAvatarUrl ||
+      undefined;
+    const artistAvatarUrl =
+      activeRadioTrack?.artistAvatarUrl || nowPlayingMeta?.artistAvatarUrl || undefined;
     const np =
-      nowPlayingMeta?.artist && nowPlayingMeta?.title
-        ? `${nowPlayingMeta.artist} — ${nowPlayingMeta.title}`
-        : nowPlayingMeta?.rawTitle || nowPlayingTitle || undefined;
+      trackArtist && trackTitle
+        ? `${trackArtist} — ${trackTitle}`
+        : trackTitle || nowPlayingMeta?.rawTitle || nowPlayingTitle || undefined;
     return {
       stationuuid: currentStation.stationuuid,
       name: currentStation.name,
+      streamUrl: currentStation.url_resolved || currentStation.url || undefined,
       favicon: currentStation.favicon,
       country: currentStation.country,
       nowPlaying: np,
+      trackTitle,
+      trackArtist,
+      album: trackAlbum,
+      artwork,
+      artistAvatarUrl,
       paused: playerStatus === 'paused',
     };
-  }, [currentStation, playerStatus, nowPlayingMeta?.artist, nowPlayingMeta?.title, nowPlayingMeta?.rawTitle, nowPlayingTitle]);
+  }, [
+    currentStation,
+    playerStatus,
+    activeRadioTrack?.title,
+    activeRadioTrack?.artist,
+    activeRadioTrack?.album,
+    activeRadioTrack?.coverUrl,
+    activeRadioTrack?.artistAvatarUrl,
+    nowPlayingMeta?.title,
+    nowPlayingMeta?.artist,
+    nowPlayingMeta?.album,
+    nowPlayingMeta?.coverUrl,
+    nowPlayingMeta?.artistAvatarUrl,
+    nowPlayingMeta?.rawTitle,
+    nowPlayingTitle,
+  ]);
 
   const remoteMusicState = useMemo(() => {
     if (!currentMusicTrack) return null;
@@ -13032,7 +13064,16 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
         closeTvPlayer();
       },
       onPlayRadioStation: (st) => {
+        setActiveVodItem(null);
+        setIsPlayingVod(false);
+        setIsTvRadioPlayerOpen(false);
+        setSection('radio');
         playStation(st as unknown as Station, radioStations.length > 0 ? radioStations : undefined);
+        rootContainerRef.current?.querySelector('main')?.scrollTo({ top: 0, behavior: 'smooth' });
+      },
+      onStepRadioStation: (delta) => {
+        if (delta > 0) playNextAvailableStation();
+        else playPreviousStation();
       },
       onToggleRadioPlayPause: () => {
         if (currentStation) {
@@ -13043,7 +13084,15 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
         stopRadio();
       },
       onPlayMusicTrack: (trk) => {
+        setActiveVodItem(null);
+        setIsPlayingVod(false);
+        setIsTvRadioPlayerOpen(false);
+        setSection('music');
         handlePlayMusicTrack(trk as unknown as SpotifyTrackItem);
+        window.setTimeout(() => {
+          window.dispatchEvent(new CustomEvent('filmio:open-music-song-view'));
+        }, 120);
+        rootContainerRef.current?.querySelector('main')?.scrollTo({ top: 0, behavior: 'smooth' });
       },
       onMusicTransport: (act) => {
         if (act === 'next') handleNextMusicTrack();
@@ -15264,8 +15313,11 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
 
             {/* Right: Lampa Utility Icons + Clock + 2-Line Date */}
             <div className="flex items-center gap-1.5 sm:gap-3.5 shrink-0">
-              {currentStation && (
-                <div className={`relative ${isMobilePhone ? 'hidden' : 'hidden sm:inline-flex'} items-center h-9 sm:h-[40px] pl-1.5 pr-1.5 rounded-full bg-[#0e121b]/90 hover:bg-[#141926]/95 backdrop-blur-2xl border border-white/[0.12] shadow-[0_6px_24px_rgba(0,0,0,0.45),inset_0_1px_0_rgba(255,255,255,0.12)] transition-colors`}>
+              {currentStation && (section !== 'radio' || Boolean(activeVodItem)) && (
+                <div
+                  data-header-radio-pill="true"
+                  className={`relative ${isMobilePhone ? 'hidden' : 'hidden sm:inline-flex'} items-center h-9 sm:h-[40px] pl-1.5 pr-1.5 rounded-full bg-[#0e121b]/90 hover:bg-[#141926]/95 backdrop-blur-2xl border border-white/[0.12] shadow-[0_6px_24px_rgba(0,0,0,0.45),inset_0_1px_0_rgba(255,255,255,0.12)] transition-colors`}
+                >
                   <button
                     type="button"
                     onClick={() => {
@@ -15349,7 +15401,7 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                 </div>
               )}
 
-              {!currentStation && currentMusicTrack && (() => {
+              {!currentStation && currentMusicTrack && (section !== 'music' || Boolean(activeVodItem)) && (() => {
                 const totalDur = Math.max(
                   0,
                   musicDurationSec || currentMusicTrack.durationSec || 0
@@ -15378,7 +15430,8 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                   totalDur > 0 ? '-' + formatMiniTime(remainingSec) : '--:--';
                 return (
                   <div
-                    className={`relative ${(section === 'music' && !activeVodItem) || isMobilePhone
+                    data-header-music-pill="true"
+                    className={`relative ${isMobilePhone
                       ? 'hidden'
                       : 'hidden sm:inline-flex'
                       } items-center h-9 sm:h-[40px] pl-1.5 pr-1.5 rounded-full bg-[#0e121b]/90 hover:bg-[#141926]/95 backdrop-blur-2xl border border-white/[0.12] shadow-[0_6px_24px_rgba(0,0,0,0.45),inset_0_1px_0_rgba(255,255,255,0.12)] transition-colors`}

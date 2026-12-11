@@ -18,6 +18,13 @@ import {
   canProfileAccessAdult,
 } from '../services/deviceContinuityService';
 import { upgradeRussianAdPrerollStreamUrl } from '../utils/radioStreamRules';
+import {
+  normalizeRadioStreamKey,
+  isSameRadioStation,
+  dedupeRadioFavoriteStations,
+} from '../utils/radioStationMatch';
+
+export { normalizeRadioStreamKey, isSameRadioStation, dedupeRadioFavoriteStations };
 
 function detectInitialAdultAccess(): boolean {
   try {
@@ -240,33 +247,6 @@ export const DEFAULT_SMART_FAVORITE_RADIO_STATIONS: Station[] = [
   },
 ];
 
-export function normalizeRadioStreamKey(rawUrl?: string): string {
-  if (!rawUrl) return '';
-  const base = rawUrl
-    .trim()
-    .replace(/^http:\/\/edge\.radiomontecarlo\.net\//i, 'https://icy.unitedradio.it/')
-    .replace(/\/\/live7digi\.antenaplay\.ro\//gi, '//live4ro.antenaplay.ro/');
-  const upgraded = upgradeRussianAdPrerollStreamUrl(base);
-  return (upgraded.upgraded ? upgraded.url : base)
-    .toLowerCase()
-    .replace(/^http:\/\//i, 'https://')
-    .replace(/\?listening-from-radio-garden=.*$/i, '')
-    .replace(/\/+$/, '');
-}
-
-export function isSameRadioStation(
-  a?: Station | null,
-  b?: Station | null
-): boolean {
-  if (!a || !b) return false;
-  if (a.stationuuid && b.stationuuid && a.stationuuid === b.stationuuid) {
-    return true;
-  }
-  const urlA = normalizeRadioStreamKey(a.url_resolved || a.url);
-  const urlB = normalizeRadioStreamKey(b.url_resolved || b.url);
-  return Boolean(urlA && urlB && urlA === urlB);
-}
-
 function migrateRadioStationEntry(st: Station): Station {
   const fixUrl = (u?: string) => {
     const cleaned = (u || '')
@@ -343,7 +323,9 @@ function readProfileRadioFavsFromLocalStorage(
     if (parsed && typeof parsed === 'object' && Array.isArray(parsed.stations)) {
       return {
         updatedAt: Number(parsed.updatedAt) || 0,
-        stations: parsed.stations.map(migrateRadioStationEntry),
+        stations: dedupeRadioFavoriteStations(
+          parsed.stations.map(migrateRadioStationEntry)
+        ),
       };
     }
   } catch {
@@ -1055,7 +1037,7 @@ export const useRadioStore = create<RadioState>()(
           );
           const next = exists
             ? state.favorites.filter((s) => !isSameRadioStation(s, cleanIncoming))
-            : [cleanIncoming, ...state.favorites];
+            : dedupeRadioFavoriteStations([cleanIncoming, ...state.favorites]);
           const activeId = loadSharedActiveProfileId() || 'p1';
           const payload: StoredProfileRadioFavs = {
             updatedAt: Date.now(),
@@ -1221,7 +1203,7 @@ export const useRadioStore = create<RadioState>()(
           } | null;
           const remoteTs = Number(remote?.updatedAt) || 0;
           const remoteStations = Array.isArray(remote?.stations)
-            ? remote!.stations.map(migrateRadioStationEntry)
+            ? dedupeRadioFavoriteStations(remote!.stations.map(migrateRadioStationEntry))
             : [];
 
           if (remoteTs > localPayload.updatedAt && Array.isArray(remote?.stations)) {

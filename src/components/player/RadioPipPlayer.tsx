@@ -12,7 +12,7 @@ import {
   X,
   Maximize2,
 } from 'lucide-react';
-import { useRadioStore } from '../../store/useRadioStore';
+import { useRadioStore, isSameRadioStation } from '../../store/useRadioStore';
 import { useTranslation } from '../../i18n/useTranslation';
 import { StationAvatar } from '../common/StationAvatar';
 import { getCountryFlagEmoji } from '../../services/geoLanguageService';
@@ -370,8 +370,8 @@ export const RadioPipPlayer: React.FC = () => {
 
   const isPlaying = playerStatus === 'playing';
   const isLoading = playerStatus === 'loading';
-  const isFavorite = favorites.some(
-    (f) => f.stationuuid === currentStation.stationuuid
+  const isFavorite = favorites.some((f) =>
+    isSameRadioStation(f, currentStation)
   );
   const effectiveVolumePercent = Math.round((isMuted ? 0 : volume) * 100);
 

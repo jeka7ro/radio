@@ -7,7 +7,10 @@ import {
   registerStationClick,
   toHttpsStreamUrl,
 } from '../services/radioBrowserApi';
-import { isDirectLocalHost } from '../services/deviceContinuityService';
+import {
+  getFileListServerBase,
+  isDirectLocalHost,
+} from '../services/deviceContinuityService';
 import {
   extractTextFromHlsId3Sample,
   parseRawStreamMetadata,
@@ -475,24 +478,34 @@ export function useAudioPlayer() {
     let quickRetryTimer: number | null = null;
     let lastMetaFetchAt = 0;
 
+    const isLocalOrBridge = isDirectLocalHost() || Boolean(getFileListServerBase());
+    const pollIntervalMs = isLocalOrBridge ? 20_000 : 60_000;
+
     const fetchMetadata = async (isQuickRetry = false, force = false) => {
-      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+      // Allow background metadata updates while radio is actively playing so /remote and Apple Control Center stay live!
+      if (
+        typeof document !== 'undefined' &&
+        document.visibilityState === 'hidden' &&
+        playerStatus !== 'playing'
+      ) {
         return;
       }
       const now = Date.now();
-      if (!force && !isQuickRetry && now - lastMetaFetchAt < 15_000) {
+      if (!force && !isQuickRetry && now - lastMetaFetchAt < 12_000) {
         return;
       }
       lastMetaFetchAt = now;
       try {
+        const metaBase = isDirectLocalHost() ? '' : getFileListServerBase() || '';
         const res = await fetch(
-          `/api/radio-meta?url=${encodeURIComponent(
+          `${metaBase}/api/radio-meta?url=${encodeURIComponent(
             streamUrl
           )}&name=${encodeURIComponent(
             currentStation.name
           )}&country=${encodeURIComponent(
             currentStation.countrycode || ''
-          )}&_t=${Date.now()}`
+          )}&_t=${Date.now()}`,
+          { cache: 'no-store' }
         );
         if (!res.ok || cancelled) return;
         const data = await res.json();
@@ -524,7 +537,7 @@ export function useAudioPlayer() {
     };
 
     void fetchMetadata(false, true);
-    const intervalId = window.setInterval(() => void fetchMetadata(false, false), 60_000);
+    const intervalId = window.setInterval(() => void fetchMetadata(false, false), pollIntervalMs);
 
     const handleVisibilityOrFocus = () => {
       if (document.visibilityState === 'visible') {

@@ -2577,6 +2577,8 @@ export const SmartTvCatalogSections: React.FC<any> = React.memo(({
 
                                   <button
                                     type="button"
+                                    data-radio-player-fav-btn="true"
+                                    aria-pressed={isFavActive}
                                     onClick={() => toggleFavorite(activeStation)}
                                     title={
                                       isFavActive
@@ -2585,12 +2587,12 @@ export const SmartTvCatalogSections: React.FC<any> = React.memo(({
                                     }
                                     className={`w-8 h-8 rounded-full flex items-center justify-center border transition-colors focus:outline-none focus:ring-2 focus:ring-white cursor-pointer shrink-0 ${
                                       isFavActive
-                                        ? 'bg-rose-500/90 border-rose-400/50 text-white shadow-sm'
+                                        ? 'bg-rose-500/20 border-rose-500/50 text-rose-500 hover:bg-rose-500/30 shadow-sm'
                                         : 'bg-white/[0.07] border-white/10 text-zinc-300 hover:bg-white hover:text-[#0f172a]'
                                     }`}
                                   >
                                     <Heart
-                                      className={`w-3.5 h-3.5 ${isFavActive ? 'fill-current' : ''}`}
+                                      className={`w-3.5 h-3.5 ${isFavActive ? 'fill-rose-500 text-rose-500' : ''}`}
                                     />
                                   </button>
 

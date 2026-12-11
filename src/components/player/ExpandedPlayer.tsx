@@ -17,7 +17,7 @@ import {
   PictureInPicture2,
   X,
 } from 'lucide-react';
-import { useRadioStore } from '../../store/useRadioStore';
+import { useRadioStore, isSameRadioStation } from '../../store/useRadioStore';
 import { useTranslation } from '../../i18n/useTranslation';
 import { StationAvatar } from '../common/StationAvatar';
 import { isInsecureHttpStream } from '../../services/radioBrowserApi';
@@ -87,8 +87,8 @@ export const ExpandedPlayer: React.FC = () => {
   const isPlaying = playerStatus === 'playing';
   const isLoading = playerStatus === 'loading';
   const isError = playerStatus === 'error';
-  const isFavorite = favorites.some(
-    (f) => f.stationuuid === currentStation.stationuuid
+  const isFavorite = favorites.some((f) =>
+    isSameRadioStation(f, currentStation)
   );
 
   const rawUrl = currentStation.url_resolved || currentStation.url;

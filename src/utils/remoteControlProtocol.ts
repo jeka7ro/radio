@@ -104,10 +104,17 @@ export interface RemoteLiveTvState {
 export interface RemoteRadioState {
   stationuuid: string;
   name: string;
+  streamUrl?: string;
   favicon?: string;
   country?: string;
   nowPlaying?: string;
+  trackTitle?: string;
+  trackArtist?: string;
+  album?: string;
+  artwork?: string;
+  artistAvatarUrl?: string;
   paused?: boolean;
+  zoneName?: string;
 }
 
 export interface RemoteMusicState {
@@ -293,6 +300,23 @@ export function pickDefaultTargetDevice(
     (a, b) => scoreRemoteDevicePriority(b) - scoreRemoteDevicePriority(a)
   );
   return sorted[0] || null;
+}
+
+/**
+ * Strict device resolver for explicit user pinning (TV vs Laptop safety guard):
+ * - When `pinnedDeviceId` is set, returns ONLY that exact device (or `null` if offline)
+ *   and NEVER silently falls back to a different device (e.g. Home LG Smart TV).
+ * - When `pinnedDeviceId` is empty, delegates to `pickDefaultTargetDevice`.
+ */
+export function resolveStrictTargetDevice(
+  devices: RemoteDeviceState[],
+  pinnedDeviceId?: string | null
+): RemoteDeviceState | null {
+  const cleanPinned = (pinnedDeviceId || '').trim();
+  if (cleanPinned) {
+    return devices.find((d) => d.deviceId === cleanPinned) || null;
+  }
+  return pickDefaultTargetDevice(devices, null);
 }
 
 export function shouldAcceptRemoteCommand(

@@ -6,11 +6,139 @@ Acest fișier ține evidența tuturor modificărilor făcute în proiect, indife
 
 ---
 
-### 2026-12-10 23:00 — **Filmio Remote (`/remote`): Mutat controlul Apple Control Center în iconiță compactă lângă Mini Player (eliminat rândul de jos din card)** (`FilmioRemoteView.tsx`)
+### 2026-12-11 11:25 — **Curățare selector surse `/remote`: eliminate mesajele „TV nu este deschis” și butoanele offline redundante** (`FilmioRemoteView.tsx`)
+- **Autor:** Antigravity
+- **Ce:** Eliminat caseta cu textul „TV-ul (LG Smart TV) nu este deschis acum...”, textul descriptiv lung din starea goală și butoanele punctate `TV · Offline` / `Laptop · Offline`; bara rapidă de comutare apare curat doar când există 2+ dispozitive active simultan.
+- **De ce:** Cerință explicită a utilizatorului.
+- **Fișiere:** `src/views/FilmioRemoteView.tsx`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-11 11:20 — **Fix comutare posturi Radio / Muzică / TV Live din `/remote` (`⏮`/`⏭` în Telecomandă + Mini Player, `deliveredLive` feedback & watchdog SSE)** (`FilmioRemoteView.tsx`, `useFilmioRemoteReceiver.ts`, `SmartTvLampaViewCore.tsx`, `remoteControlClient.ts`, `remoteControlServer.ts`)
 - **Autor:** Antigravity
 - **Ce:**
-  - Eliminat bara/rândul întreg de jos din cardul Now Playing și mutat comutatorul Apple Control Center (`Airplay` `44×44px` cu punct verde luminos când e `ON`, auriu în `AUTO`, estompat în `OFF`) ca iconiță compactă direct lângă butonul **Mini Player** în colțul dreapta-sus al cardului (`top-4 right-4`), fără a consuma spațiu vertical suplimentar.
-- **De ce:** Utilizatorul a cerut ca butonul Apple Control Center să fie o iconiță compactă lângă Mini Player, fără să ocupe un rând întreg pe card.
+  - Conectat butoanele **`⏮` / `⏭`** din Telecomanda principală și din **Mini Player** (`FilmioRemoteView.tsx`) să schimbe direct posturile Radio (`handleStepRadioStation(-1/1)`), piesele Muzică (`music_transport`) și canalele TV Live (`tv_channel_step`) — anterior trimiteau `prev_episode`/`next_episode` sau `seek_by ±30s` care erau ignorate pe Radio!
+  - Adăugat `onStepRadioStation` în `useFilmioRemoteReceiver.ts` + `SmartTvLampaViewCore.tsx` ca și comenzile `next_episode`/`prev_episode` să schimbe postul Radio pe dispozitivul țintă.
+  - Adăugat feedback clar în `sendCmd` când `deliveredLive === false` (dacă tab-ul sursă de pe Mac/TV și-a pierdut SSE-ul, `/remote` avertizează imediat în loc să afișeze un toast fals de succes).
+  - Întărit SSE în `remoteControlServer.ts` (`event: ping` + închidere curată `res.end()` la detach) și `remoteControlClient.ts` (watchdog automat de reconectare SSE + re-conectare la trezirea tab-ului / `online`).
+- **De ce:** Utilizatorul a semnalat că de pe `/remote` local (cu sursa Mac selectată) nu i se schimbau posturile/piesele din player.
+- **Fișiere:** `src/views/FilmioRemoteView.tsx`, `src/hooks/useFilmioRemoteReceiver.ts`, `src/views/SmartTvLampaViewCore.tsx`, `src/services/remoteControlClient.ts`, `src/server/remoteControlServer.ts`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-11 11:12 — **URGENT P0 Fix izolare strictă cross-device (ZERO pornire accidentală pe Sonos/TV de acasă) + Poză piesă & portret artist live în `/remote`** (`audioZonesClient.ts`, `remoteControlProtocol.ts`, `appleControlCenterHelpers.ts`, `SmartTvLampaViewCore.tsx`, `FilmioRemoteView.tsx`, `RemoteFullPlayerModal.tsx`, `remoteControl.test.ts`)
+- **Autor:** Antigravity
+- **Ce:**
+  - **Cauza rădăcină dovedită în `filmio.log` pe QNAP (`[AudioZones] Playing "Радио 7 на семи холмах" -> Living Room (192.168.2.17)`)**: `audioZonesClient.ts` persista în `localStorage` (`filmio_active_audio_zone_v2`) boxa Sonos Living Room selectată anterior acasă, iar `FilmioRemoteView.tsx` inițializa `radioOutputZoneId` din acea boxă salvată și pasa `overrideZoneId = undefined` din `Player Mare`, trimițând redarea Radio prin QNAP direct pe Sonos Arc (TV Living Room) de acasă chiar și când utilizatorul era în altă rețea / pe Mac Laptop!
+  - **Izolare strictă 6 straturi (zero leak posibil):**
+    1. `audioZonesClient.ts`: eliminată persistența în `localStorage` a boxelor hardware externe — fiecare sesiune pornește OBLIGATORIU pe `'local'` (`Acest dispozitiv`).
+    2. `FilmioRemoteView.tsx`: `radioOutputZoneId` pornește mereu pe `LOCAL_AUDIO_ZONE_ID`, iar `selectRemoteTargetDevice` (alegerea `TV` sau `Laptop`) dezarmează imediat orice boxă hardware (`LOCAL_AUDIO_ZONE_ID`).
+    3. `Player Mare` (`handleStepRadioStation` / `onPickRadioStation`): pasează explicit `hardwareOnlyZoneId || LOCAL_AUDIO_ZONE_ID` (niciodată `undefined`).
+    4. `resolveStrictTargetDevice` (`remoteControlProtocol.ts`) + `sendCmd`: când utilizatorul a fixat un dispozitiv (ex. `Mac / Laptop`), nu cade NICIODATĂ tăcut pe alt dispozitiv (ex. `LG Smart TV` de acasă) și nu mai trimite niciodată `targetDeviceId: 'auto'`.
+    5. `playingHardwareZone`: nu mai preia tăcut boxe Sonos de acasă neselectate în sesiunea curentă.
+    6. Banner vizual explicit de avertizare în `Radio Live` dacă o boxă de acasă este armată manual în sesiunea curentă, cu buton rapid `Revino pe Laptop / TV`.
+  - **Poză piesă + portret artist + meta completă în `/remote`**: adăugat `artistAvatarUrl` în `RemoteRadioState`, `SmartTvLampaViewCore.tsx`, `appleControlCenterHelpers.ts` (fallback automat pe poza artistului dacă lipsește coperta piesei), fallback `/api/radio-meta?rawTitle=...` în `FilmioRemoteView.tsx` (pentru orice post care trimite `Artist — Titlu` fără copertă) și afișare portret circular al artistului lângă nume atât în cardul `Now Playing`, cât și în `Player Mare` (`RemoteFullPlayerModal.tsx`).
+  - Adăugate 2 teste de regresie în `tests/remoteControl.test.ts` (`resolveStrictTargetDevice` + portret artist/copertă).
+- **De ce:** Utilizatorul a raportat că radioul de pe Mac Laptop (din altă rețea) a început să cânte acasă pe sistemul LG TV / Living Room Sonos, și a cerut afișarea pozei piesei / artistului + meta completă în playerul `/remote`.
+- **Fișiere:** `src/services/audioZonesClient.ts`, `src/utils/remoteControlProtocol.ts`, `src/utils/appleControlCenterHelpers.ts`, `src/views/SmartTvLampaViewCore.tsx`, `src/views/FilmioRemoteView.tsx`, `src/components/remote/RemoteFullPlayerModal.tsx`, `tests/remoteControl.test.ts`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-11 11:04 — **Filmio Remote (`/remote`): Selector rapid de sursă `TV` vs `Laptop` (1-tap bar, header clar, Radio Live & `Player Mare`)** (`FilmioRemoteView.tsx`, `RemoteFullPlayerModal.tsx`)
+- **Autor:** Antigravity
+- **Ce:**
+  - Adăugat bara rapidă de selecție sursă (`data-remote-source-switcher="true"`) direct deasupra cardului `Now Playing` din `/remote`: afișează cu 1 tap toate dispozitivele conectate sortate determinist (**TV** → **Laptop / Mac** → **iPad** → **Telefon**), cu punct verde pe cele care redau activ și indicator clar `TV · Offline` / `Laptop · Offline` dacă unul dintre ele nu e deschis încă.
+  - Persistat alegerea utilizatorului în `localStorage` (`filmio_remote_preferred_device_v1`) ca `/remote` să țină minte dacă vrei să controlezi **TV-ul** sau **Laptopul** chiar și după refresh (cu fallback automat dacă sursa aleasă e offline).
+  - Îmbunătățit butonul de sursă din bara de sus (`data-remote-device-picker="true"`) ca să afișeze mereu clar sursa activă (`TV` / `Laptop` pe ferestre înguste + numele complet pe desktop/iPad + badge cu numărul de dispozitive active + săgeată `ChevronDown`).
+  - Extins bara `REDĂ RADIO PE` din `Radio Live` să listeze separat fiecare dispozitiv conectat (**LG Smart TV**, **Mac / Laptop**, etc.) lângă boxele **Sonos** și **Devialet**.
+  - Făcut clickabil pill-ul dispozitivului de sus din `Player Mare` (`RemoteFullPlayerModal.tsx`, cu z-index `z-[70]` pe sheet-uri) + buton direct `Deschide Filmio pe Laptop` (în filă nouă) în sheet-ul `Alege sursa · TV sau Laptop`.
+- **De ce:** Utilizatorul a cerut să poată alege clar și rapid sursa controlată din `/remote` (**TV** sau **Laptop**).
+- **Fișiere:** `src/views/FilmioRemoteView.tsx`, `src/components/remote/RemoteFullPlayerModal.tsx`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-11 10:56 — **Fix actualizare live piese Radio pe `/remote` & tab în fundal (stop blocaj pe prima piesă)** (`useAudioPlayer.ts`, `useFilmioRemoteReceiver.ts`, `appleControlCenterHelpers.ts`, `FilmioRemoteView.tsx`, `remoteControl.test.ts`)
+- **Autor:** Antigravity
+- **Ce:**
+  - **Cauza 1 (`useAudioPlayer.ts`)**: `fetchMetadata()` oprea complet polling-ul `/api/radio-meta` când tab-ul playerului trecea în fundal (`document.visibilityState === 'hidden'`), blocând postul pe prima piesă redată imediat ce utilizatorul trecea în fereastra PWA `/remote` sau alt tab. Acum metadata continuă să se actualizeze cât timp `playerStatus === 'playing'`, rutată direct prin bridge-ul local QNAP la `20s` pe LAN (`60s` pe Cloud).
+  - **Cauza 2 (`useFilmioRemoteReceiver.ts`)**: `keepAliveTimer` (65s) păstrează înregistrarea activă și pentru tab-uri în fundal care redau activ Radio/Muzică/VOD, iar `stateTriggerKey` include și `radTitle`, `radArtist`, `musTitle`.
+  - **Cauza 3 (`FilmioRemoteView.tsx` + `appleControlCenterHelpers.ts`)**: corectat cheia de răspuns batch `/api/radio-meta` (`metaJson.tracks` în loc de `metaJson.results` care lăsa `radioNowPlayingMap` gol!) și adăugat un poller live dedicat pe `/remote` (`mergeLiveRadioTrackState`, `20s` LAN / `60s` Cloud) pentru postul Radio activ, care actualizează automat titlul piesei, artistul, albumul și coperta HD chiar și când tab-ul sursă e în fundal sau radio rulează direct pe Sonos/Devialet (fără a suprascrie niciodată un push mai nou venit de pe TV).
+  - Adăugat test unitar dedicat pentru `mergeLiveRadioTrackState` în `tests/remoteControl.test.ts`.
+- **De ce:** Utilizatorul a raportat că pe `/remote` se afișa doar prima piesă și nu se mai actualiza la schimbarea pieselor pe radio.
+- **Fișiere:** `src/hooks/useAudioPlayer.ts`, `src/hooks/useFilmioRemoteReceiver.ts`, `src/utils/appleControlCenterHelpers.ts`, `src/views/FilmioRemoteView.tsx`, `tests/remoteControl.test.ts`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-11 10:48 — **Redesign complet `Player Mare` Radio (TV/Web) + `Player Mare` nou pe `/remote` la click pe poză/card** (`SmartTvDrawersAndModals.tsx`, `RemoteFullPlayerModal.tsx`, `FilmioRemoteView.tsx`, `remoteControlProtocol.ts`, `SmartTvLampaViewCore.tsx`)
+- **Autor:** Antigravity
+- **Ce:**
+  - Refăcut integral `Player Mare` Radio (`data-tv-radio-full-player="true"` în `SmartTvDrawersAndModals.tsx`) în stil editorial Obsidian (`#06070A`) & Warm Gold (`#E2BE74`): fundal full-bleed blurat din copertă, bară superioară curată (`Înapoi`, pill discret post activ, inimioară roșie plină `♥` Favorite cu deduplicare `isSameRadioStation`, Reload, PiP), o singură copertă sculpturală (`240–340px`) cu badge logo post în colț, tipografie clară Titlu / Artist / Album, mini-egalizator fin de 5 bare, controale `⏮` · Warm Gold `▶/⏸` · `⏭`, slider interactiv de Volum + Mut și bandă inferioară rapidă de schimbare posturi (eliminând cele 3 imagini duplicate și cele 20 de bare galbene vechi).
+  - Creat [RemoteFullPlayerModal.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/components/remote/RemoteFullPlayerModal.tsx) (`data-remote-full-player="true"`, randat prin `createPortal` în `document.body` pentru contrast Obsidian impecabil indiferent de tema Light/Dark a `/remote`): player full-screen editorial pentru Radio, Muzică, TV Live și VOD cu copertă mare (`244–330px`), badge post în colț, inimioară roșie plină sincronizată pe profil (`/api/tv-radio-favorites` + `isSameRadioStation`), buton `Surse Audio`, bară de progres/seek live, transport `Prev/Play-Pause/Next/Stop`, control volum TV sau slider boxă Sonos/Devialet și listă rapidă de posturi favorite jos.
+  - Conectat deschiderea `Player Mare` în `FilmioRemoteView.tsx` la click pe poza/cardul `Now Playing` (Radio, Muzică, TV Live, poster VOD — păstrând click-ul pe titlul VOD pentru `Detalii & Episoade`), pe bara persistentă îngustă (`data-remote-narrow-now-playing`) și pe dock-ul flotant desktop/iPad, plus adăugat `streamUrl` în `RemoteRadioState` (`remoteControlProtocol.ts` + `SmartTvLampaViewCore.tsx`) pentru deduplicare exactă și la Favorite din `/remote`.
+- **De ce:** Utilizatorul a cerut rearanjarea completă a `Player Mare` (care arăta încărcat/dezordonat) și deschiderea unui `Player Mare` dedicat pe `/remote` la click pe poză sau pe player.
+- **Fișiere:** `src/components/tv/SmartTvDrawersAndModals.tsx`, `src/components/remote/RemoteFullPlayerModal.tsx`, `src/views/FilmioRemoteView.tsx`, `src/utils/remoteControlProtocol.ts`, `src/views/SmartTvLampaViewCore.tsx`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-11 10:34 — **Radio Favorite: Deduplicare strictă (zero dubluri pe mirror/UUID diferit) & inimioară roșie plină sincronizată în toate playerele Radio** (`radioStationMatch.ts`, `useRadioStore.ts`, `SmartTvCatalogSections.tsx`, `SmartTvDrawersAndModals.tsx`, `ExpandedPlayer.tsx`, `RadioPipPlayer.tsx`, `MiniPlayer.tsx`, `StationCard.tsx`, `radioStationMatch.test.ts`)
+- **Autor:** Antigravity
+- **Ce:**
+  - Creat [radioStationMatch.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/utils/radioStationMatch.ts) (`normalizeRadioStreamKey`, `extractRadioStationNameKeys`, `isSameRadioStation`, `dedupeRadioFavoriteStations`): recunoaște același post indiferent de `stationuuid` diferit (RadioBrowser vs Favorite implicite vs Remote), extensii `.mp3`/`.aacp`/`.m3u8`, porturi `:443`, noduri `edge76`/`edge126`, sufixe de țară (`Kiss FM Romania` ↔ `Kiss FM`) sau aliasuri între paranteze (`Европа Плюс (Europa Plus)` ↔ `Europa Plus`), păstrând strict distincte sub-canalele (`RMC Hits` vs `RMC 80` vs `RMC Italia`).
+  - Integrat deduplicarea în `src/store/useRadioStore.ts` (`toggleFavorite`, `readProfileRadioFavsFromLocalStorage`, `syncRadioFavoritesWithServer`) astfel încât un post deja în Favorite să nu mai poată fi adăugat a doua oară.
+  - Actualizat toate cele 6 componente de player/card Radio (`SmartTvCatalogSections.tsx`, `SmartTvDrawersAndModals.tsx`, `ExpandedPlayer.tsx`, `RadioPipPlayer.tsx`, `MiniPlayer.tsx`, `StationCard.tsx`) să folosească `isSameRadioStation(...)` și să afișeze **inimioară roșie plină (`fill-rose-500 text-rose-500`)** când postul este deja la Favorite.
+  - Adăugat 4 teste unitare dedicate în `tests/radioStationMatch.test.ts`.
+- **De ce:** Utilizatorul a semnalat că posturile radio deja aflate în Favorite apăreau cu inimioara goală în player și puteau fi adăugate din nou (duplicate).
+- **Fișiere:** `src/utils/radioStationMatch.ts`, `src/store/useRadioStore.ts`, `src/components/tv/SmartTvCatalogSections.tsx`, `src/components/tv/SmartTvDrawersAndModals.tsx`, `src/components/player/ExpandedPlayer.tsx`, `src/components/player/RadioPipPlayer.tsx`, `src/components/player/MiniPlayer.tsx`, `src/components/stations/StationCard.tsx`, `tests/radioStationMatch.test.ts`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-11 10:28 — **Filmio Remote (`/remote`): Mini-Bară Player persistentă mereu vizibilă și în fereastră îngustă / mobil deasupra barei de navigare** (`FilmioRemoteView.tsx`)
+- **Autor:** Antigravity
+- **Ce:**
+  - Adăugat bara flotantă Liquid Glass **`Now Playing` persistentă** (`data-remote-narrow-now-playing="true"`) direct deasupra meniului de jos pe ferestre înguste (PWA Mac restrâns la maxim, iPhone, iPad Portrait) ori de câte ori utilizatorul navighează în `Continuă`, `Caută`, `TV & Radio` sau orice catalog.
+  - Afișează mereu coperta/posterul (`44×44px`), titlul piesei/filmului, artistul/timpul, bară fină de progres Warm Gold jos și controale directe (`Play/Pauză`, `±15s` / `Next` / `Stop`), iar click pe titlu/copertă deschide imediat playerul complet (`Telecomandă`), cu `paddingBottom` ajustat pe `<main>` ca ultimele elemente din listă să nu fie acoperite.
+- **De ce:** Utilizatorul a cerut ca playerul să rămână mereu vizibil chiar și când fereastra `/remote` este restrânsă la maxim și navighează în Radio/TV/Cataloage.
+- **Fișiere:** `src/views/FilmioRemoteView.tsx`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-11 10:22 — **Filmio Remote (`/remote`): Info piesă + Poză copertă live în player pentru Radio și Muzică (Hero Card, Mini Player, Dock & Apple Control Center)** (`remoteControlProtocol.ts`, `SmartTvLampaViewCore.tsx`, `useFilmioRemoteReceiver.ts`, `appleControlCenterHelpers.ts`, `useAppleControlCenterBridge.ts`, `FilmioRemoteView.tsx`, `remoteControl.test.ts`)
+- **Autor:** Antigravity
+- **Ce:**
+  - Extins `RemoteRadioState` și telemetria TV (`SmartTvLampaViewCore.tsx` + `useFilmioRemoteReceiver.ts`) cu `trackTitle`, `trackArtist`, `album` și `artwork` (poza reală a piesei de pe radio) + trigger SSE imediat la actualizarea coperții/duratei.
+  - Adăugat `resolveRadioTrackDisplay()` în `src/utils/appleControlCenterHelpers.ts` (prioritate copertă + titlu/artist piesă reală, fallback curat `Artist — Titlu`, plus sincronizare reală durată/poziție Muzică & copertă Radio în Panoul de Control Apple + Prev/Next piesă).
+  - Modernizat cardul **Now Playing**, **Mini Player-ul detașabil** și **Dock-ul flotant** din `src/views/FilmioRemoteView.tsx`: copertă pătrată mare (`112–132px`) cu glow ambiental pe card, badge discret cu logo-ul postului radio în colț când există copertă de piesă, titlu/artist/album, bară de progres live cu timp scurs/rămas pentru Muzică, plus fallback automat din boxele Hi-Fi (`Sonos`/`Devialet`) când TV-ul e în standby.
+  - Adăugat teste unitare dedicate în `tests/remoteControl.test.ts` (`113/113` teste).
+- **De ce:** Utilizatorul a cerut ca pe `/remote` să apară în player informațiile muzicale cu poză (copertă piesă) atât pentru Radio, cât și pentru Muzică.
+- **Fișiere:** `src/utils/remoteControlProtocol.ts`, `src/views/SmartTvLampaViewCore.tsx`, `src/hooks/useFilmioRemoteReceiver.ts`, `src/utils/appleControlCenterHelpers.ts`, `src/hooks/useAppleControlCenterBridge.ts`, `src/views/FilmioRemoteView.tsx`, `tests/remoteControl.test.ts`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-11 10:15 — **Filmio TV/Web Header: Ascundere mini-player duplicat din header pe paginile `Radio` și `Muzică`** (`SmartTvLampaViewCore.tsx`)
+- **Autor:** Antigravity
+- **Ce:**
+  - Condiționat randarea mini-player-ului **Radio** din header (`currentStation && (section !== 'radio' || Boolean(activeVodItem))`) și a mini-player-ului **Muzică** (`!currentStation && currentMusicTrack && (section !== 'music' || Boolean(activeVodItem))`), astfel încât să nu se mai dubleze peste playerul dedicat din paginile **Radio** și **Muzică**, păstrându-le vizibile când navighezi în celelalte secțiuni (Acasă, Filme, Seriale etc.).
+- **De ce:** Utilizatorul a semnalat că pe pagina de Radio (și Muzică) playerul din header se dubla inutil cu playerul deja prezent în pagină.
+- **Fișiere:** `src/views/SmartTvLampaViewCore.tsx`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-11 10:11 — **Remote → TV: Deschidere automată pagină `Radio` / `Muzică` la pornirea redării din telecomandă** (`SmartTvLampaViewCore.tsx`, `useFilmioRemoteReceiver.ts`)
+- **Autor:** Antigravity
+- **Ce:**
+  - Actualizat `onPlayRadioStation` și `onPlayMusicTrack` din `src/views/SmartTvLampaViewCore.tsx` să închidă eventualul card/player VOD activ și să navigheze automat TV-ul direct pe pagina **`Radio`** (`setSection('radio')`), respectiv **`Muzică`** (`setSection('music')` + `filmio:open-music-song-view`), în loc să pornească sunetul doar în fundal.
+  - Adăugat în `src/hooks/useFilmioRemoteReceiver.ts` închiderea automată a playerului VOD / TV Live la `play_music_track` + toast de confirmare pe TV.
+- **De ce:** Utilizatorul a semnalat că la alegerea unui post de radio sau a unei piese din telecomandă, redarea pornea doar în fundal fără a duce TV-ul pe pagina de Radio / Muzică.
+- **Fișiere:** `src/views/SmartTvLampaViewCore.tsx`, `src/hooks/useFilmioRemoteReceiver.ts`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-11 09:56 — **Filmio Remote (`/remote`): Ascundere discretă `Cinema 18+` & `Klubnichka` în submeniul restrâns `Altele`** (`FilmioRemoteView.tsx`)
+- **Autor:** Antigravity
+- **Ce:**
+  - Înlocuit secțiunea vizibilă `Separat` (`Cinema 18+` / `Klubnichka`) din sidebar-ul `/remote` cu un singur element discret, restrâns implicit: **`Altele`** (`isOthersMenuOpen = false`, fără badge-uri `18+`/`4K` la vedere).
+  - La click pe **`Altele`** se extind `Cinema 18+` și `Klubnichka` (doar pentru profilurile autorizate), iar la schimbarea tab-ului sau a profilului submeniul se pliază automat la loc.
+- **De ce:** Utilizatorul a cerut ca `Cinema 18+` și `Klubnichka` să fie ascunse discret în categoria `Altele` pe `/remote`.
 - **Fișiere:** `src/views/FilmioRemoteView.tsx`, `.agents/CHANGELOG.md`
 
 ---

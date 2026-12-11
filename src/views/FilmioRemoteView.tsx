@@ -63,6 +63,11 @@ import {
 } from 'lucide-react';
 import { usePwaInstallPrompt } from '../hooks/usePwaInstallPrompt';
 import { useAppleControlCenterBridge } from '../hooks/useAppleControlCenterBridge';
+import {
+  mergeLiveRadioTrackState,
+  resolveRadioTrackDisplay,
+  type LiveRadioTrackOverlay,
+} from '../utils/appleControlCenterHelpers';
 import { matchesSmartSearch } from '../utils/smartSearch';
 import {
   isAdult18WatchItem,
@@ -109,11 +114,13 @@ import {
 } from '../services/remoteControlClient';
 import {
   formatRemoteTime,
-  pickDefaultTargetDevice,
+  resolveStrictTargetDevice,
   type RemoteCommandType,
   type RemoteDeviceKind,
   type RemoteDeviceState,
+  type RemoteMusicState,
   type RemoteProfileSummary,
+  type RemoteRadioState,
 } from '../utils/remoteControlProtocol';
 import {
   CURATED_TOP_RUSSIAN_TV_SHOWS,
@@ -139,12 +146,15 @@ import {
   resolveSonosGroupHost,
   sendAudioZoneTransport,
   setActiveAudioZoneId,
+  setAudioZoneMute,
+  setAudioZoneVolume,
   useAudioZones,
 } from '../services/audioZonesClient';
 import {
   AudioZonesListPanel,
   AudioZonesModal,
 } from '../components/hifi/AudioZonesDrawer';
+import { RemoteFullPlayerModal } from '../components/remote/RemoteFullPlayerModal';
 import {
   RemoteVodDetailModal,
   resolveEpisodeWatchStatus,
@@ -155,6 +165,10 @@ import {
   RemoteCatalogBrowser,
   type RemoteBrowseSectionId,
 } from '../components/remote/RemoteCatalogBrowser';
+import {
+  dedupeRadioFavoriteStations,
+  isSameRadioStation,
+} from '../utils/radioStationMatch';
 import type { Station, TvChannel } from '../types/radio';
 
 interface FilmioRemoteViewProps {
@@ -209,6 +223,24 @@ function DeviceGlyph({ kind, className = 'w-4 h-4' }: { kind: RemoteDeviceKind; 
   return <Monitor className={className} />;
 }
 
+const REMOTE_PREFERRED_DEVICE_KEY = 'filmio_remote_preferred_device_v1';
+
+function getShortDeviceLabel(device: RemoteDeviceState | null | undefined): string {
+  if (!device) return 'Sursă';
+  if (device.deviceType === 'tv') return 'TV';
+  if (device.deviceType === 'desktop') return 'Laptop';
+  if (device.deviceType === 'tablet') return 'iPad';
+  if (device.deviceType === 'phone') return 'Telefon';
+  return device.deviceName || 'Sursă';
+}
+
+function getDeviceSortRank(kind: RemoteDeviceKind): number {
+  if (kind === 'tv') return 0;
+  if (kind === 'desktop') return 1;
+  if (kind === 'tablet') return 2;
+  return 3;
+}
+
 export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullApp }) => {
   const [profiles, setProfiles] = useState<SharedTvProfile[]>(() => loadSharedProfiles());
   const [selectedProfileId, setSelectedProfileId] = useState<string>(() => {
@@ -231,7 +263,14 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
   const [isRefreshingDevices, setIsRefreshingDevices] = useState<boolean>(false);
   const [devices, setDevices] = useState<RemoteDeviceState[]>([]);
   const [profileSummaries, setProfileSummaries] = useState<RemoteProfileSummary[]>([]);
-  const [selectedDeviceId, setSelectedDeviceId] = useState<string>('');
+  const [selectedDeviceId, setSelectedDeviceId] = useState<string>(() => {
+    if (typeof window === 'undefined') return '';
+    try {
+      return window.localStorage.getItem(REMOTE_PREFERRED_DEVICE_KEY) || '';
+    } catch {
+      return '';
+    }
+  });
 
   const [activeTab, setActiveTab] = useState<RemoteTabId>('remote');
   const [selectedCatalogSection, setSelectedCatalogSection] =
@@ -550,6 +589,7 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
   const [isLoadingKlub, setIsLoadingKlub] = useState<boolean>(false);
   const [isLoadingMoreKlub, setIsLoadingMoreKlub] = useState<boolean>(false);
   const klubFetchSeqRef = useRef<number>(0);
+  const [isOthersMenuOpen, setIsOthersMenuOpen] = useState<boolean>(false);
   const [isSidebarOpen, setIsSidebarOpen] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     try {
@@ -665,14 +705,18 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
   const [radioStations, setRadioStations] = useState<Station[]>(
     DEFAULT_SMART_FAVORITE_RADIO_STATIONS
   );
+  const [radioFavorites, setRadioFavorites] = useState<Station[]>(() =>
+    dedupeRadioFavoriteStations(DEFAULT_SMART_FAVORITE_RADIO_STATIONS)
+  );
   const [radioNowPlayingMap, setRadioNowPlayingMap] = useState<Record<string, string>>({});
   const [isLoadingRadio, setIsLoadingRadio] = useState<boolean>(false);
+  const [isFullPlayerOpen, setIsFullPlayerOpen] = useState<boolean>(false);
 
   const audioZonesState = useAudioZones(true);
   const [isAudioZonesModalOpen, setIsAudioZonesModalOpen] = useState<boolean>(false);
-  const [radioOutputZoneId, setRadioOutputZoneId] = useState<string>(
-    () => audioZonesState.activeZoneId || LOCAL_AUDIO_ZONE_ID
-  );
+  // Safety invariant: ALWAYS boot Radio output targeting the selected device (Mac/TV),
+  // NEVER silently inheriting a home Sonos/Devialet speaker from a previous session!
+  const [radioOutputZoneId, setRadioOutputZoneId] = useState<string>(LOCAL_AUDIO_ZONE_ID);
   const [zoneRadioState, setZoneRadioState] = useState<{
     zoneId: string;
     zoneName: string;
@@ -780,7 +824,10 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
       setActiveTab('continue');
       setKlubItems([]);
     }
-  }, [canAccessAdult18, canAccessKlubnichka, activeTab]);
+    if (activeTab !== 'adult_18' && activeTab !== 'klubnichka') {
+      setIsOthersMenuOpen(false);
+    }
+  }, [canAccessAdult18, canAccessKlubnichka, activeTab, selectedProfileId]);
 
   useEffect(() => {
     const t = window.setTimeout(() => setDebouncedKlubSearch(klubSearchQuery.trim()), 320);
@@ -990,9 +1037,56 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
     };
   }, [selectedProfileId]);
 
-  // Pick target device (auto-selects active LG Smart TV, falls back to any active device)
+  // Sort connected devices predictably: TVs first, then Laptops/Desktops, then Tablets/Phones
+  const sortedRemoteDevices = useMemo(
+    () =>
+      [...devices].sort(
+        (a, b) =>
+          getDeviceSortRank(a.deviceType) - getDeviceSortRank(b.deviceType) ||
+          a.deviceName.localeCompare(b.deviceName)
+      ),
+    [devices]
+  );
+
+  const selectRemoteTargetDevice = useCallback(
+    (deviceId: string, deviceName?: string) => {
+      triggerSoftHaptic(8);
+      setSelectedDeviceId(deviceId);
+      // Safety invariant: explicitly choosing TV or Laptop MUST disarm any home hardware speaker (Sonos/Devialet)
+      setRadioOutputZoneId(LOCAL_AUDIO_ZONE_ID);
+      setActiveAudioZoneId(LOCAL_AUDIO_ZONE_ID);
+      try {
+        if (deviceId) {
+          window.localStorage.setItem(REMOTE_PREFERRED_DEVICE_KEY, deviceId);
+        } else {
+          window.localStorage.removeItem(REMOTE_PREFERRED_DEVICE_KEY);
+        }
+      } catch {
+        // ignore storage errors
+      }
+      if (deviceName) {
+        showToast(`Sursă activă: ${deviceName}`);
+      }
+    },
+    [showToast]
+  );
+
+  const openFilmioInNewTab = useCallback(() => {
+    triggerSoftHaptic(10);
+    const targetUrl =
+      window.location.hostname.toLowerCase() === 'remote.filmio.my'
+        ? 'https://filmio.my/tv'
+        : '/';
+    window.open(targetUrl, '_blank', 'noopener,noreferrer');
+    showToast('Se deschide Filmio în filă nouă...');
+  }, [showToast]);
+
+  // Strict target device resolver: when user explicitly pinned TV or Laptop, NEVER silently fall back to a different device!
+  const isPinnedDeviceOffline = Boolean(
+    selectedDeviceId && !devices.some((d) => d.deviceId === selectedDeviceId)
+  );
   const targetDevice = useMemo(
-    () => pickDefaultTargetDevice(devices, selectedDeviceId || null),
+    () => resolveStrictTargetDevice(devices, selectedDeviceId || null),
     [devices, selectedDeviceId]
   );
 
@@ -1035,7 +1129,16 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
       feedbackLabel?: string
     ) => {
       triggerSoftHaptic(12);
-      const targetId = targetDevice?.deviceId || 'auto';
+      const targetId = targetDevice?.deviceId || '';
+      if (!targetId) {
+        showToast(
+          isPinnedDeviceOffline
+            ? 'Sursa aleasă este offline — alege un dispozitiv activ (TV sau Laptop)'
+            : 'Niciun dispozitiv conectat — alege TV sau Laptop'
+        );
+        setOpenSheet('devices');
+        return;
+      }
       const ep = endpoint || (await resolveRemoteApiEndpoint());
       const res = await sendRemoteCommand(
         {
@@ -1048,7 +1151,13 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
         ep
       );
       if (res.ok) {
-        if (feedbackLabel) showToast(feedbackLabel);
+        if (res.deliveredLive === false && ep.supportsSse) {
+          showToast(
+            `${targetDevice?.deviceName || 'Dispozitivul'} nu a confirmat live — reîncarcă tab-ul Filmio de pe el`
+          );
+        } else if (feedbackLabel) {
+          showToast(feedbackLabel);
+        }
         if (!ep.supportsSse) {
           window.setTimeout(() => {
             void refreshDevicesSnapshot(ep);
@@ -1058,7 +1167,15 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
         showToast(res.error || 'Nu am putut trimite comanda');
       }
     },
-    [endpoint, refreshDevicesSnapshot, selectedProfileId, showToast, targetDevice?.deviceId]
+    [
+      endpoint,
+      isPinnedDeviceOffline,
+      refreshDevicesSnapshot,
+      selectedProfileId,
+      showToast,
+      targetDevice?.deviceId,
+      targetDevice?.deviceName,
+    ]
   );
 
   // Load Continue Watching (with full per-episode watched map) & Favorites per active profile
@@ -1321,6 +1438,32 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
     };
   }, [activeTab, liveSubTab, tvRegion, selectedProfileId]);
 
+  // Load profile Radio Favorites once per profile so Full Player heart & switcher stay accurate
+  useEffect(() => {
+    let cancelled = false;
+    const loadFavorites = async () => {
+      try {
+        const res = await fetch(
+          `/api/tv-radio-favorites?profileId=${encodeURIComponent(selectedProfileId)}`,
+          { cache: 'no-store' }
+        ).catch(() => null);
+        const data = res && res.ok ? await res.json().catch(() => null) : null;
+        if (cancelled) return;
+        if (Array.isArray(data?.stations) && data.stations.length > 0) {
+          setRadioFavorites(dedupeRadioFavoriteStations(data.stations as Station[]));
+        } else {
+          setRadioFavorites(dedupeRadioFavoriteStations(DEFAULT_SMART_FAVORITE_RADIO_STATIONS));
+        }
+      } catch {
+        // Keep current favorites on transient network failure
+      }
+    };
+    void loadFavorites();
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedProfileId]);
+
   // Load Radio Stations + Batch "Cine cântă" metadata (Tab 4 -> Radio)
   useEffect(() => {
     if (activeTab !== 'live' || liveSubTab !== 'radio') return;
@@ -1329,7 +1472,7 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
 
     const loadRadio = async () => {
       try {
-        let list: Station[] = DEFAULT_SMART_FAVORITE_RADIO_STATIONS;
+        let list: Station[] = dedupeRadioFavoriteStations(DEFAULT_SMART_FAVORITE_RADIO_STATIONS);
         if (radioRegion === 'FAV') {
           const res = await fetch(
             `/api/tv-radio-favorites?profileId=${encodeURIComponent(selectedProfileId)}`,
@@ -1337,7 +1480,10 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
           ).catch(() => null);
           const data = res && res.ok ? await res.json().catch(() => null) : null;
           if (Array.isArray(data?.stations) && data.stations.length > 0) {
-            list = data.stations as Station[];
+            list = dedupeRadioFavoriteStations(data.stations as Station[]);
+          }
+          if (!cancelled) {
+            setRadioFavorites(list);
           }
         } else {
           list = (await fetchStationsByCountry(radioRegion)).slice(0, 48);
@@ -1352,19 +1498,29 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
           name: st.name,
           url: st.url_resolved || st.url,
           homepage: st.homepage || '',
-          country: st.countrycode || '',
+          countrycode: st.countrycode || '',
         }));
         if (batchPayload.length > 0) {
-          const metaRes = await fetch('/api/radio-meta', {
+          const metaBase = endpoint?.baseOrigin || '';
+          const metaRes = await fetch(`${metaBase}/api/radio-meta`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ stations: batchPayload }),
+            cache: 'no-store',
           }).catch(() => null);
           const metaJson = metaRes && metaRes.ok ? await metaRes.json().catch(() => null) : null;
-          if (!cancelled && metaJson?.results && typeof metaJson.results === 'object') {
+          const trackBag =
+            (metaJson?.tracks && typeof metaJson.tracks === 'object'
+              ? metaJson.tracks
+              : metaJson?.results && typeof metaJson.results === 'object'
+                ? metaJson.results
+                : null) as Record<string, { title?: string; artist?: string }> | null;
+          if (!cancelled && trackBag) {
             const nextMap: Record<string, string> = {};
-            for (const [sid, val] of Object.entries(metaJson.results as Record<string, { title?: string }>)) {
-              if (val?.title) nextMap[sid] = val.title;
+            for (const [sid, val] of Object.entries(trackBag)) {
+              if (val?.title) {
+                nextMap[sid] = val.artist ? `${val.artist} — ${val.title}` : val.title;
+              }
             }
             setRadioNowPlayingMap(nextMap);
           }
@@ -1649,8 +1805,306 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
 
   const activeVod = targetDevice?.mode === 'vod' ? targetDevice.vod : null;
   const activeLiveTv = targetDevice?.mode === 'live_tv' ? targetDevice.liveTv : null;
-  const activeRadio = targetDevice?.mode === 'radio' ? targetDevice.radio : null;
-  const activeMusic = targetDevice?.mode === 'music' ? targetDevice.music : null;
+  const tvActiveRadio = targetDevice?.mode === 'radio' ? targetDevice.radio : null;
+  const tvActiveMusic = targetDevice?.mode === 'music' ? targetDevice.music : null;
+
+  const playingHardwareZone = useMemo(() => {
+    if (activeVod || activeLiveTv || tvActiveRadio || tvActiveMusic) return null;
+    // Only surface a hardware home speaker if the user explicitly selected it in THIS session
+    if (
+      activeHardwareAudioZone?.currentTrack &&
+      (activeHardwareAudioZone.transportState === 'PLAYING' ||
+        activeHardwareAudioZone.transportState === 'PAUSED')
+    ) {
+      return activeHardwareAudioZone;
+    }
+    return null;
+  }, [
+    activeVod,
+    activeLiveTv,
+    tvActiveRadio,
+    tvActiveMusic,
+    activeHardwareAudioZone,
+  ]);
+
+  const baseActiveRadio = useMemo((): RemoteRadioState | null => {
+    if (tvActiveRadio) return tvActiveRadio;
+    if (activeVod || activeLiveTv || tvActiveMusic) return null;
+    if (zoneRadioState) {
+      return {
+        stationuuid: zoneRadioState.station.stationuuid,
+        name: zoneRadioState.station.name,
+        streamUrl: zoneRadioState.station.url_resolved || zoneRadioState.station.url || undefined,
+        favicon: zoneRadioState.station.favicon,
+        country: zoneRadioState.station.country,
+        nowPlaying: radioNowPlayingMap[zoneRadioState.station.stationuuid] || undefined,
+        paused: !zoneRadioState.playing,
+        zoneName: zoneRadioState.zoneName,
+      };
+    }
+    if (playingHardwareZone?.currentTrack?.isRadio) {
+      const trk = playingHardwareZone.currentTrack;
+      return {
+        stationuuid: trk.id || playingHardwareZone.id,
+        name: trk.album || trk.title || 'Radio Live',
+        trackTitle: trk.title || undefined,
+        trackArtist: trk.artist || undefined,
+        artwork: trk.cover || undefined,
+        paused: playingHardwareZone.transportState !== 'PLAYING',
+        zoneName: playingHardwareZone.name,
+      };
+    }
+    return null;
+  }, [
+    tvActiveRadio,
+    activeVod,
+    activeLiveTv,
+    tvActiveMusic,
+    zoneRadioState,
+    radioNowPlayingMap,
+    playingHardwareZone,
+  ]);
+
+  const [liveRemoteRadioMeta, setLiveRemoteRadioMeta] =
+    useState<LiveRadioTrackOverlay | null>(null);
+  const baseActiveRadioRef = useRef<RemoteRadioState | null>(null);
+  baseActiveRadioRef.current = baseActiveRadio;
+
+  const activeRadioStationKey = baseActiveRadio
+    ? `${baseActiveRadio.stationuuid || ''}::${baseActiveRadio.name || ''}`
+    : '';
+  const activeRadioMatchedStation = useMemo(() => {
+    if (!baseActiveRadio) return null;
+    const probe = {
+      stationuuid: baseActiveRadio.stationuuid,
+      name: baseActiveRadio.name,
+      url: baseActiveRadio.streamUrl || '',
+      url_resolved: baseActiveRadio.streamUrl || '',
+    };
+    return (
+      (zoneRadioState?.station && isSameRadioStation(zoneRadioState.station, probe)
+        ? zoneRadioState.station
+        : null) ||
+      radioFavorites.find((st) => isSameRadioStation(st, probe)) ||
+      radioStations.find((st) => isSameRadioStation(st, probe)) ||
+      DEFAULT_SMART_FAVORITE_RADIO_STATIONS.find((st) => isSameRadioStation(st, probe)) ||
+      null
+    );
+  }, [baseActiveRadio, radioFavorites, radioStations, zoneRadioState]);
+
+  const activeRadioStreamUrl = (
+    baseActiveRadio?.streamUrl ||
+    activeRadioMatchedStation?.url_resolved ||
+    activeRadioMatchedStation?.url ||
+    ''
+  ).trim();
+  const activeRadioName = (baseActiveRadio?.name || activeRadioMatchedStation?.name || '').trim();
+  const activeRadioCountryCode = (
+    activeRadioMatchedStation?.countrycode ||
+    baseActiveRadio?.country ||
+    ''
+  ).trim();
+  const activeRadioPaused = Boolean(baseActiveRadio?.paused);
+
+  // Continuously poll live Radio track metadata directly from /remote so songs & HD artwork
+  // never stall on the first track when the playing TV/Mac tab is backgrounded or on Sonos/Devialet.
+  useEffect(() => {
+    if (!activeRadioStationKey || (!activeRadioStreamUrl && !activeRadioName)) {
+      setLiveRemoteRadioMeta(null);
+      return;
+    }
+    if (activeRadioPaused) return;
+
+    let cancelled = false;
+    let lastFetchAt = 0;
+    const pollIntervalMs = endpoint?.supportsSse ? 20_000 : 60_000;
+    const apiBase = endpoint?.baseOrigin || '';
+
+    const pollActiveRadioMeta = async (force = false) => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        return;
+      }
+      const now = Date.now();
+      if (!force && now - lastFetchAt < 12_000) return;
+      lastFetchAt = now;
+      try {
+        const curBase = baseActiveRadioRef.current;
+        const baseNowPlayingAtFetch = (curBase?.nowPlaying || '').trim();
+        const res = await fetch(
+          `${apiBase}/api/radio-meta?url=${encodeURIComponent(
+            activeRadioStreamUrl
+          )}&name=${encodeURIComponent(activeRadioName)}&country=${encodeURIComponent(
+            activeRadioCountryCode
+          )}&_t=${Date.now()}`,
+          { cache: 'no-store' }
+        );
+        let data = res.ok ? await res.json().catch(() => null) : null;
+        if (cancelled) return;
+
+        // If the station's ICY/catalog endpoint returned no track or no artwork,
+        // enrich directly via `rawTitle` from the playing device so we still get HD song cover + artist portrait!
+        if (
+          baseNowPlayingAtFetch &&
+          (!data?.track?.title || (!data?.track?.coverUrl && !data?.track?.artistAvatarUrl))
+        ) {
+          const fallbackRes = await fetch(
+            `${apiBase}/api/radio-meta?rawTitle=${encodeURIComponent(
+              baseNowPlayingAtFetch
+            )}&name=${encodeURIComponent(activeRadioName)}&country=${encodeURIComponent(
+              activeRadioCountryCode
+            )}&_t=${Date.now()}`,
+            { cache: 'no-store' }
+          ).catch(() => null);
+          const fallbackData =
+            fallbackRes && fallbackRes.ok ? await fallbackRes.json().catch(() => null) : null;
+          if (!cancelled && fallbackData?.track?.title) {
+            data = fallbackData;
+          }
+        }
+
+        if (cancelled || !data?.track?.title) return;
+        const trk = data.track as {
+          title?: string;
+          artist?: string;
+          album?: string;
+          coverUrl?: string;
+          artistAvatarUrl?: string;
+          rawTitle?: string;
+        };
+        const nextRaw = String(trk.rawTitle || '');
+        setLiveRemoteRadioMeta((prev) => {
+          if (prev && prev.stationKey === activeRadioStationKey) {
+            const prevDates = String(prev.rawTitle || '').match(
+              /\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\b/g
+            );
+            const nextDates = nextRaw.match(/\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\b/g);
+            const prevMaxIso = prevDates ? prevDates[prevDates.length - 1] : '';
+            const nextMaxIso = nextDates ? nextDates[nextDates.length - 1] : '';
+            if (prevMaxIso && nextMaxIso && nextMaxIso < prevMaxIso) {
+              return prev;
+            }
+            if (
+              prev.title === (trk.title || '') &&
+              (prev.artist || '') === (trk.artist || '') &&
+              (prev.album || '') === (trk.album || '') &&
+              (prev.coverUrl || '') === (trk.coverUrl || '') &&
+              (prev.artistAvatarUrl || '') === (trk.artistAvatarUrl || '') &&
+              (prev.baseNowPlayingAtFetch || '') === baseNowPlayingAtFetch
+            ) {
+              return prev;
+            }
+          }
+          return {
+            stationKey: activeRadioStationKey,
+            title: String(trk.title || ''),
+            artist: trk.artist || undefined,
+            album: trk.album || undefined,
+            coverUrl: trk.coverUrl || undefined,
+            artistAvatarUrl: trk.artistAvatarUrl || undefined,
+            rawTitle: nextRaw || undefined,
+            baseNowPlayingAtFetch,
+          };
+        });
+      } catch {
+        // Ignore transient network errors
+      }
+    };
+
+    void pollActiveRadioMeta(true);
+    const intervalId = window.setInterval(() => void pollActiveRadioMeta(false), pollIntervalMs);
+    const onFocusOrVisible = () => {
+      if (document.visibilityState === 'visible') {
+        void pollActiveRadioMeta(false);
+      }
+    };
+    window.addEventListener('focus', onFocusOrVisible);
+    document.addEventListener('visibilitychange', onFocusOrVisible);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(intervalId);
+      window.removeEventListener('focus', onFocusOrVisible);
+      document.removeEventListener('visibilitychange', onFocusOrVisible);
+    };
+  }, [
+    activeRadioStationKey,
+    activeRadioStreamUrl,
+    activeRadioName,
+    activeRadioCountryCode,
+    activeRadioPaused,
+    endpoint?.baseOrigin,
+    endpoint?.supportsSse,
+  ]);
+
+  const activeRadio = useMemo(
+    () => mergeLiveRadioTrackState(baseActiveRadio, liveRemoteRadioMeta, activeRadioStationKey),
+    [baseActiveRadio, liveRemoteRadioMeta, activeRadioStationKey]
+  );
+
+  const activeMusic = useMemo((): RemoteMusicState | null => {
+    if (tvActiveMusic) return tvActiveMusic;
+    if (activeVod || activeLiveTv || tvActiveRadio || zoneRadioState) return null;
+    if (playingHardwareZone?.currentTrack && !playingHardwareZone.currentTrack.isRadio) {
+      const trk = playingHardwareZone.currentTrack;
+      return {
+        id: trk.id || playingHardwareZone.id,
+        title: trk.title || 'Muzică',
+        artist: trk.artist || 'Filmio Hi-Fi',
+        album: trk.album || undefined,
+        artwork: trk.cover || undefined,
+        currentTime: playingHardwareZone.elapsedSec || 0,
+        duration: playingHardwareZone.durationSec || trk.durationSec || 0,
+        paused: playingHardwareZone.transportState !== 'PLAYING',
+        zoneName: playingHardwareZone.name,
+      };
+    }
+    return null;
+  }, [
+    tvActiveMusic,
+    activeVod,
+    activeLiveTv,
+    tvActiveRadio,
+    zoneRadioState,
+    playingHardwareZone,
+  ]);
+
+  const activeRadioInfo = useMemo(
+    () => (activeRadio ? resolveRadioTrackDisplay(activeRadio) : null),
+    [activeRadio]
+  );
+
+  const hardwareOnlyZoneId =
+    !activeVod && !activeLiveTv && !tvActiveRadio && !tvActiveMusic
+      ? zoneRadioState?.zoneId || playingHardwareZone?.id || null
+      : null;
+
+  // Smooth local 1-second tick for playing Music progress bar between updates
+  const [liveMusicSec, setLiveMusicSec] = useState<number>(0);
+  const musicBaseTime = activeMusic?.currentTime ?? 0;
+  const musicDuration = activeMusic?.duration ?? 0;
+  const musicIsPlaying = Boolean(activeMusic && !activeMusic.paused && musicDuration > 0);
+  const musicSyncAt = tvActiveMusic
+    ? targetDevice?.updatedAt || Date.now()
+    : audioZonesState.lastUpdatedAt || Date.now();
+
+  useEffect(() => {
+    setLiveMusicSec(musicBaseTime);
+    if (!musicIsPlaying) return;
+    const timer = window.setInterval(() => {
+      const elapsed = Math.max(0, Math.floor((Date.now() - musicSyncAt) / 1000));
+      setLiveMusicSec(
+        musicDuration > 0
+          ? Math.min(musicDuration, musicBaseTime + elapsed)
+          : musicBaseTime + elapsed
+      );
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [musicBaseTime, musicSyncAt, musicIsPlaying, musicDuration]);
+
+  const shownMusicPct =
+    activeMusic && musicDuration > 0
+      ? Math.min(100, Math.max(0, (liveMusicSec / musicDuration) * 100))
+      : 0;
 
   // Enrich series episode cards (thumbnails, titles, synopses & all seasons) on demand when Episodes sheet opens
   const activeSeriesImdbId = useMemo(() => {
@@ -1813,6 +2267,135 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
       (activeMusic && !activeMusic.paused)
   );
 
+  // Auto-close Full Player if active media stops on TV / audio zone
+  useEffect(() => {
+    if (!activeVod && !activeLiveTv && !activeRadio && !activeMusic) {
+      setIsFullPlayerOpen(false);
+    }
+  }, [activeVod, activeLiveTv, activeRadio, activeMusic]);
+
+  const isCurrentRadioFavorite = useMemo(() => {
+    if (!activeRadio) return false;
+    return radioFavorites.some((st) =>
+      isSameRadioStation(st, {
+        stationuuid: activeRadio.stationuuid,
+        name: activeRadio.name,
+        url: activeRadio.streamUrl || '',
+        url_resolved: activeRadio.streamUrl || '',
+      })
+    );
+  }, [activeRadio, radioFavorites]);
+
+  const handleToggleRemoteRadioFavorite = useCallback(async () => {
+    if (!activeRadio) return;
+    triggerSoftHaptic(10);
+    const probe = {
+      stationuuid: activeRadio.stationuuid,
+      name: activeRadio.name,
+      url: activeRadio.streamUrl || '',
+      url_resolved: activeRadio.streamUrl || '',
+    };
+    const alreadySaved = radioFavorites.some((st) => isSameRadioStation(st, probe));
+    let nextFavorites: Station[];
+    if (alreadySaved) {
+      nextFavorites = radioFavorites.filter((st) => !isSameRadioStation(st, probe));
+    } else {
+      const matched =
+        (zoneRadioState?.station && isSameRadioStation(zoneRadioState.station, probe)
+          ? zoneRadioState.station
+          : null) ||
+        radioStations.find((st) => isSameRadioStation(st, probe)) ||
+        DEFAULT_SMART_FAVORITE_RADIO_STATIONS.find((st) => isSameRadioStation(st, probe));
+
+      const entry: Station = matched || {
+        stationuuid: activeRadio.stationuuid || `custom-${Date.now()}`,
+        name: activeRadio.name,
+        url: activeRadio.streamUrl || '',
+        url_resolved: activeRadio.streamUrl || '',
+        homepage: '',
+        favicon: activeRadio.favicon || '',
+        tags: '',
+        country: activeRadio.country || '',
+        countrycode: '',
+        language: '',
+        votes: 0,
+        codec: 'MP3',
+        bitrate: 128,
+        hls: 0,
+        clickcount: 0,
+      };
+      nextFavorites = dedupeRadioFavoriteStations([entry, ...radioFavorites]);
+    }
+
+    setRadioFavorites(nextFavorites);
+    if (radioRegion === 'FAV') {
+      setRadioStations(nextFavorites);
+    }
+    showToast(
+      alreadySaved
+        ? `Eliminat din Favorite: ${activeRadio.name}`
+        : `Adăugat la Favorite: ${activeRadio.name}`
+    );
+
+    try {
+      await fetch(`/api/tv-radio-favorites?profileId=${encodeURIComponent(selectedProfileId)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ updatedAt: Date.now(), stations: nextFavorites }),
+      });
+    } catch {
+      // Non-fatal: local optimistic state stays consistent
+    }
+  }, [
+    activeRadio,
+    radioFavorites,
+    radioRegion,
+    radioStations,
+    selectedProfileId,
+    showToast,
+    zoneRadioState,
+  ]);
+
+  const handleStepRadioStation = useCallback(
+    (delta: -1 | 1) => {
+      const pool =
+        radioFavorites.length > 0
+          ? radioFavorites
+          : dedupeRadioFavoriteStations(DEFAULT_SMART_FAVORITE_RADIO_STATIONS);
+      if (pool.length === 0) return;
+      const curIdx = activeRadio
+        ? pool.findIndex((st) =>
+            isSameRadioStation(st, {
+              stationuuid: activeRadio.stationuuid,
+              name: activeRadio.name,
+              url: activeRadio.streamUrl || '',
+              url_resolved: activeRadio.streamUrl || '',
+            })
+          )
+        : -1;
+      const nextIdx =
+        curIdx >= 0
+          ? (curIdx + delta + pool.length) % pool.length
+          : delta > 0
+            ? 0
+            : pool.length - 1;
+      const nextStation = pool[nextIdx];
+      if (nextStation) {
+        // Explicit target: NEVER pass undefined (which could fall back to a home Sonos/Devialet speaker!)
+        void handlePlayRadioStation(nextStation, hardwareOnlyZoneId || LOCAL_AUDIO_ZONE_ID);
+      }
+    },
+    [activeRadio, handlePlayRadioStation, hardwareOnlyZoneId, radioFavorites]
+  );
+
+  const activeHardwareVolumeZone = useMemo(
+    () =>
+      hardwareOnlyZoneId
+        ? audioZonesState.zones.find((z) => z.id === hardwareOnlyZoneId && z.online) || null
+        : null,
+    [audioZonesState.zones, hardwareOnlyZoneId]
+  );
+
   const {
     isSupported: isControlCenterSupported,
     isActive: isControlCenterActive,
@@ -1945,15 +2528,65 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
   // Reusable Remote Deck (pinned on left in desktop split view, main view on mobile 'remote' tab)
   const renderRemoteDeck = () => (
     <div className="space-y-4">
+      {/* Quick 1-Tap Source Switcher when 2+ devices (e.g. TV + Laptop) are online */}
+      {sortedRemoteDevices.length > 1 && (
+        <div
+          data-remote-source-switcher="true"
+          className="rounded-2xl bg-[#121318] border border-white/[0.08] p-1.5 flex items-center gap-1.5 overflow-x-auto remote-no-scrollbar"
+        >
+          {sortedRemoteDevices.map((dev) => {
+            const isSelected = targetDevice?.deviceId === dev.deviceId;
+            const isDevPlaying = dev.mode !== 'idle';
+            return (
+              <button
+                key={`src_sw_${dev.deviceId}`}
+                type="button"
+                data-remote-source-btn={dev.deviceType}
+                aria-pressed={isSelected}
+                onClick={() => selectRemoteTargetDevice(dev.deviceId, dev.deviceName)}
+                style={{ touchAction: 'manipulation' }}
+                className={`min-h-[40px] flex-1 min-w-0 px-3 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-2 transition cursor-pointer whitespace-nowrap ${
+                  isSelected
+                    ? 'bg-[#E2BE74] text-black shadow-sm'
+                    : 'bg-white/[0.04] hover:bg-white/[0.1] text-white/80'
+                }`}
+              >
+                <span
+                  className={`w-2 h-2 rounded-full shrink-0 ${
+                    isDevPlaying
+                      ? isSelected
+                        ? 'bg-emerald-700'
+                        : 'bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.9)]'
+                      : isSelected
+                        ? 'bg-black/35'
+                        : 'bg-white/30'
+                  }`}
+                />
+                <DeviceGlyph kind={dev.deviceType} className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">{dev.deviceName}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
       {/* Now Playing Cinema Hero Card — Generous, bold scale on Mobile, iPad & Desktop, clickable to open Film/Series Details */}
       <section className="relative overflow-hidden rounded-[30px] bg-[#121318] border border-white/[0.1] p-6 sm:p-7 xl:p-6 shadow-[0_22px_60px_rgba(0,0,0,0.7)]">
-        {/* Ambient poster/backdrop cinematic glow strictly inside card */}
-        {(activeVod?.backdrop || activeVod?.poster || activeMusic?.artwork) && (
+        {/* Ambient poster/backdrop/cover cinematic glow strictly inside card */}
+        {(activeVod?.backdrop ||
+          activeVod?.poster ||
+          activeRadioInfo?.coverUrl ||
+          activeMusic?.artwork) && (
           <div
             aria-hidden="true"
             className="pointer-events-none absolute inset-0 opacity-20 bg-cover bg-center scale-110 blur-2xl"
             style={{
-              backgroundImage: `url(${activeVod?.backdrop || activeVod?.poster || activeMusic?.artwork})`,
+              backgroundImage: `url(${
+                activeVod?.backdrop ||
+                activeVod?.poster ||
+                activeRadioInfo?.coverUrl ||
+                activeMusic?.artwork
+              })`,
             }}
           />
         )}
@@ -2017,26 +2650,38 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
 
         {activeVod ? (
           <div className="relative space-y-6">
-            <button
-              type="button"
-              onClick={openActiveVodDetail}
-              aria-label={`Vezi detalii pentru ${activeVod.name}`}
-              style={{ touchAction: 'manipulation' }}
-              className="group w-full text-left flex items-start gap-4 sm:gap-5 min-w-0 rounded-2xl -m-2 p-2 hover:bg-white/[0.04] active:scale-[0.99] transition cursor-pointer"
-            >
-              {activeVod.poster ? (
-                <img
-                  src={activeVod.poster}
-                  alt={activeVod.name}
-                  className="w-[106px] h-[158px] sm:w-[122px] sm:h-[182px] xl:w-[106px] xl:h-[158px] rounded-2xl object-cover shrink-0 border border-white/20 shadow-2xl bg-zinc-900 group-hover:scale-[1.02] transition-transform"
-                />
-              ) : (
-                <div className="w-[106px] h-[158px] sm:w-[122px] sm:h-[182px] xl:w-[106px] xl:h-[158px] rounded-2xl bg-[#1A1C24] border border-white/10 shrink-0 flex items-center justify-center text-[#E2BE74]">
-                  <Film className="w-10 h-10" />
-                </div>
-              )}
+            <div className="w-full flex items-start gap-4 sm:gap-5 min-w-0">
+              <button
+                type="button"
+                data-remote-open-full-player="vod"
+                onClick={() => {
+                  triggerSoftHaptic(8);
+                  setIsFullPlayerOpen(true);
+                }}
+                aria-label={`Deschide playerul mare pentru ${activeVod.name}`}
+                style={{ touchAction: 'manipulation' }}
+                className="group relative shrink-0 rounded-2xl focus:outline-none focus-visible:ring-2 focus-visible:ring-[#E2BE74] cursor-pointer"
+              >
+                {activeVod.poster ? (
+                  <img
+                    src={activeVod.poster}
+                    alt={activeVod.name}
+                    className="w-[106px] h-[158px] sm:w-[122px] sm:h-[182px] xl:w-[106px] xl:h-[158px] rounded-2xl object-cover shrink-0 border border-white/20 shadow-2xl bg-zinc-900 group-hover:scale-[1.03] active:scale-[0.98] transition-transform"
+                  />
+                ) : (
+                  <div className="w-[106px] h-[158px] sm:w-[122px] sm:h-[182px] xl:w-[106px] xl:h-[158px] rounded-2xl bg-[#1A1C24] border border-white/10 shrink-0 flex items-center justify-center text-[#E2BE74] group-hover:scale-[1.03] transition-transform">
+                    <Film className="w-10 h-10" />
+                  </div>
+                )}
+              </button>
 
-              <div className="min-w-0 flex-1 space-y-2.5 pr-12">
+              <button
+                type="button"
+                onClick={openActiveVodDetail}
+                aria-label={`Vezi detalii pentru ${activeVod.name}`}
+                style={{ touchAction: 'manipulation' }}
+                className="group min-w-0 flex-1 space-y-2.5 pr-12 text-left rounded-2xl -m-1.5 p-1.5 hover:bg-white/[0.04] active:scale-[0.99] transition cursor-pointer"
+              >
                 <div className="flex items-center gap-2 flex-wrap">
                   <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[13px] font-semibold bg-[#E2BE74]/18 text-[#E2BE74] border border-[#E2BE74]/30">
                     {activeVod.isLoading
@@ -2079,8 +2724,8 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
                   <span>Detalii & {activeVod.type === 'series' ? 'Episoade' : 'Info'}</span>
                   <ChevronRight className="w-4 h-4" />
                 </div>
-              </div>
-            </button>
+              </button>
+            </div>
 
             {/* Interactive Live Timeline Scrubber — Bold & Touch-Friendly */}
             <div className="space-y-2.5 pt-1">
@@ -2136,12 +2781,22 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
             )}
           </div>
         ) : activeLiveTv ? (
-          <div className="relative flex items-center gap-3.5 min-w-0">
+          <button
+            type="button"
+            data-remote-open-full-player="live_tv"
+            onClick={() => {
+              triggerSoftHaptic(8);
+              setIsFullPlayerOpen(true);
+            }}
+            aria-label={`Deschide playerul mare pentru ${activeLiveTv.name}`}
+            style={{ touchAction: 'manipulation' }}
+            className="group relative w-full text-left flex items-center gap-3.5 min-w-0 rounded-2xl -m-2 p-2 hover:bg-white/[0.04] active:scale-[0.99] transition cursor-pointer"
+          >
             {activeLiveTv.logo ? (
               <img
                 src={activeLiveTv.logo}
                 alt={activeLiveTv.name}
-                className="w-16 h-16 rounded-2xl object-contain bg-white/10 p-2 shrink-0 border border-white/10"
+                className="w-16 h-16 rounded-2xl object-contain bg-white/10 p-2 shrink-0 border border-white/10 group-hover:scale-[1.03] transition-transform"
               />
             ) : (
               <div className="w-16 h-16 rounded-2xl bg-[#1A1C24] border border-white/10 shrink-0 flex items-center justify-center text-[#E2BE74]">
@@ -2152,7 +2807,9 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
               <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-400/25">
                 TV Live
               </span>
-              <h1 className="text-[19px] font-semibold text-white truncate">{activeLiveTv.name}</h1>
+              <h1 className="text-[19px] font-semibold text-white group-hover:text-[#E2BE74] transition-colors truncate">
+                {activeLiveTv.name}
+              </h1>
               {activeLiveTv.epgTitle && (
                 <p className="text-sm text-white/75 truncate">{activeLiveTv.epgTitle}</p>
               )}
@@ -2160,50 +2817,147 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
                 <p className="text-xs text-white/50 truncate">Urmează: {activeLiveTv.epgNext}</p>
               )}
             </div>
-          </div>
-        ) : activeRadio ? (
-          <div className="relative flex items-center gap-3.5 min-w-0">
-            {activeRadio.favicon ? (
-              <img
-                src={activeRadio.favicon}
-                alt={activeRadio.name}
-                className="w-16 h-16 rounded-2xl object-cover bg-white/10 shrink-0 border border-white/10"
-              />
-            ) : (
-              <div className="w-16 h-16 rounded-2xl bg-[#1A1C24] border border-white/10 shrink-0 flex items-center justify-center text-[#E2BE74]">
-                <Radio className="w-7 h-7" />
-              </div>
-            )}
-            <div className="min-w-0 flex-1 space-y-1 pr-12">
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-[#E2BE74]/15 text-[#E2BE74]">
-                {activeRadio.paused ? 'Radio în pauză' : 'Radio Live'}
-              </span>
-              <h1 className="text-[19px] font-semibold text-white truncate">{activeRadio.name}</h1>
-              <p className="text-sm text-white/70 truncate">
-                {activeRadio.nowPlaying || activeRadio.country || 'Transmisiune în direct'}
-              </p>
+          </button>
+        ) : activeRadio && activeRadioInfo ? (
+          <button
+            type="button"
+            data-remote-now-playing-radio="true"
+            data-remote-open-full-player="radio"
+            onClick={() => {
+              triggerSoftHaptic(8);
+              setIsFullPlayerOpen(true);
+            }}
+            aria-label={`Deschide playerul mare pentru ${activeRadioInfo.title}`}
+            style={{ touchAction: 'manipulation' }}
+            className="group relative w-full text-left flex items-start gap-4 sm:gap-5 min-w-0 rounded-2xl -m-2 p-2 hover:bg-white/[0.04] active:scale-[0.99] transition cursor-pointer"
+          >
+            <div className="relative shrink-0">
+              {activeRadioInfo.coverUrl ? (
+                <img
+                  src={activeRadioInfo.coverUrl}
+                  alt={activeRadioInfo.title}
+                  data-remote-radio-cover="true"
+                  className="w-[112px] h-[112px] sm:w-[132px] sm:h-[132px] xl:w-[116px] xl:h-[116px] rounded-2xl object-cover bg-zinc-900 border border-white/20 shadow-2xl group-hover:scale-[1.03] transition-transform"
+                />
+              ) : (
+                <div className="w-[112px] h-[112px] sm:w-[132px] sm:h-[132px] xl:w-[116px] xl:h-[116px] rounded-2xl bg-[#1A1C24] border border-white/10 flex items-center justify-center text-[#E2BE74] group-hover:scale-[1.03] transition-transform">
+                  <Radio className="w-10 h-10" />
+                </div>
+              )}
+              {activeRadioInfo.stationLogoUrl && (
+                <img
+                  src={activeRadioInfo.stationLogoUrl}
+                  alt={activeRadioInfo.stationName}
+                  className="w-7 h-7 rounded-lg object-cover bg-black/80 border border-white/25 shadow-lg absolute -bottom-1.5 -right-1.5"
+                />
+              )}
             </div>
-          </div>
+            <div className="min-w-0 flex-1 space-y-2 pr-12">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-[#E2BE74]/18 text-[#E2BE74] border border-[#E2BE74]/30">
+                  {activeRadio.paused ? 'Radio în pauză' : 'Radio Live'}
+                </span>
+                {activeRadioInfo.hasSongInfo && (
+                  <span className="px-2.5 py-0.5 rounded-full text-xs font-medium bg-white/[0.09] text-white/85 truncate max-w-[160px]">
+                    {activeRadioInfo.stationName}
+                  </span>
+                )}
+                {activeRadio.zoneName && (
+                  <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-emerald-500/15 text-emerald-300 truncate max-w-[130px]">
+                    {activeRadio.zoneName}
+                  </span>
+                )}
+              </div>
+              <h1 className="text-[21px] sm:text-[24px] xl:text-[21px] leading-tight font-bold text-white group-hover:text-[#E2BE74] transition-colors line-clamp-2">
+                {activeRadioInfo.title}
+              </h1>
+              <div className="flex items-center gap-2 min-w-0">
+                {activeRadioInfo.artistAvatarUrl &&
+                  activeRadioInfo.artistAvatarUrl !== activeRadioInfo.coverUrl && (
+                    <img
+                      src={activeRadioInfo.artistAvatarUrl}
+                      alt={activeRadioInfo.artist}
+                      data-remote-radio-artist-avatar="true"
+                      onError={(e) => {
+                        e.currentTarget.style.display = 'none';
+                      }}
+                      className="w-6 h-6 rounded-full object-cover shrink-0 ring-1 ring-[#E2BE74]/50 bg-zinc-900"
+                    />
+                  )}
+                <p className="text-base sm:text-[17px] xl:text-[15px] font-semibold text-white/85 truncate">
+                  {activeRadioInfo.artist}
+                </p>
+              </div>
+              {(activeRadioInfo.album || (activeRadioInfo.hasSongInfo && activeRadio.country)) && (
+                <p className="text-xs sm:text-sm text-white/55 truncate">
+                  {[activeRadioInfo.album, activeRadio.country].filter(Boolean).join(' · ')}
+                </p>
+              )}
+            </div>
+          </button>
         ) : activeMusic ? (
-          <div className="relative flex items-center gap-3.5 min-w-0">
-            {activeMusic.artwork ? (
-              <img
-                src={activeMusic.artwork}
-                alt={activeMusic.title}
-                className="w-16 h-16 rounded-2xl object-cover shrink-0 border border-white/10"
-              />
-            ) : (
-              <div className="w-16 h-16 rounded-2xl bg-[#1A1C24] shrink-0 flex items-center justify-center text-[#E2BE74]">
-                <AudioLines className="w-7 h-7" />
+          <div className="relative space-y-5" data-remote-now-playing-music="true">
+            <button
+              type="button"
+              data-remote-open-full-player="music"
+              onClick={() => {
+                triggerSoftHaptic(8);
+                setIsFullPlayerOpen(true);
+              }}
+              aria-label={`Deschide playerul mare pentru ${activeMusic.title}`}
+              style={{ touchAction: 'manipulation' }}
+              className="group w-full text-left flex items-start gap-4 sm:gap-5 min-w-0 rounded-2xl -m-2 p-2 hover:bg-white/[0.04] active:scale-[0.99] transition cursor-pointer"
+            >
+              {activeMusic.artwork ? (
+                <img
+                  src={activeMusic.artwork}
+                  alt={activeMusic.title}
+                  data-remote-music-cover="true"
+                  className="w-[112px] h-[112px] sm:w-[132px] sm:h-[132px] xl:w-[116px] xl:h-[116px] rounded-2xl object-cover shrink-0 bg-zinc-900 border border-white/20 shadow-2xl group-hover:scale-[1.03] transition-transform"
+                />
+              ) : (
+                <div className="w-[112px] h-[112px] sm:w-[132px] sm:h-[132px] xl:w-[116px] xl:h-[116px] rounded-2xl bg-[#1A1C24] border border-white/10 shrink-0 flex items-center justify-center text-[#E2BE74] group-hover:scale-[1.03] transition-transform">
+                  <AudioLines className="w-10 h-10" />
+                </div>
+              )}
+              <div className="min-w-0 flex-1 space-y-2 pr-12">
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-[#E2BE74]/18 text-[#E2BE74] border border-[#E2BE74]/30">
+                    {activeMusic.paused ? 'Muzică în pauză' : 'Muzică'}
+                  </span>
+                  {activeMusic.zoneName && (
+                    <span className="px-2.5 py-0.5 rounded-full text-xs font-medium bg-emerald-500/15 text-emerald-300 truncate max-w-[150px]">
+                      {activeMusic.zoneName}
+                    </span>
+                  )}
+                </div>
+                <h1 className="text-[21px] sm:text-[24px] xl:text-[21px] leading-tight font-bold text-white group-hover:text-[#E2BE74] transition-colors line-clamp-2">
+                  {activeMusic.title}
+                </h1>
+                <p className="text-base sm:text-[17px] xl:text-[15px] font-semibold text-white/80 truncate">
+                  {activeMusic.artist}
+                </p>
+                {activeMusic.album && (
+                  <p className="text-xs sm:text-sm text-white/55 truncate">
+                    {activeMusic.album}
+                  </p>
+                )}
+              </div>
+            </button>
+            {musicDuration > 0 && (
+              <div className="space-y-1.5 pt-1">
+                <div className="h-2 w-full rounded-full bg-white/[0.14] overflow-hidden">
+                  <div
+                    className="h-full rounded-full bg-[#E2BE74] transition-[width] duration-300"
+                    style={{ width: `${shownMusicPct}%` }}
+                  />
+                </div>
+                <div className="flex items-center justify-between text-xs sm:text-sm font-semibold text-white/75 tabular-nums">
+                  <span>{formatRemoteTime(liveMusicSec)}</span>
+                  <span>-{formatRemoteTime(Math.max(0, musicDuration - liveMusicSec))}</span>
+                </div>
               </div>
             )}
-            <div className="min-w-0 flex-1 space-y-1 pr-12">
-              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-[#E2BE74]/15 text-[#E2BE74]">
-                Muzică
-              </span>
-              <h1 className="text-[18px] font-semibold text-white truncate">{activeMusic.title}</h1>
-              <p className="text-sm text-white/65 truncate">{activeMusic.artist}</p>
-            </div>
           </div>
         ) : (
           <div className="space-y-3 py-1">
@@ -2259,8 +3013,32 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
         <div className="flex items-center justify-between gap-2">
           <button
             type="button"
-            aria-label={activeLiveTv ? 'Canal anterior' : 'Episod anterior'}
-            onClick={() => void sendCmd(activeLiveTv ? 'tv_channel_step' : 'prev_episode', activeLiveTv ? { delta: -1 } : undefined)}
+            aria-label={
+              activeLiveTv
+                ? 'Canal anterior'
+                : activeRadio
+                  ? 'Post anterior'
+                  : activeMusic
+                    ? 'Piesa anterioară'
+                    : 'Episod anterior'
+            }
+            onClick={() => {
+              if (activeRadio) {
+                handleStepRadioStation(-1);
+                return;
+              }
+              if (hardwareOnlyZoneId) {
+                void sendAudioZoneTransport(hardwareOnlyZoneId, 'seek', 0).catch(() => {});
+                return;
+              }
+              if (activeLiveTv) {
+                void sendCmd('tv_channel_step', { delta: -1 });
+              } else if (activeMusic) {
+                void sendCmd('music_transport', { action: 'prev' }, 'Piesa anterioară');
+              } else {
+                void sendCmd('prev_episode');
+              }
+            }}
             className="w-12 h-12 rounded-full bg-[#1A1C24] hover:bg-white/12 active:scale-95 text-white/85 flex items-center justify-center border border-white/[0.07] transition cursor-pointer"
           >
             <SkipBack className="w-5 h-5" />
@@ -2279,7 +3057,20 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
           <button
             type="button"
             aria-label={isPlayingAnything ? 'Pauză' : 'Redă'}
-            onClick={() => void sendCmd('play_pause')}
+            onClick={() => {
+              if (hardwareOnlyZoneId) {
+                if (zoneRadioState) {
+                  void handleToggleZoneRadioPlayback();
+                } else {
+                  void sendAudioZoneTransport(
+                    hardwareOnlyZoneId,
+                    isPlayingAnything ? 'pause' : 'play'
+                  ).catch(() => {});
+                }
+                return;
+              }
+              void sendCmd('play_pause');
+            }}
             className="w-16 h-16 rounded-full bg-[#E2BE74] hover:bg-[#ecd091] active:scale-95 text-black flex items-center justify-center shadow-[0_10px_28px_rgba(226,190,116,0.32)] transition cursor-pointer"
           >
             {isPlayingAnything ? (
@@ -2301,8 +3092,32 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
 
           <button
             type="button"
-            aria-label={activeLiveTv ? 'Canal următor' : 'Episod următor'}
-            onClick={() => void sendCmd(activeLiveTv ? 'tv_channel_step' : 'next_episode', activeLiveTv ? { delta: 1 } : undefined)}
+            aria-label={
+              activeLiveTv
+                ? 'Canal următor'
+                : activeRadio
+                  ? 'Post următor'
+                  : activeMusic
+                    ? 'Piesa următoare'
+                    : 'Episod următor'
+            }
+            onClick={() => {
+              if (activeRadio) {
+                handleStepRadioStation(1);
+                return;
+              }
+              if (hardwareOnlyZoneId) {
+                showToast('Schimbă piesa din Filmio Hi-Fi');
+                return;
+              }
+              if (activeLiveTv) {
+                void sendCmd('tv_channel_step', { delta: 1 });
+              } else if (activeMusic) {
+                void sendCmd('music_transport', { action: 'next' }, 'Piesa următoare');
+              } else {
+                void sendCmd('next_episode');
+              }
+            }}
             className="w-12 h-12 rounded-full bg-[#1A1C24] hover:bg-white/12 active:scale-95 text-white/85 flex items-center justify-center border border-white/[0.07] transition cursor-pointer"
           >
             <SkipForward className="w-5 h-5" />
@@ -2310,7 +3125,7 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
         </div>
 
         {/* Media Controls Grid — Episoade, Subtitrări, Audio, Sursă immediately visible with zero hidden scroll */}
-        {(activeVod || activeLiveTv || activeRadio) && (
+        {(activeVod || activeLiveTv || activeRadio || activeMusic) && (
           <div className="grid grid-cols-2 gap-2">
             {activeVod?.type === 'series' && (
               <button
@@ -2372,7 +3187,17 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
 
             <button
               type="button"
-              onClick={() => void sendCmd('close_player', undefined, 'Redare oprită')}
+              onClick={() => {
+                if (hardwareOnlyZoneId) {
+                  if (zoneRadioState) {
+                    void handleStopZoneRadio();
+                  } else {
+                    void sendAudioZoneTransport(hardwareOnlyZoneId, 'stop').catch(() => {});
+                  }
+                  return;
+                }
+                void sendCmd(activeRadio ? 'stop_radio' : 'close_player', undefined, 'Redare oprită');
+              }}
               className={`min-h-[44px] px-3 rounded-2xl bg-red-500/12 hover:bg-red-500/20 text-red-300 text-xs font-medium inline-flex items-center justify-center gap-2 border border-red-400/20 cursor-pointer min-w-0 ${
                 !activeVod ? 'col-span-2' : ''
               }`}
@@ -4148,26 +4973,53 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
                       </span>
                     </button>
                   )}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      triggerSoftHaptic(8);
-                      setRadioOutputZoneId(LOCAL_AUDIO_ZONE_ID);
-                      if (zoneRadioState?.playing) {
-                        void handlePlayRadioStation(zoneRadioState.station, LOCAL_AUDIO_ZONE_ID);
-                      } else {
-                        showToast(`Radio: redare pe ${targetDevice?.deviceName || 'Smart TV'}`);
-                      }
-                    }}
-                    className={`min-h-[36px] px-3 rounded-full text-xs font-semibold border inline-flex items-center gap-1.5 shrink-0 cursor-pointer transition ${
-                      radioOutputZoneId === LOCAL_AUDIO_ZONE_ID
-                        ? 'bg-[#E2BE74] text-black border-[#E2BE74]'
-                        : 'bg-white/[0.05] text-white/80 border-white/[0.08] hover:bg-white/[0.1]'
-                    }`}
-                  >
-                    <Tv className="w-3.5 h-3.5" />
-                    <span>{targetDevice?.deviceName || 'Smart TV'}</span>
-                  </button>
+                  {sortedRemoteDevices.length > 0 ? (
+                    sortedRemoteDevices.map((dev) => {
+                      const isPicked =
+                        radioOutputZoneId === LOCAL_AUDIO_ZONE_ID &&
+                        targetDevice?.deviceId === dev.deviceId;
+                      return (
+                        <button
+                          key={`radio_dev_${dev.deviceId}`}
+                          type="button"
+                          onClick={() => {
+                            selectRemoteTargetDevice(dev.deviceId);
+                            setRadioOutputZoneId(LOCAL_AUDIO_ZONE_ID);
+                            if (zoneRadioState?.playing) {
+                              void handlePlayRadioStation(zoneRadioState.station, LOCAL_AUDIO_ZONE_ID);
+                            } else {
+                              showToast(`Radio: redare pe ${dev.deviceName}`);
+                            }
+                          }}
+                          className={`min-h-[36px] px-3 rounded-full text-xs font-semibold border inline-flex items-center gap-1.5 shrink-0 cursor-pointer transition ${
+                            isPicked
+                              ? 'bg-[#E2BE74] text-black border-[#E2BE74]'
+                              : 'bg-white/[0.05] text-white/80 border-white/[0.08] hover:bg-white/[0.1]'
+                          }`}
+                        >
+                          <DeviceGlyph kind={dev.deviceType} className="w-3.5 h-3.5" />
+                          <span>{dev.deviceName}</span>
+                        </button>
+                      );
+                    })
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        triggerSoftHaptic(8);
+                        setRadioOutputZoneId(LOCAL_AUDIO_ZONE_ID);
+                        setOpenSheet('devices');
+                      }}
+                      className={`min-h-[36px] px-3 rounded-full text-xs font-semibold border inline-flex items-center gap-1.5 shrink-0 cursor-pointer transition ${
+                        radioOutputZoneId === LOCAL_AUDIO_ZONE_ID
+                          ? 'bg-[#E2BE74] text-black border-[#E2BE74]'
+                          : 'bg-white/[0.05] text-white/80 border-white/[0.08] hover:bg-white/[0.1]'
+                      }`}
+                    >
+                      <Tv className="w-3.5 h-3.5" />
+                      <span>Alege TV / Laptop</span>
+                    </button>
+                  )}
                   {audioZonesState.zones
                     .filter((z) => z.online)
                     .map((z) => {
@@ -4198,6 +5050,31 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
                       );
                     })}
                 </div>
+                {radioOutputZoneId !== LOCAL_AUDIO_ZONE_ID && (() => {
+                  const armedZone = audioZonesState.zones.find((z) => z.id === radioOutputZoneId);
+                  if (!armedZone) return null;
+                  return (
+                    <div
+                      data-remote-home-speaker-banner="true"
+                      className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-amber-500/12 border border-amber-400/30 text-[11px] text-amber-200"
+                    >
+                      <span className="truncate">
+                        Boxă de acasă activă: <strong className="text-white">{armedZone.name}</strong>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setRadioOutputZoneId(LOCAL_AUDIO_ZONE_ID);
+                          setActiveAudioZoneId(LOCAL_AUDIO_ZONE_ID);
+                          showToast(`Radio: revin pe ${targetDevice?.deviceName || 'dispozitivul selectat'}`);
+                        }}
+                        className="px-2 py-0.5 rounded-full bg-white/15 hover:bg-white/25 text-white font-semibold shrink-0 cursor-pointer"
+                      >
+                        Revino pe {targetDevice?.deviceName || 'Laptop / TV'}
+                      </button>
+                    </div>
+                  );
+                })()}
               </div>
             )}
 
@@ -4530,66 +5407,90 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
           </button>
         </div>
 
-        {/* Strictly Separate Cinema 18+ Catalog + History — NEVER mixed into Recente / Toate / Filme / Favorite */}
+        {/* Discreet collapsible "Altele" menu hiding Cinema 18+ & Klubnichka by default */}
         {canAccessAdult18 && (
           <>
             <div className="h-px bg-white/[0.08]" />
             <div className="space-y-1">
-              <div className="px-3 pb-1 text-[11px] font-semibold text-white/45">
-                Separat
-              </div>
               <button
                 type="button"
-                onClick={pickAdult18Catalog}
-                className={itemCls(activeTab === 'adult_18')}
+                data-remote-others-toggle="true"
+                aria-expanded={isOthersMenuOpen}
+                onClick={() => {
+                  triggerSoftHaptic(8);
+                  setIsOthersMenuOpen((prev) => !prev);
+                }}
+                className={itemCls(
+                  !isOthersMenuOpen && (activeTab === 'adult_18' || activeTab === 'klubnichka')
+                )}
               >
                 <span className="inline-flex items-center gap-2 truncate">
-                  <Flame
-                    className={`w-3.5 h-3.5 shrink-0 ${
-                      activeTab === 'adult_18' ? 'text-black' : 'text-rose-500'
-                    }`}
-                  />
-                  <span>Cinema 18+</span>
+                  <Layers className="w-3.5 h-3.5 shrink-0 opacity-75" />
+                  <span>Altele</span>
                 </span>
-                <span
-                  className={`text-[10px] font-bold px-1.5 py-0.5 rounded-md ${
-                    activeTab === 'adult_18'
-                      ? 'bg-black/15 text-black'
-                      : 'bg-rose-500/15 text-rose-400'
+                <ChevronDown
+                  className={`w-3.5 h-3.5 shrink-0 opacity-60 transition-transform duration-150 ${
+                    isOthersMenuOpen ? 'rotate-180' : ''
                   }`}
-                >
-                  18+
-                </span>
+                />
               </button>
-              {canAccessKlubnichka && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    triggerSoftHaptic(8);
-                    setActiveTab('klubnichka');
-                    if (closeOnPick) setIsSidebarOpen(false);
-                    window.scrollTo({ top: 0, behavior: 'auto' });
-                  }}
-                  className={itemCls(activeTab === 'klubnichka')}
-                >
-                  <span className="inline-flex items-center gap-2 truncate">
-                    <Lock
-                      className={`w-3.5 h-3.5 shrink-0 ${
-                        activeTab === 'klubnichka' ? 'text-black' : 'text-rose-500'
-                      }`}
-                    />
-                    <span>Klubnichka</span>
-                  </span>
-                  <span
-                    className={`text-[10px] font-bold px-1.5 py-0.5 rounded-md ${
-                      activeTab === 'klubnichka'
-                        ? 'bg-black/15 text-black'
-                        : 'bg-rose-500/15 text-rose-400'
-                    }`}
+
+              {isOthersMenuOpen && (
+                <div className="pl-2 space-y-1 pt-0.5" data-remote-others-items="true">
+                  <button
+                    type="button"
+                    onClick={pickAdult18Catalog}
+                    className={itemCls(activeTab === 'adult_18')}
                   >
-                    4K
-                  </span>
-                </button>
+                    <span className="inline-flex items-center gap-2 truncate">
+                      <Flame
+                        className={`w-3.5 h-3.5 shrink-0 ${
+                          activeTab === 'adult_18' ? 'text-black' : 'text-rose-500'
+                        }`}
+                      />
+                      <span>Cinema 18+</span>
+                    </span>
+                    <span
+                      className={`text-[10px] font-bold px-1.5 py-0.5 rounded-md ${
+                        activeTab === 'adult_18'
+                          ? 'bg-black/15 text-black'
+                          : 'bg-rose-500/15 text-rose-400'
+                      }`}
+                    >
+                      18+
+                    </span>
+                  </button>
+                  {canAccessKlubnichka && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        triggerSoftHaptic(8);
+                        setActiveTab('klubnichka');
+                        if (closeOnPick) setIsSidebarOpen(false);
+                        window.scrollTo({ top: 0, behavior: 'auto' });
+                      }}
+                      className={itemCls(activeTab === 'klubnichka')}
+                    >
+                      <span className="inline-flex items-center gap-2 truncate">
+                        <Lock
+                          className={`w-3.5 h-3.5 shrink-0 ${
+                            activeTab === 'klubnichka' ? 'text-black' : 'text-rose-500'
+                          }`}
+                        />
+                        <span>Klubnichka</span>
+                      </span>
+                      <span
+                        className={`text-[10px] font-bold px-1.5 py-0.5 rounded-md ${
+                          activeTab === 'klubnichka'
+                            ? 'bg-black/15 text-black'
+                            : 'bg-rose-500/15 text-rose-400'
+                        }`}
+                      >
+                        4K
+                      </span>
+                    </button>
+                  )}
+                </div>
               )}
             </div>
           </>
@@ -4615,47 +5516,58 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
       ? activeVod.name
       : activeLiveTv
         ? activeLiveTv.name
-        : activeRadio
-          ? activeRadio.name
-          : zoneRadioState
-            ? zoneRadioState.station.name
-            : activeMusic
-              ? activeMusic.title
-              : targetDevice?.deviceName || 'Smart TV';
+        : activeRadioInfo
+          ? activeRadioInfo.title
+          : activeMusic
+            ? activeMusic.title
+            : targetDevice?.deviceName || 'Smart TV';
     const miniSubtitle = activeVod
       ? activeVod.type === 'series' && activeVod.season && activeVod.episode
         ? `Sezonul ${activeVod.season} · Episodul ${activeVod.episode}`
         : activeVod.year || 'Film'
       : activeLiveTv
         ? activeLiveTv.epgTitle || 'TV Live'
-        : activeRadio
-          ? activeRadio.nowPlaying || activeRadio.country || 'Radio Live'
-          : zoneRadioState
-            ? `${zoneRadioState.playing ? 'Redă pe ' : 'Pauză pe '}${zoneRadioState.zoneName}`
-            : activeMusic
-              ? activeMusic.artist
-              : 'Pregătit pentru redare';
+        : activeRadioInfo
+          ? activeRadioInfo.hasSongInfo
+            ? `${activeRadioInfo.artist} · ${activeRadioInfo.stationName}`
+            : activeRadio?.zoneName
+              ? `${activeRadio.paused ? 'Pauză pe ' : 'Redă pe '}${activeRadio.zoneName}`
+              : activeRadioInfo.artist
+          : activeMusic
+            ? activeMusic.album
+              ? `${activeMusic.artist} · ${activeMusic.album}`
+              : activeMusic.artist
+            : 'Pregătit pentru redare';
     const miniPoster =
       activeVod?.poster ||
       activeLiveTv?.logo ||
-      activeRadio?.favicon ||
-      zoneRadioState?.station.favicon ||
+      activeRadioInfo?.coverUrl ||
       activeMusic?.artwork ||
       '';
-    const isZoneRadioOnly = !activeVod && !activeLiveTv && !activeRadio && !activeMusic && Boolean(zoneRadioState);
-    const miniIsPlaying = isZoneRadioOnly ? Boolean(zoneRadioState?.playing) : isPlayingAnything;
+    const miniIsPlaying = isPlayingAnything;
     const handleMiniPlayPause = () => {
-      if (isZoneRadioOnly) {
-        void handleToggleZoneRadioPlayback();
+      if (hardwareOnlyZoneId) {
+        if (zoneRadioState) {
+          void handleToggleZoneRadioPlayback();
+        } else {
+          void sendAudioZoneTransport(
+            hardwareOnlyZoneId,
+            miniIsPlaying ? 'pause' : 'play'
+          ).catch(() => {});
+        }
       } else {
         void sendCmd('play_pause');
       }
     };
     const handleMiniStop = () => {
-      if (isZoneRadioOnly) {
-        void handleStopZoneRadio();
+      if (hardwareOnlyZoneId) {
+        if (zoneRadioState) {
+          void handleStopZoneRadio();
+        } else {
+          void sendAudioZoneTransport(hardwareOnlyZoneId, 'stop').catch(() => {});
+        }
       } else {
-        void sendCmd('close_player', undefined, 'Redare oprită');
+        void sendCmd(activeRadio ? 'stop_radio' : 'close_player', undefined, 'Redare oprită');
       }
     };
 
@@ -4970,14 +5882,30 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
           <div className="flex items-center justify-between gap-2 px-1">
             <button
               type="button"
-              aria-label="Anterior"
-              onClick={() =>
-                void sendCmd(
-                  activeVod?.type === 'series' ? 'prev_episode' : 'seek_by',
-                  activeVod?.type === 'series' ? undefined : { deltaSec: -30 },
-                  activeVod?.type === 'series' ? 'Episodul anterior' : '-30s'
-                )
+              aria-label={
+                activeRadio
+                  ? 'Post anterior'
+                  : activeMusic
+                    ? 'Piesa anterioară'
+                    : activeLiveTv
+                      ? 'Canal anterior'
+                      : 'Anterior'
               }
+              onClick={() => {
+                if (activeRadio) {
+                  handleStepRadioStation(-1);
+                } else if (activeMusic) {
+                  void sendCmd('music_transport', { action: 'prev' }, 'Piesa anterioară');
+                } else if (activeLiveTv) {
+                  void sendCmd('tv_channel_step', { delta: -1 });
+                } else {
+                  void sendCmd(
+                    activeVod?.type === 'series' ? 'prev_episode' : 'seek_by',
+                    activeVod?.type === 'series' ? undefined : { deltaSec: -30 },
+                    activeVod?.type === 'series' ? 'Episodul anterior' : '-30s'
+                  );
+                }
+              }}
               className="w-10 h-10 rounded-full bg-white/[0.07] hover:bg-white/[0.14] text-white/85 flex items-center justify-center active:scale-95 transition cursor-pointer"
             >
               <SkipBack className="w-4 h-4" />
@@ -5012,14 +5940,30 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
             </button>
             <button
               type="button"
-              aria-label="Următor"
-              onClick={() =>
-                void sendCmd(
-                  activeVod?.type === 'series' ? 'next_episode' : 'seek_by',
-                  activeVod?.type === 'series' ? undefined : { deltaSec: 30 },
-                  activeVod?.type === 'series' ? 'Episodul următor' : '+30s'
-                )
+              aria-label={
+                activeRadio
+                  ? 'Post următor'
+                  : activeMusic
+                    ? 'Piesa următoare'
+                    : activeLiveTv
+                      ? 'Canal următor'
+                      : 'Următor'
               }
+              onClick={() => {
+                if (activeRadio) {
+                  handleStepRadioStation(1);
+                } else if (activeMusic) {
+                  void sendCmd('music_transport', { action: 'next' }, 'Piesa următoare');
+                } else if (activeLiveTv) {
+                  void sendCmd('tv_channel_step', { delta: 1 });
+                } else {
+                  void sendCmd(
+                    activeVod?.type === 'series' ? 'next_episode' : 'seek_by',
+                    activeVod?.type === 'series' ? undefined : { deltaSec: 30 },
+                    activeVod?.type === 'series' ? 'Episodul următor' : '+30s'
+                  );
+                }
+              }}
               className="w-10 h-10 rounded-full bg-white/[0.07] hover:bg-white/[0.14] text-white/85 flex items-center justify-center active:scale-95 transition cursor-pointer"
             >
               <SkipForward className="w-4 h-4" />
@@ -5213,6 +6157,16 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
     );
   };
 
+  const hasAnyActiveMedia = Boolean(
+    activeVod || activeLiveTv || activeRadio || activeMusic
+  );
+  const showNarrowPersistentPlayer = Boolean(
+    !isWideLayout &&
+      activeTab !== 'remote' &&
+      !isMiniDetached &&
+      (hasAnyActiveMedia || targetDevice)
+  );
+
   return (
     <div
       data-remote-theme={remoteTheme}
@@ -5311,9 +6265,11 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
           <div className="flex items-center gap-1 sm:gap-1.5 min-w-0 shrink-0">
             <button
               type="button"
-              aria-label={targetDevice ? `Dispozitiv activ: ${targetDevice.deviceName}` : 'Alege TV'}
+              data-remote-device-picker="true"
+              aria-label={targetDevice ? `Sursă activă: ${targetDevice.deviceName} (apasă pentru schimbare)` : 'Alege TV sau Laptop'}
+              title="Alege sursa controlată (TV / Laptop / iPad)"
               onClick={() => setOpenSheet('devices')}
-              className="min-h-[44px] px-2.5 sm:px-3 rounded-full bg-white/[0.07] hover:bg-white/[0.13] inline-flex items-center gap-1.5 sm:gap-2 transition cursor-pointer min-w-0"
+              className="min-h-[44px] px-2 sm:px-3 rounded-full bg-white/[0.07] hover:bg-white/[0.13] border border-white/[0.08] inline-flex items-center gap-1.5 sm:gap-2 transition cursor-pointer min-w-0"
             >
               <span
                 className={`w-2 h-2 rounded-full shrink-0 ${
@@ -5326,9 +6282,18 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
                 kind={targetDevice?.deviceType || 'tv'}
                 className="w-4 h-4 text-[#E2BE74] shrink-0"
               />
-              <span className="hidden sm:inline text-sm font-semibold text-white truncate max-w-[108px] lg:max-w-[136px]">
-                {targetDevice ? targetDevice.deviceName : 'Alege TV'}
+              <span className="sm:hidden text-xs font-semibold text-white truncate max-w-[46px]">
+                {getShortDeviceLabel(targetDevice)}
               </span>
+              <span className="hidden sm:inline text-sm font-semibold text-white truncate max-w-[108px] lg:max-w-[136px]">
+                {targetDevice ? targetDevice.deviceName : 'Alege TV / Laptop'}
+              </span>
+              {sortedRemoteDevices.length > 1 && (
+                <span className="px-1.5 py-0.5 rounded-full bg-[#E2BE74]/20 text-[#E2BE74] text-[10px] font-bold tabular-nums shrink-0">
+                  {sortedRemoteDevices.length}
+                </span>
+              )}
+              <ChevronDown className="w-3.5 h-3.5 text-white/55 shrink-0" />
               <span className="hidden xl:inline-flex items-center gap-1 text-[11px] text-white/55">
                 {isSseConnected ? <Wifi className="w-3 h-3 text-emerald-400" /> : <Cloud className="w-3 h-3" />}
                 <span>{transportBadgeLabel}</span>
@@ -5480,7 +6445,11 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
       {/* Main Content Area — Single DOM render with Sticky Collapsible Categories Sidebar & Full-Width Catalog Pages */}
       <main
         className={`flex-1 w-full ${wideMaxWidthCls} mx-auto px-3.5 pt-2 transition-[max-width] duration-200`}
-        style={{ paddingBottom: 'calc(6.5rem + env(safe-area-inset-bottom))' }}
+        style={{
+          paddingBottom: showNarrowPersistentPlayer
+            ? 'calc(10.75rem + env(safe-area-inset-bottom))'
+            : 'calc(6.5rem + env(safe-area-inset-bottom))',
+        }}
       >
         {!isWideLayout ? (
           activeTab === 'remote'
@@ -5595,14 +6564,32 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
             <button
               type="button"
               onClick={() => {
-                if (activeVod) openActiveVodDetail();
+                if (hasAnyActiveMedia) {
+                  triggerSoftHaptic(8);
+                  setIsFullPlayerOpen(true);
+                }
               }}
+              aria-label="Deschide playerul mare"
               className="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer group"
             >
-              {activeVod?.poster ? (
+              {(activeVod?.poster ||
+                activeRadioInfo?.coverUrl ||
+                activeMusic?.artwork ||
+                activeLiveTv?.logo) ? (
                 <img
-                  src={activeVod.poster}
-                  alt={activeVod.name}
+                  src={
+                    activeVod?.poster ||
+                    activeRadioInfo?.coverUrl ||
+                    activeMusic?.artwork ||
+                    activeLiveTv?.logo
+                  }
+                  alt={
+                    activeVod?.name ||
+                    activeRadioInfo?.title ||
+                    activeMusic?.title ||
+                    activeLiveTv?.name ||
+                    'Media'
+                  }
                   className="w-11 h-11 xl:w-9 xl:h-9 rounded-full object-cover shrink-0 border border-white/15"
                 />
               ) : (
@@ -5616,9 +6603,11 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
                     ? activeVod.name
                     : activeLiveTv
                       ? activeLiveTv.name
-                      : activeRadio
-                        ? activeRadio.name
-                        : targetDevice?.deviceName || 'Smart TV'}
+                      : activeRadioInfo
+                        ? activeRadioInfo.title
+                        : activeMusic
+                          ? activeMusic.title
+                          : targetDevice?.deviceName || 'Smart TV'}
                 </div>
                 <div className="text-xs xl:text-[11px] text-white/60 truncate tabular-nums">
                   {activeVod
@@ -5627,9 +6616,13 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
                       : formatRemoteTime(shownVodSec)
                     : activeLiveTv
                       ? activeLiveTv.epgTitle || 'TV Live'
-                      : activeRadio
-                        ? activeRadio.nowPlaying || 'Radio Live'
-                        : 'Control rapid TV'}
+                      : activeRadioInfo
+                        ? activeRadioInfo.hasSongInfo
+                          ? `${activeRadioInfo.artist} · ${activeRadioInfo.stationName}`
+                          : activeRadioInfo.artist
+                        : activeMusic
+                          ? activeMusic.artist
+                          : 'Control rapid TV'}
                 </div>
               </div>
             </button>
@@ -5732,50 +6725,245 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
         </div>
       )}
 
-      {/* Floating Liquid Glass Bottom Tab Bar (Mobile / Compact) */}
-      <nav
-        aria-label="Navigare telecomandă"
-        className="lg:hidden fixed bottom-0 inset-x-0 z-30 px-3 pt-2 pointer-events-none"
+      {/* Floating Liquid Glass Persistent Now Playing Bar + Bottom Tab Bar (Mobile / Narrow Window) */}
+      <div
+        className="lg:hidden fixed bottom-0 inset-x-0 z-30 px-3 pt-2 pointer-events-none space-y-2"
         style={{ paddingBottom: 'max(0.75rem, env(safe-area-inset-bottom))' }}
       >
-        <div className="max-w-md mx-auto apple-liquid-glass rounded-full p-1.5 grid grid-cols-4 gap-1 pointer-events-auto">
-          {(
-            [
-              { id: 'remote', label: 'Telecomandă', icon: Tv },
-              { id: 'continue', label: 'Continuă', icon: Clock },
-              { id: 'search', label: 'Caută', icon: Search },
-              { id: 'live', label: 'TV & Radio', icon: Radio },
-            ] as const
-          ).map((t) => {
-            const Icon = t.icon;
-            const active = activeTab === t.id;
-            return (
-              <button
-                key={t.id}
-                type="button"
-                onClick={() => {
-                  triggerSoftHaptic(8);
-                  setActiveTab(t.id);
-                }}
-                className={`min-h-[54px] rounded-full flex flex-col items-center justify-center gap-1 transition cursor-pointer ${
-                  active
-                    ? 'bg-white text-black font-semibold'
-                    : 'text-white/75 hover:text-white'
-                }`}
-              >
-                <Icon className="w-[18px] h-[18px]" />
-                <span className="text-xs leading-none">{t.label}</span>
-              </button>
-            );
-          })}
-        </div>
-      </nav>
+        {showNarrowPersistentPlayer && (() => {
+          const barCover =
+            activeVod?.poster ||
+            activeRadioInfo?.coverUrl ||
+            activeMusic?.artwork ||
+            activeLiveTv?.logo ||
+            '';
+          const barTitle = activeVod
+            ? activeVod.name
+            : activeLiveTv
+              ? activeLiveTv.name
+              : activeRadioInfo
+                ? activeRadioInfo.title
+                : activeMusic
+                  ? activeMusic.title
+                  : targetDevice?.deviceName || 'Smart TV';
+          const barSubtitle = activeVod
+            ? activeVod.type === 'series' && activeVod.season && activeVod.episode
+              ? `S${activeVod.season}:E${activeVod.episode} · ${formatRemoteTime(shownVodSec)}`
+              : formatRemoteTime(shownVodSec)
+            : activeLiveTv
+              ? activeLiveTv.epgTitle || 'TV Live'
+              : activeRadioInfo
+                ? activeRadioInfo.hasSongInfo
+                  ? `${activeRadioInfo.artist} · ${activeRadioInfo.stationName}`
+                  : activeRadio?.zoneName
+                    ? `${activeRadioInfo.stationName} · ${activeRadio.zoneName}`
+                    : activeRadioInfo.artist
+                : activeMusic
+                  ? activeMusic.zoneName
+                    ? `${activeMusic.artist} · ${activeMusic.zoneName}`
+                    : activeMusic.artist
+                  : 'Pregătit · Deschide Telecomandă';
+          const barProgressPct = activeVod
+            ? shownVodPct
+            : activeMusic && musicDuration > 0
+              ? shownMusicPct
+              : 0;
+
+          const handleBarPlayPause = () => {
+            if (hardwareOnlyZoneId) {
+              if (zoneRadioState) {
+                void handleToggleZoneRadioPlayback();
+              } else {
+                void sendAudioZoneTransport(
+                  hardwareOnlyZoneId,
+                  isPlayingAnything ? 'pause' : 'play'
+                ).catch(() => {});
+              }
+              return;
+            }
+            if (!hasAnyActiveMedia) {
+              setActiveTab('remote');
+              return;
+            }
+            void sendCmd('play_pause');
+          };
+
+          return (
+            <div
+              data-remote-narrow-now-playing="true"
+              className="relative max-w-md mx-auto apple-liquid-glass rounded-[22px] px-2.5 py-2 overflow-hidden pointer-events-auto shadow-[0_14px_38px_rgba(0,0,0,0.68)]"
+            >
+              <div className="flex items-center justify-between gap-2 min-w-0">
+                <button
+                  type="button"
+                  data-remote-narrow-open-full="true"
+                  onClick={() => {
+                    triggerSoftHaptic(8);
+                    if (hasAnyActiveMedia) {
+                      setIsFullPlayerOpen(true);
+                    } else {
+                      setActiveTab('remote');
+                    }
+                  }}
+                  aria-label="Deschide playerul mare"
+                  className="flex items-center gap-2.5 min-w-0 flex-1 text-left cursor-pointer group"
+                >
+                  {barCover ? (
+                    <img
+                      src={barCover}
+                      alt={barTitle}
+                      data-remote-narrow-cover="true"
+                      className="w-11 h-11 rounded-xl object-cover shrink-0 border border-white/15 bg-zinc-900"
+                    />
+                  ) : (
+                    <div className="w-11 h-11 rounded-xl bg-[#1A1C24] border border-white/10 flex items-center justify-center text-[#E2BE74] shrink-0">
+                      {activeRadio ? (
+                        <Radio className="w-5 h-5" />
+                      ) : activeMusic ? (
+                        <AudioLines className="w-5 h-5" />
+                      ) : (
+                        <DeviceGlyph kind={targetDevice?.deviceType || 'tv'} className="w-5 h-5" />
+                      )}
+                    </div>
+                  )}
+                  <div className="min-w-0 flex-1">
+                    <div className="text-[13px] font-semibold text-white group-hover:text-[#E2BE74] transition-colors truncate">
+                      {barTitle}
+                    </div>
+                    <div className="text-[11px] text-white/60 truncate tabular-nums">
+                      {barSubtitle}
+                    </div>
+                  </div>
+                </button>
+
+                <div className="flex items-center gap-1 shrink-0">
+                  {activeVod && (
+                    <button
+                      type="button"
+                      aria-label="Înapoi 15 secunde"
+                      onClick={() => void sendCmd('seek_by', { deltaSec: -15 }, '-15s')}
+                      className="w-9 h-9 rounded-full bg-white/[0.08] hover:bg-white/15 active:scale-95 text-white flex items-center justify-center cursor-pointer transition"
+                    >
+                      <RotateCcw className="w-4 h-4" />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    aria-label={isPlayingAnything ? 'Pauză' : 'Redă'}
+                    onClick={handleBarPlayPause}
+                    className="w-10 h-10 rounded-full bg-[#E2BE74] hover:bg-[#ecd091] active:scale-95 text-black flex items-center justify-center shadow cursor-pointer transition"
+                  >
+                    {isPlayingAnything ? (
+                      <Pause className="w-4 h-4 fill-current" />
+                    ) : (
+                      <Play className="w-4 h-4 fill-current ml-0.5" />
+                    )}
+                  </button>
+                  {activeVod ? (
+                    <button
+                      type="button"
+                      aria-label="Înainte 15 secunde"
+                      onClick={() => void sendCmd('seek_by', { deltaSec: 15 }, '+15s')}
+                      className="w-9 h-9 rounded-full bg-white/[0.08] hover:bg-white/15 active:scale-95 text-white flex items-center justify-center cursor-pointer transition"
+                    >
+                      <RotateCw className="w-4 h-4" />
+                    </button>
+                  ) : activeMusic ? (
+                    <button
+                      type="button"
+                      aria-label="Piesa următoare"
+                      onClick={() => {
+                        if (hardwareOnlyZoneId) {
+                          showToast('Schimbă piesa din Filmio Hi-Fi');
+                          return;
+                        }
+                        void sendCmd('music_transport', { action: 'next' }, 'Piesa următoare');
+                      }}
+                      className="w-9 h-9 rounded-full bg-white/[0.08] hover:bg-white/15 active:scale-95 text-white flex items-center justify-center cursor-pointer transition"
+                    >
+                      <SkipForward className="w-4 h-4" />
+                    </button>
+                  ) : activeLiveTv ? (
+                    <button
+                      type="button"
+                      aria-label="Canal următor"
+                      onClick={() => void sendCmd('tv_channel_step', { delta: 1 })}
+                      className="w-9 h-9 rounded-full bg-white/[0.08] hover:bg-white/15 active:scale-95 text-white flex items-center justify-center cursor-pointer transition"
+                    >
+                      <SkipForward className="w-4 h-4" />
+                    </button>
+                  ) : activeRadio ? (
+                    <button
+                      type="button"
+                      aria-label="Oprește radio"
+                      onClick={() => {
+                        if (hardwareOnlyZoneId) {
+                          if (zoneRadioState) void handleStopZoneRadio();
+                          else void sendAudioZoneTransport(hardwareOnlyZoneId, 'stop').catch(() => {});
+                        } else {
+                          void sendCmd('stop_radio', undefined, 'Radio oprit');
+                        }
+                      }}
+                      className="w-9 h-9 rounded-full bg-white/[0.08] hover:bg-red-500/20 active:scale-95 text-white/80 hover:text-red-300 flex items-center justify-center cursor-pointer transition"
+                    >
+                      <Square className="w-3.5 h-3.5 fill-current" />
+                    </button>
+                  ) : null}
+                </div>
+              </div>
+
+              {barProgressPct > 0 && (
+                <div className="absolute bottom-0 inset-x-0 h-[2.5px] bg-white/[0.08]">
+                  <div
+                    className="h-full bg-[#E2BE74] transition-[width] duration-300"
+                    style={{ width: `${barProgressPct}%` }}
+                  />
+                </div>
+              )}
+            </div>
+          );
+        })()}
+
+        <nav aria-label="Navigare telecomandă">
+          <div className="max-w-md mx-auto apple-liquid-glass rounded-full p-1.5 grid grid-cols-4 gap-1 pointer-events-auto">
+            {(
+              [
+                { id: 'remote', label: 'Telecomandă', icon: Tv },
+                { id: 'continue', label: 'Continuă', icon: Clock },
+                { id: 'search', label: 'Caută', icon: Search },
+                { id: 'live', label: 'TV & Radio', icon: Radio },
+              ] as const
+            ).map((t) => {
+              const Icon = t.icon;
+              const active = activeTab === t.id;
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => {
+                    triggerSoftHaptic(8);
+                    setActiveTab(t.id);
+                  }}
+                  className={`min-h-[54px] rounded-full flex flex-col items-center justify-center gap-1 transition cursor-pointer ${
+                    active
+                      ? 'bg-white text-black font-semibold'
+                      : 'text-white/75 hover:text-white'
+                  }`}
+                >
+                  <Icon className="w-[18px] h-[18px]" />
+                  <span className="text-xs leading-none">{t.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </nav>
+      </div>
         </>
       )}
 
       {/* Live Action Confirmation Toast */}
       {toastMsg && (
-        <div className="fixed top-20 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-full apple-liquid-glass text-xs font-semibold text-white shadow-2xl pointer-events-none">
+        <div className="fixed top-20 left-1/2 -translate-x-1/2 z-[90] px-4 py-2 rounded-full apple-liquid-glass text-xs font-semibold text-white shadow-2xl pointer-events-none">
           {toastMsg}
         </div>
       )}
@@ -5783,7 +6971,7 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
       {/* ================= LIQUID GLASS MODAL SHEETS ================= */}
       {openSheet && (
         <div
-          className="fixed inset-0 z-50 bg-black/70 flex items-end sm:items-center justify-center p-0 sm:p-4"
+          className="fixed inset-0 z-[70] bg-black/70 flex items-end sm:items-center justify-center p-0 sm:p-4"
           onClick={() => {
             setPinPromptProfile(null);
             setOpenSheet(null);
@@ -5800,7 +6988,7 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
             <div className="flex items-center justify-between gap-3">
               <h2 className="text-base font-semibold text-white truncate min-w-0">
                 {openSheet === 'profiles' && (pinPromptProfile ? `PIN pentru ${pinPromptProfile.name}` : 'Alege contul')}
-                {openSheet === 'devices' && `Dispozitive active · ${activeProfile?.name || 'Cont'}`}
+                {openSheet === 'devices' && `Alege sursa · TV sau Laptop (${activeProfile?.name || 'Cont'})`}
                 {openSheet === 'episodes' && `${activeVod?.name || 'Serial'} · Episoade`}
                 {openSheet === 'subtitles' && 'Subtitrări'}
                 {openSheet === 'audio' && 'Pistă audio'}
@@ -5922,7 +7110,7 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
 
             {/* 2. DEVICES SHEET */}
             {openSheet === 'devices' && (
-              <div className="space-y-3">
+              <div className="space-y-3" data-remote-devices-sheet="true">
                 <div className="flex items-center justify-between text-xs text-white/60">
                   <span>Conexiune: {transportBadgeLabel}</span>
                   <button
@@ -5935,17 +7123,15 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
                   </button>
                 </div>
 
-                {devices.length === 0 ? (
-                  <div className="rounded-2xl bg-black/35 p-4 text-sm text-white/70 space-y-2">
-                    <p>Niciun dispozitiv nu este conectat acum pe profilul {activeProfile?.name}.</p>
-                    <p className="text-xs text-white/50">
-                      Deschide Filmio pe LG Smart TV (sau pe Mac / iPad) cu același profil și va apărea aici instant.
-                    </p>
+                {sortedRemoteDevices.length === 0 ? (
+                  <div className="rounded-2xl bg-black/35 p-4 text-sm text-white/70">
+                    Niciun dispozitiv conectat.
                   </div>
                 ) : (
                   <div className="space-y-2">
-                    {devices.map((dev) => {
+                    {sortedRemoteDevices.map((dev) => {
                       const isSel = targetDevice?.deviceId === dev.deviceId;
+                      const isDevPlaying = dev.mode !== 'idle';
                       const subtitle =
                         dev.mode === 'vod' && dev.vod
                           ? `${dev.vod.name}${dev.vod.season && dev.vod.episode ? ` · S${dev.vod.season}:E${dev.vod.episode}` : ''}`
@@ -5955,17 +7141,17 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
                               ? `Radio · ${dev.radio.name}`
                               : dev.mode === 'music' && dev.music
                                 ? `Muzică · ${dev.music.title}`
-                                : 'În meniu';
+                                : 'Conectat · În meniu';
                       return (
                         <button
                           key={dev.deviceId}
                           type="button"
+                          data-remote-device-option={dev.deviceId}
                           onClick={() => {
-                            setSelectedDeviceId(dev.deviceId);
+                            selectRemoteTargetDevice(dev.deviceId, dev.deviceName);
                             setOpenSheet(null);
-                            showToast(`Controlezi: ${dev.deviceName}`);
                           }}
-                          className={`w-full text-left rounded-2xl p-3.5 flex items-center gap-3 border cursor-pointer ${
+                          className={`w-full text-left rounded-2xl p-3.5 flex items-center gap-3 border cursor-pointer transition ${
                             isSel
                               ? 'bg-[#E2BE74]/15 border-[#E2BE74]/50'
                               : 'bg-white/[0.06] hover:bg-white/10 border-white/10'
@@ -5975,10 +7161,21 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
                             <DeviceGlyph kind={dev.deviceType} className="w-5 h-5" />
                           </div>
                           <div className="min-w-0 flex-1">
-                            <div className="text-sm font-semibold text-white truncate">
-                              {dev.deviceName}
+                            <div className="flex items-center gap-2">
+                              <span className="text-sm font-semibold text-white truncate">
+                                {dev.deviceName}
+                              </span>
+                              <span
+                                className={`px-2 py-0.5 rounded-full text-[10px] font-semibold shrink-0 ${
+                                  isDevPlaying
+                                    ? 'bg-emerald-500/20 text-emerald-300'
+                                    : 'bg-white/10 text-white/60'
+                                }`}
+                              >
+                                {isDevPlaying ? 'Redă' : 'Online'}
+                              </span>
                             </div>
-                            <div className="text-xs text-white/60 truncate">{subtitle}</div>
+                            <div className="text-xs text-white/60 truncate mt-0.5">{subtitle}</div>
                           </div>
                           {isSel && <Check className="w-5 h-5 text-[#E2BE74] shrink-0" />}
                         </button>
@@ -5987,15 +7184,25 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
                   </div>
                 )}
 
-                {onOpenFullApp && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
                   <button
                     type="button"
-                    onClick={onOpenFullApp}
-                    className="w-full min-h-[44px] rounded-2xl bg-white/10 hover:bg-white/15 text-white text-xs font-semibold cursor-pointer"
+                    onClick={openFilmioInNewTab}
+                    className="w-full min-h-[44px] px-3 rounded-2xl bg-white/10 hover:bg-white/15 text-white text-xs font-semibold inline-flex items-center justify-center gap-2 cursor-pointer"
                   >
-                    Deschide aplicația completă Filmio pe acest dispozitiv
+                    <Monitor className="w-4 h-4 text-[#E2BE74] shrink-0" />
+                    <span>Deschide Filmio pe Laptop</span>
                   </button>
-                )}
+                  {onOpenFullApp && (
+                    <button
+                      type="button"
+                      onClick={onOpenFullApp}
+                      className="w-full min-h-[44px] px-3 rounded-2xl bg-white/[0.06] hover:bg-white/12 text-white/85 text-xs font-semibold cursor-pointer"
+                    >
+                      Treci în aplicația completă
+                    </button>
+                  )}
+                </div>
               </div>
             )}
 
@@ -6474,6 +7681,112 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
           </div>,
           pipWindow.document.body
         )}
+
+      {/* Fullscreen Remote Player Modal (opens on cover/card click across Radio, Music, Live TV & VOD) */}
+      <RemoteFullPlayerModal
+        isOpen={isFullPlayerOpen && hasAnyActiveMedia}
+        onClose={() => setIsFullPlayerOpen(false)}
+        targetDeviceName={targetDevice?.deviceName || 'LG Smart TV'}
+        activeVod={activeVod || null}
+        activeLiveTv={activeLiveTv || null}
+        activeRadio={activeRadio || null}
+        activeRadioInfo={activeRadioInfo}
+        activeMusic={activeMusic || null}
+        isPlaying={isPlayingAnything}
+        shownVodSec={shownVodSec}
+        shownVodPct={shownVodPct}
+        liveMusicSec={liveMusicSec}
+        shownMusicPct={shownMusicPct}
+        onSeekVod={(sec) => {
+          setLiveTickSec(sec);
+          void sendCmd('seek_to', { seconds: sec });
+        }}
+        onPlayPause={() => {
+          if (hardwareOnlyZoneId) {
+            if (zoneRadioState) {
+              void handleToggleZoneRadioPlayback();
+            } else {
+              void sendAudioZoneTransport(
+                hardwareOnlyZoneId,
+                isPlayingAnything ? 'pause' : 'play'
+              ).catch(() => {});
+            }
+            return;
+          }
+          void sendCmd('play_pause');
+        }}
+        onStop={() => {
+          if (hardwareOnlyZoneId) {
+            if (zoneRadioState) {
+              void handleStopZoneRadio();
+            } else {
+              void sendAudioZoneTransport(hardwareOnlyZoneId, 'stop').catch(() => {});
+            }
+            return;
+          }
+          void sendCmd(activeRadio ? 'stop_radio' : 'close_player', undefined, 'Redare oprită');
+        }}
+        onPrev={() => {
+          if (activeRadio) {
+            handleStepRadioStation(-1);
+            return;
+          }
+          if (hardwareOnlyZoneId) {
+            void sendAudioZoneTransport(hardwareOnlyZoneId, 'seek', 0).catch(() => {});
+            return;
+          }
+          if (activeLiveTv) {
+            void sendCmd('tv_channel_step', { delta: -1 });
+          } else if (activeMusic) {
+            void sendCmd('music_transport', { action: 'prev' }, 'Piesa anterioară');
+          } else {
+            void sendCmd('prev_episode');
+          }
+        }}
+        onNext={() => {
+          if (activeRadio) {
+            handleStepRadioStation(1);
+            return;
+          }
+          if (hardwareOnlyZoneId) {
+            showToast('Schimbă piesa din Filmio Hi-Fi');
+            return;
+          }
+          if (activeLiveTv) {
+            void sendCmd('tv_channel_step', { delta: 1 });
+          } else if (activeMusic) {
+            void sendCmd('music_transport', { action: 'next' }, 'Piesa următoare');
+          } else {
+            void sendCmd('next_episode');
+          }
+        }}
+        onSendCommand={sendCmd}
+        radioFavorites={radioFavorites}
+        isCurrentRadioFavorite={isCurrentRadioFavorite}
+        onToggleRadioFavorite={() => void handleToggleRemoteRadioFavorite()}
+        onPickRadioStation={(st) =>
+          void handlePlayRadioStation(st, hardwareOnlyZoneId || LOCAL_AUDIO_ZONE_ID)
+        }
+        onOpenDevices={() => setOpenSheet('devices')}
+        onOpenAudioZones={() => setIsAudioZonesModalOpen(true)}
+        onOpenVodDetails={activeVod ? openActiveVodDetail : undefined}
+        hardwareZoneVolume={activeHardwareVolumeZone ? activeHardwareVolumeZone.volume : null}
+        hardwareZoneMuted={activeHardwareVolumeZone ? Boolean(activeHardwareVolumeZone.muted) : false}
+        onSetHardwareZoneVolume={
+          activeHardwareVolumeZone
+            ? (vol) => void setAudioZoneVolume(activeHardwareVolumeZone.id, vol)
+            : undefined
+        }
+        onToggleHardwareZoneMute={
+          activeHardwareVolumeZone
+            ? () =>
+                void setAudioZoneMute(
+                  activeHardwareVolumeZone.id,
+                  !activeHardwareVolumeZone.muted
+                )
+            : undefined
+        }
+      />
 
       {/* Film / Series Detail Modal (opens before playback when clicking Now Playing or ANY catalog/search/library card) */}
       <RemoteVodDetailModal

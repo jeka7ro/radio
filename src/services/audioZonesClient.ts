@@ -39,24 +39,22 @@ export interface AudioZonesClientState {
 
 function readStoredZoneId(): string {
   try {
-    // Drop legacy v1 key that may have been auto-hijacked to Sonos on startup
+    // Safety invariant: NEVER silently restore a remote home speaker (Sonos/Devialet) from a previous session.
+    // Every fresh browser/PWA session MUST start on the local device so playback from office/laptop can never leak home!
     if (localStorage.getItem(LEGACY_ACTIVE_ZONE_STORAGE_KEY)) {
       localStorage.removeItem(LEGACY_ACTIVE_ZONE_STORAGE_KEY);
     }
-    const raw = localStorage.getItem(ACTIVE_ZONE_STORAGE_KEY);
-    if (raw && raw.trim()) return raw.trim();
+    if (localStorage.getItem(ACTIVE_ZONE_STORAGE_KEY)) {
+      localStorage.removeItem(ACTIVE_ZONE_STORAGE_KEY);
+    }
   } catch {
     // ignore storage errors
   }
   return LOCAL_AUDIO_ZONE_ID;
 }
 
-function writeStoredZoneId(zoneId: string): void {
-  try {
-    localStorage.setItem(ACTIVE_ZONE_STORAGE_KEY, zoneId);
-  } catch {
-    // ignore
-  }
+function writeStoredZoneId(_zoneId: string): void {
+  // Intentionally session-only in memory (never persist external home speakers across reloads/locations)
 }
 
 let state: AudioZonesClientState = {

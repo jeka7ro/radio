@@ -218,6 +218,8 @@ export function useAppleControlCenterBridge({
     safeSet('previoustrack', () => {
       if (snapshotRef.current.mediaKind === 'live_tv') {
         void onSendCommandRef.current('tv_channel_step', { delta: -1 });
+      } else if (snapshotRef.current.mediaKind === 'music') {
+        void onSendCommandRef.current('music_transport', { action: 'prev' });
       } else {
         void onSendCommandRef.current('prev_episode');
       }
@@ -226,6 +228,8 @@ export function useAppleControlCenterBridge({
     safeSet('nexttrack', () => {
       if (snapshotRef.current.mediaKind === 'live_tv') {
         void onSendCommandRef.current('tv_channel_step', { delta: 1 });
+      } else if (snapshotRef.current.mediaKind === 'music') {
+        void onSendCommandRef.current('music_transport', { action: 'next' });
       } else {
         void onSendCommandRef.current('next_episode');
       }

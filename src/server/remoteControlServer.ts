@@ -316,7 +316,7 @@ export class RemoteControlHub {
           return;
         }
         try {
-          res.write(`: ping ${Date.now()}\n\n`);
+          res.write(`event: ping\ndata: {"t":${Date.now()}}\n\n`);
         } catch {
           this.detachRemoteSub(sub);
         }
@@ -373,7 +373,7 @@ export class RemoteControlHub {
           cur.updatedAt = Date.now();
         }
         try {
-          res.write(`: ping ${Date.now()}\n\n`);
+          res.write(`event: ping\ndata: {"t":${Date.now()}}\n\n`);
         } catch {
           this.detachDeviceSub(sub);
         }
@@ -404,11 +404,21 @@ export class RemoteControlHub {
   private detachRemoteSub(sub: SseRemoteSubscriber): void {
     clearInterval(sub.heartbeat);
     this.remoteSubs.delete(sub);
+    try {
+      if (!sub.res.writableEnded && !sub.res.destroyed) sub.res.end();
+    } catch {
+      // ignore close errors
+    }
   }
 
   private detachDeviceSub(sub: SseDeviceSubscriber): void {
     clearInterval(sub.heartbeat);
     this.deviceSubs.delete(sub);
+    try {
+      if (!sub.res.writableEnded && !sub.res.destroyed) sub.res.end();
+    } catch {
+      // ignore close errors
+    }
   }
 }
 

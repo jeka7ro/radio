@@ -102,6 +102,7 @@ export interface FilmioRemoteReceiverInput {
     onStepTvChannel: (delta: 1 | -1) => void;
     onCloseTvPlayer: () => void;
     onPlayRadioStation: (station: Record<string, unknown>) => void;
+    onStepRadioStation?: (delta: 1 | -1) => void;
     onToggleRadioPlayPause: () => void;
     onStopRadio: () => void;
     onPlayMusicTrack: (track: Record<string, unknown>) => void;
@@ -341,6 +342,8 @@ export function useFilmioRemoteReceiver(input: FilmioRemoteReceiverInput): void 
           h.onStepTvChannel(1);
         } else if (cur.music) {
           h.onMusicTransport('next');
+        } else if (cur.radio) {
+          h.onStepRadioStation?.(1);
         }
         break;
 
@@ -352,6 +355,8 @@ export function useFilmioRemoteReceiver(input: FilmioRemoteReceiverInput): void 
           h.onStepTvChannel(-1);
         } else if (cur.music) {
           h.onMusicTransport('prev');
+        } else if (cur.radio) {
+          h.onStepRadioStation?.(-1);
         }
         break;
 
@@ -447,7 +452,10 @@ export function useFilmioRemoteReceiver(input: FilmioRemoteReceiverInput): void 
       case 'play_music_track': {
         const trk = p.track && typeof p.track === 'object' ? (p.track as Record<string, unknown>) : null;
         if (trk) {
+          if (cur.isPlayingVod) h.onClosePlayer();
+          if (cur.liveTv) h.onCloseTvPlayer();
           h.onPlayMusicTrack(trk);
+          toast(`Muzică: ${String(trk.title || 'Piesă')}`);
         }
         break;
       }
@@ -598,9 +606,13 @@ export function useFilmioRemoteReceiver(input: FilmioRemoteReceiverInput): void 
       }
     };
 
-    // Keep registration fresh every 65s (>= 60s threshold; on LAN SSE server heartbeat also refreshes updatedAt every 25s)
+    // Keep registration fresh every 65s (>= 60s threshold; also keep active background Radio/Music/VOD tabs alive!)
     const keepAliveTimer = window.setInterval(() => {
-      if (document.visibilityState === 'visible') {
+      const cur = inputRef.current;
+      const isActivelyPlaying = Boolean(
+        cur.isPlayingVod || cur.liveTv || cur.radio || cur.music
+      );
+      if (document.visibilityState === 'visible' || isActivelyPlaying) {
         void flushStateNow(true);
       }
     }, 65_000);
@@ -645,7 +657,14 @@ export function useFilmioRemoteReceiver(input: FilmioRemoteReceiverInput): void 
     tvEpg: input.liveTv?.epgTitle,
     radId: input.radio?.stationuuid,
     radNp: input.radio?.nowPlaying,
+    radTitle: input.radio?.trackTitle,
+    radArtist: input.radio?.trackArtist,
+    radArt: input.radio?.artwork,
+    radP: input.radio?.paused,
     musId: input.music?.id,
+    musTitle: input.music?.title,
+    musArt: input.music?.artwork,
+    musDur: Math.floor(Number(input.music?.duration || 0)),
     musP: input.music?.paused,
   });
 

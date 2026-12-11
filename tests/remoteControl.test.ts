@@ -5,6 +5,7 @@ import {
   inferRemoteDeviceKind,
   pruneStaleRemoteDevices,
   pickDefaultTargetDevice,
+  resolveStrictTargetDevice,
   shouldAcceptRemoteCommand,
   computeRemoteDeviceStateSignature,
   summarizeRemoteProfiles,
@@ -16,6 +17,8 @@ import { RemoteControlHub } from '../src/server/remoteControlServer.ts';
 import {
   buildSilentPcmWavBytes,
   buildAppleMediaSessionSnapshot,
+  mergeLiveRadioTrackState,
+  resolveRadioTrackDisplay,
   readAppleControlCenterAutoPref,
   writeAppleControlCenterAutoPref,
   APPLE_CONTROL_CENTER_AUTO_STORAGE_KEY,
@@ -440,5 +443,194 @@ describe('RemoteControlHub (Multi-Profile Isolation & Command Queue)', () => {
     writeAppleControlCenterAutoPref(true, fakeStorage);
     assert.equal(bag.get(APPLE_CONTROL_CENTER_AUTO_STORAGE_KEY), '1');
     assert.equal(readAppleControlCenterAutoPref(fakeStorage), true);
+  });
+
+  it('resolves live song artwork, title & artist for Radio and Music in /remote & Apple Control Center', () => {
+    const radioWithSong = resolveRadioTrackDisplay({
+      stationuuid: 'kiss-fm',
+      name: 'Kiss FM',
+      favicon: 'https://radio.example/kiss-logo.png',
+      artwork: 'https://cover.example/daft-punk-ram.jpg',
+      trackTitle: 'Get Lucky',
+      trackArtist: 'Daft Punk',
+      album: 'Random Access Memories',
+      country: 'Romania',
+    });
+    assert.equal(radioWithSong.hasSongInfo, true);
+    assert.equal(radioWithSong.title, 'Get Lucky');
+    assert.equal(radioWithSong.artist, 'Daft Punk');
+    assert.equal(radioWithSong.coverUrl, 'https://cover.example/daft-punk-ram.jpg');
+    assert.equal(radioWithSong.stationLogoUrl, 'https://radio.example/kiss-logo.png');
+
+    const radioFallbackSplit = resolveRadioTrackDisplay({
+      stationuuid: 'europa-fm',
+      name: 'Europa FM',
+      favicon: 'https://radio.example/europa.png',
+      nowPlaying: 'The Weeknd — Blinding Lights',
+    });
+    assert.equal(radioFallbackSplit.hasSongInfo, true);
+    assert.equal(radioFallbackSplit.artist, 'The Weeknd');
+    assert.equal(radioFallbackSplit.title, 'Blinding Lights');
+    assert.equal(radioFallbackSplit.coverUrl, 'https://radio.example/europa.png');
+    assert.equal(radioFallbackSplit.stationLogoUrl, '');
+
+    const musicSnap = buildAppleMediaSessionSnapshot({
+      activeVod: null,
+      activeLiveTv: null,
+      activeRadio: null,
+      activeMusic: {
+        id: 'trk-1',
+        title: 'Instant Crush',
+        artist: 'Daft Punk',
+        album: 'Random Access Memories',
+        artwork: 'https://cover.example/ram.jpg',
+        currentTime: 95,
+        duration: 337,
+        paused: false,
+      },
+      shownVodSec: 0,
+      targetDeviceName: 'LG Smart TV',
+    });
+    assert.equal(musicSnap.title, 'Instant Crush');
+    assert.equal(musicSnap.artworkUrl, 'https://cover.example/ram.jpg');
+    assert.equal(musicSnap.positionSec, 95);
+    assert.equal(musicSnap.durationSec, 337);
+  });
+
+  it('merges live /api/radio-meta updates when playing tab is backgrounded without overwriting fresher TV pushes', () => {
+    const stationKey = 'rmc-great::RMC Great Artists';
+    const stuckBase = {
+      stationuuid: 'rmc-great',
+      name: 'RMC Great Artists',
+      favicon: 'https://radio.example/rmc.png',
+      country: 'Italy',
+      nowPlaying: 'Simple Minds — Let There Be Love',
+      paused: false,
+    };
+
+    const mergedFresh = mergeLiveRadioTrackState(
+      stuckBase,
+      {
+        stationKey,
+        title: 'Keeping your head up',
+        artist: 'Birdy',
+        album: 'Keeping Your Head Up',
+        coverUrl: 'https://cover.example/birdy-1000.jpg',
+        baseNowPlayingAtFetch: 'Simple Minds — Let There Be Love',
+      },
+      stationKey
+    );
+    assert.equal(mergedFresh?.trackTitle, 'Keeping your head up');
+    assert.equal(mergedFresh?.trackArtist, 'Birdy');
+    assert.equal(mergedFresh?.artwork, 'https://cover.example/birdy-1000.jpg');
+    assert.equal(mergedFresh?.nowPlaying, 'Birdy — Keeping your head up');
+
+    const tvNewerBase = {
+      ...stuckBase,
+      nowPlaying: 'Coldplay — Clocks',
+      trackTitle: 'Clocks',
+      trackArtist: 'Coldplay',
+      artwork: 'https://cover.example/coldplay.jpg',
+    };
+    const respectedTv = mergeLiveRadioTrackState(
+      tvNewerBase,
+      {
+        stationKey,
+        title: 'Keeping your head up',
+        artist: 'Birdy',
+        coverUrl: 'https://cover.example/birdy-1000.jpg',
+        baseNowPlayingAtFetch: 'Simple Minds — Let There Be Love',
+      },
+      stationKey
+    );
+    assert.equal(respectedTv?.trackTitle, 'Clocks');
+    assert.equal(respectedTv?.trackArtist, 'Coldplay');
+
+    const otherStation = mergeLiveRadioTrackState(
+      { stationuuid: 'kiss-fm', name: 'Kiss FM', paused: false },
+      {
+        stationKey,
+        title: 'Keeping your head up',
+        artist: 'Birdy',
+        coverUrl: 'https://cover.example/birdy-1000.jpg',
+      },
+      'kiss-fm::Kiss FM'
+    );
+    assert.equal(otherStation?.trackTitle, undefined);
+    assert.equal(otherStation?.name, 'Kiss FM');
+  });
+
+  it('resolveStrictTargetDevice NEVER falls back from pinned Laptop to Home LG TV when Laptop is offline', () => {
+    const now = 1_700_000_000_000;
+    const homeTvOnly: RemoteDeviceState[] = [
+      {
+        deviceId: 'dev_lg_home',
+        deviceName: 'LG Smart TV',
+        deviceType: 'tv',
+        profileId: 'p1',
+        profileName: 'JEKA',
+        updatedAt: now,
+        mode: 'idle',
+      },
+    ];
+
+    // User explicitly pinned Mac / Laptop (dev_mac_office), which is currently offline
+    const strict = resolveStrictTargetDevice(homeTvOnly, 'dev_mac_office');
+    assert.equal(strict, null);
+
+    // When both are online, strict picks the exact pinned Laptop (not Home TV!)
+    const both: RemoteDeviceState[] = [
+      ...homeTvOnly,
+      {
+        deviceId: 'dev_mac_office',
+        deviceName: 'Mac / Laptop',
+        deviceType: 'desktop',
+        profileId: 'p1',
+        profileName: 'JEKA',
+        updatedAt: now,
+        mode: 'radio',
+      },
+    ];
+    assert.equal(resolveStrictTargetDevice(both, 'dev_mac_office')?.deviceId, 'dev_mac_office');
+    assert.equal(resolveStrictTargetDevice(both, 'dev_lg_home')?.deviceId, 'dev_lg_home');
+
+    // Only when unpinned (empty string) does it fall back to default priority
+    assert.equal(resolveStrictTargetDevice(homeTvOnly, '')?.deviceId, 'dev_lg_home');
+  });
+
+  it('surfaces artist portrait avatar alongside song cover in Radio display info', () => {
+    const merged = mergeLiveRadioTrackState(
+      {
+        stationuuid: 'rus-radio',
+        name: 'Русское Радио',
+        favicon: 'https://top-radio.ru/assets/image/radio/180/rusradio.png',
+        nowPlaying: 'Smash!! — Молитва',
+      },
+      {
+        stationKey: 'rus-radio::Русское Радио',
+        title: 'Ой, какая ты',
+        artist: 'Хабиб',
+        album: 'Ой какая ты',
+        coverUrl: 'https://cdn-images.dzcdn.net/images/cover/song.jpg',
+        artistAvatarUrl: 'https://cdn-images.dzcdn.net/images/artist/khabib.jpg',
+        baseNowPlayingAtFetch: 'Smash!! — Молитва',
+      },
+      'rus-radio::Русское Радио'
+    );
+    const info = resolveRadioTrackDisplay(merged!);
+    assert.equal(info.coverUrl, 'https://cdn-images.dzcdn.net/images/cover/song.jpg');
+    assert.equal(info.artistAvatarUrl, 'https://cdn-images.dzcdn.net/images/artist/khabib.jpg');
+    assert.equal(info.stationLogoUrl, 'https://top-radio.ru/assets/image/radio/180/rusradio.png');
+
+    // Fallback to artist photo as cover when song cover is missing
+    const artistOnly = resolveRadioTrackDisplay({
+      stationuuid: 'st-2',
+      name: 'Kiss FM',
+      favicon: 'https://radio.example/kiss.png',
+      trackTitle: 'Track X',
+      trackArtist: 'Artist Y',
+      artistAvatarUrl: 'https://cdn-images.dzcdn.net/images/artist/y.jpg',
+    });
+    assert.equal(artistOnly.coverUrl, 'https://cdn-images.dzcdn.net/images/artist/y.jpg');
   });
 });

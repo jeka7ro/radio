@@ -1,7 +1,7 @@
 import React from 'react';
 import { Heart, Play, Pause, Loader2, ShieldAlert, Disc3 } from 'lucide-react';
 import { Station } from '../../types/radio';
-import { useRadioStore } from '../../store/useRadioStore';
+import { useRadioStore, isSameRadioStation } from '../../store/useRadioStore';
 import { StationAvatar } from '../common/StationAvatar';
 import { useTranslation } from '../../i18n/useTranslation';
 import { isInsecureHttpStream } from '../../services/radioBrowserApi';
@@ -40,9 +40,7 @@ export const StationCard: React.FC<StationCardProps> = React.memo(
 
     const isPlaying = isCurrent && playerStatus === 'playing';
     const isLoading = isCurrent && playerStatus === 'loading';
-    const isFavorite = favorites.some(
-      (f) => f.stationuuid === station.stationuuid
-    );
+    const isFavorite = favorites.some((f) => isSameRadioStation(f, station));
 
     const tags = station.tags
       ? station.tags

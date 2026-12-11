@@ -105,6 +105,123 @@ export function buildSilentPcmWavBytes(durationSec = 10, sampleRate = 8000): Uin
   return new Uint8Array(buffer);
 }
 
+export interface RadioTrackDisplayInfo {
+  title: string;
+  artist: string;
+  album: string;
+  stationName: string;
+  coverUrl: string;
+  artistAvatarUrl: string;
+  stationLogoUrl: string;
+  hasSongInfo: boolean;
+}
+
+export interface LiveRadioTrackOverlay {
+  stationKey: string;
+  title: string;
+  artist?: string;
+  album?: string;
+  coverUrl?: string;
+  artistAvatarUrl?: string;
+  rawTitle?: string;
+  /** Snapshot of `baseRadio.nowPlaying` at the moment this overlay was fetched so newer TV pushes take precedence. */
+  baseNowPlayingAtFetch?: string;
+}
+
+/**
+ * Merges freshly polled `/api/radio-meta` track metadata into an active `RemoteRadioState`
+ * so `/remote` stays continuously updated even when the playing tab is backgrounded
+ * or when Radio plays directly on a Sonos/Devialet hardware speaker.
+ */
+export function mergeLiveRadioTrackState(
+  baseRadio: RemoteRadioState | null,
+  liveOverlay: LiveRadioTrackOverlay | null,
+  expectedStationKey: string
+): RemoteRadioState | null {
+  if (!baseRadio) return null;
+  if (
+    !liveOverlay ||
+    !expectedStationKey ||
+    liveOverlay.stationKey !== expectedStationKey ||
+    !liveOverlay.title.trim()
+  ) {
+    return baseRadio;
+  }
+
+  const curBaseNp = (baseRadio.nowPlaying || '').trim();
+  const snapBaseNp = (liveOverlay.baseNowPlayingAtFetch || '').trim();
+  // If the TV/Mac pushed a brand-new song AFTER our last radio-meta poll, respect the fresher TV push
+  if (curBaseNp && snapBaseNp && curBaseNp !== snapBaseNp) {
+    return baseRadio;
+  }
+
+  const nextTitle = liveOverlay.title.trim();
+  const nextArtist = (liveOverlay.artist || '').trim();
+  const nextAlbum = (liveOverlay.album || '').trim();
+  const nextCover = (liveOverlay.coverUrl || liveOverlay.artistAvatarUrl || '').trim();
+  const nextArtistAvatar = (liveOverlay.artistAvatarUrl || '').trim();
+  const nextNp = nextArtist ? `${nextArtist} — ${nextTitle}` : nextTitle;
+
+  return {
+    ...baseRadio,
+    nowPlaying: nextNp,
+    trackTitle: nextTitle,
+    trackArtist: nextArtist || baseRadio.trackArtist,
+    album: nextAlbum || baseRadio.album,
+    artwork: nextCover || baseRadio.artwork,
+    artistAvatarUrl: nextArtistAvatar || baseRadio.artistAvatarUrl,
+  };
+}
+
+/**
+ * Resolves clean song title, artist, album, and cover photo for a playing radio station,
+ * prioritizing real track metadata/artwork from `/api/radio-meta` with graceful `Artist — Title` fallback.
+ */
+export function resolveRadioTrackDisplay(radio: RemoteRadioState): RadioTrackDisplayInfo {
+  const stationName = (radio.name || 'Radio Live').trim();
+  const rawTitle = (radio.trackTitle || '').trim();
+  const rawArtist = (radio.trackArtist || '').trim();
+  const rawAlbum = (radio.album || '').trim();
+  const rawNp = (radio.nowPlaying || '').trim();
+
+  let title = rawTitle;
+  let artist = rawArtist;
+
+  if (!title && rawNp) {
+    const sepMatch = /^(.+?)\s+(?:—|–|-)\s+(.+)$/.exec(rawNp);
+    if (sepMatch) {
+      artist = artist || sepMatch[1].trim();
+      title = sepMatch[2].trim();
+    } else {
+      title = rawNp;
+    }
+  }
+
+  const hasSongInfo = Boolean(
+    title && title.toLowerCase() !== stationName.toLowerCase()
+  );
+
+  const songArt = (radio.artwork || '').trim();
+  const artistAvatarUrl = (radio.artistAvatarUrl || '').trim();
+  const stationLogo = (radio.favicon || '').trim();
+  const coverUrl = songArt || artistAvatarUrl || stationLogo;
+  const stationLogoUrl =
+    (songArt || artistAvatarUrl) && stationLogo && coverUrl !== stationLogo ? stationLogo : '';
+
+  return {
+    title: hasSongInfo ? title : stationName,
+    artist: hasSongInfo
+      ? artist || stationName
+      : radio.country || 'Transmisiune în direct',
+    album: rawAlbum,
+    stationName,
+    coverUrl,
+    artistAvatarUrl,
+    stationLogoUrl,
+    hasSongInfo,
+  };
+}
+
 /**
  * Computes sanitized MediaSession metadata & clamped position state for Apple Control Center
  * / Lock Screen / Dynamic Island / Apple Watch / macOS Now Playing.
@@ -163,12 +280,16 @@ export function buildAppleMediaSessionSnapshot(params: {
 
   if (params.activeRadio) {
     const r = params.activeRadio;
+    const info = resolveRadioTrackDisplay(r);
+    const zoneOrDev = r.zoneName || devName;
     return {
       hasMedia: true,
-      title: r.name || 'Radio Live',
-      artist: r.nowPlaying ? `${r.nowPlaying} · ${devName}` : `Radio Live · ${devName}`,
-      album: 'Filmio Remote · Radio',
-      artworkUrl: r.favicon || fallbackArt,
+      title: info.title,
+      artist: info.hasSongInfo
+        ? `${info.artist} · ${info.stationName}`
+        : `${info.stationName} · ${zoneOrDev}`,
+      album: info.album || `${info.stationName} · ${zoneOrDev}`,
+      artworkUrl: info.coverUrl || fallbackArt,
       isPlaying: !r.paused,
       durationSec: 0,
       positionSec: 0,
@@ -178,15 +299,23 @@ export function buildAppleMediaSessionSnapshot(params: {
 
   if (params.activeMusic) {
     const m = params.activeMusic;
+    const rawDur = Number(m.duration || 0);
+    const durationSec = Number.isFinite(rawDur) && rawDur > 0 ? rawDur : 0;
+    const rawPos = Number(m.currentTime || 0);
+    const positionSec =
+      durationSec > 0 && Number.isFinite(rawPos)
+        ? Math.min(durationSec, Math.max(0, rawPos))
+        : 0;
+    const zoneOrDev = m.zoneName || devName;
     return {
       hasMedia: true,
       title: m.title || 'Muzică',
-      artist: m.artist ? `${m.artist} · ${devName}` : devName,
-      album: 'Filmio Remote · Muzică',
+      artist: m.artist ? `${m.artist} · ${zoneOrDev}` : zoneOrDev,
+      album: m.album ? `${m.album} · Filmio` : 'Filmio Remote · Muzică',
       artworkUrl: m.artwork || fallbackArt,
       isPlaying: !m.paused,
-      durationSec: 0,
-      positionSec: 0,
+      durationSec,
+      positionSec,
       mediaKind: 'music',
     };
   }
