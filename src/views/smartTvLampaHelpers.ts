@@ -65,6 +65,7 @@ export type StreamingPlatformId =
 
 export type TvSectionId =
   | 'home'
+  | 'recommendations'
   | 'movies'
   | 'imdb'
   | 'cartoons'
@@ -82,6 +83,7 @@ export type TvSectionId =
   | 'catalog'
   | 'filter'
   | 'saved'
+  | 'wishlist'
   | 'downloads'
   | 'calendar'
   | 'history'
@@ -1173,6 +1175,8 @@ export interface TrailerItem {
   id: string;
   title: string;
   embedUrl: string;
+  streamUrl?: string;
+  ytId?: string;
 }
 
 export interface DetailedMeta extends CinemetaItem {
@@ -1574,6 +1578,10 @@ export function getSavedVodKeyForProfile(profileId = 'p1'): string {
   return !profileId || profileId === 'p1'
     ? SAVED_VOD_STORAGE_KEY
     : `${SAVED_VOD_STORAGE_KEY}_${profileId}`;
+}
+
+export function getWishlistVodKeyForProfile(profileId = 'p1'): string {
+  return `aether_wishlist_vod_v1_${profileId || 'p1'}`;
 }
 
 export function sanitizeDeviceName(name?: string): string {
@@ -2249,6 +2257,110 @@ export function saveSavedVodItems(
   if (isLocalHomeServer() && !servedByLocalNode) {
     try {
       fetch(`https://filmio.my/api/tv-saved?profileId=${cleanProf}`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Removed-Vod-Ids': removedHeader,
+        },
+        body: payload,
+      }).catch(() => { });
+    } catch {
+      // ignore
+    }
+  }
+}
+
+export function loadRemovedWishlistVodMap(profileId = 'p1'): Record<string, number> {
+  try {
+    const raw = localStorage.getItem(`aether_wishlist_vod_removed_v1_${profileId || 'p1'}`);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, number>) : {};
+  } catch {
+    return {};
+  }
+}
+
+export function markWishlistVodRemoved(
+  id: string,
+  removed: boolean,
+  profileId = 'p1'
+): Record<string, number> {
+  const map = { ...loadRemovedWishlistVodMap(profileId) };
+  if (id) {
+    if (removed) {
+      map[id] = Date.now();
+    } else {
+      delete map[id];
+    }
+    try {
+      localStorage.setItem(
+        `aether_wishlist_vod_removed_v1_${profileId || 'p1'}`,
+        JSON.stringify(map)
+      );
+    } catch {
+      // ignore
+    }
+  }
+  return map;
+}
+
+export function loadWishlistVodItems(profileId = 'p1'): CinemetaItem[] {
+  try {
+    const raw = localStorage.getItem(getWishlistVodKeyForProfile(profileId));
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const removedMap = loadRemovedWishlistVodMap(profileId);
+    const seen = new Set<string>();
+    return parsed.filter((it: CinemetaItem | null | undefined): it is CinemetaItem => {
+      if (!it || !it.id || seen.has(it.id)) return false;
+      const remTs = Number(removedMap[it.id]) || 0;
+      const itemTs = Number(it.savedAt) || 0;
+      if (remTs > 0 && itemTs <= remTs) return false;
+      seen.add(it.id);
+      return true;
+    });
+  } catch {
+    return [];
+  }
+}
+
+export function saveWishlistVodItems(
+  items: CinemetaItem[],
+  profileId = 'p1',
+  removedMapOverride?: Record<string, number>
+): void {
+  const cleanProf = encodeURIComponent(profileId || 'p1');
+  try {
+    localStorage.setItem(getWishlistVodKeyForProfile(profileId), JSON.stringify(items));
+  } catch {
+    // ignore
+  }
+  const removedMap = removedMapOverride || loadRemovedWishlistVodMap(profileId);
+  const removedHeader = JSON.stringify(removedMap);
+  const payload = JSON.stringify(items);
+  try {
+    fetch(`/api/tv-wishlist?profileId=${cleanProf}`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Removed-Vod-Ids': removedHeader,
+      },
+      body: payload,
+    }).catch(() => { });
+  } catch {
+    // ignore
+  }
+  const servedByLocalNode =
+    typeof window !== 'undefined' &&
+    (window.location.port === '8769' ||
+      /\.(lhr\.life|trycloudflare\.com|serveousercontent\.com)$/i.test(
+        window.location.hostname
+      ));
+  if (isLocalHomeServer() && !servedByLocalNode) {
+    try {
+      fetch(`https://filmio.my/api/tv-wishlist?profileId=${cleanProf}`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

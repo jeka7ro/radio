@@ -78,7 +78,7 @@ interface GeoSearchResult {
 export interface HeaderWeatherWidgetProps {
   uiLang: UiLang;
   isMobilePhone?: boolean;
-  variant?: 'tv' | 'classic';
+  variant?: 'tv' | 'classic' | 'player';
 }
 
 const WEATHER_STORAGE_KEY = 'filmio_local_weather_v1';
@@ -719,16 +719,23 @@ export const HeaderWeatherWidget: React.FC<HeaderWeatherWidgetProps> = ({
   const buttonClass =
     variant === 'classic'
       ? 'group min-h-[32px] sm:min-h-[40px] px-2 sm:px-3 rounded-full bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 hover:bg-slate-100 dark:hover:bg-zinc-800 inline-flex items-center justify-center gap-1 sm:gap-1.5 text-slate-800 dark:text-zinc-100 transition-colors cursor-pointer shrink-0'
-      : `group hidden lg:inline-flex h-10 ${
-          isMobilePhone ? 'px-2 gap-1' : 'px-3 gap-1.5'
-        } rounded-full bg-white/10 hover:bg-white/20 border border-white/15 items-center justify-center text-white transition-all focus:bg-white focus:!text-zinc-950 focus:outline-none focus:ring-2 focus:ring-sky-400 cursor-pointer shrink-0`;
+      : variant === 'player'
+        ? `group ${
+            isMobilePhone
+              ? 'min-h-[40px] h-10 px-3 text-xs gap-1.5'
+              : 'h-9 sm:h-10 px-3 sm:px-3.5 text-xs sm:text-[13px] gap-1.5'
+          } rounded-full apple-vod-liquid-dock active:scale-95 text-white/95 hover:text-white focus:outline-none focus:ring-4 focus:ring-white/40 font-semibold tracking-[-0.01em] inline-flex items-center justify-center transition-all shrink-0 cursor-pointer touch-manipulation select-none`
+        : `group hidden lg:inline-flex h-10 ${
+            isMobilePhone ? 'px-2 gap-1' : 'px-3 gap-1.5'
+          } rounded-full bg-white/10 hover:bg-white/20 border border-white/15 items-center justify-center text-white transition-all focus:bg-white focus:!text-zinc-950 focus:outline-none focus:ring-2 focus:ring-sky-400 cursor-pointer shrink-0`;
 
   return (
     <>
       <button
         ref={triggerBtnRef}
         type="button"
-        data-header-weather-btn="true"
+        data-header-weather-btn={variant === 'player' ? undefined : 'true'}
+        data-vod-top-weather-btn={variant === 'player' ? 'true' : undefined}
         aria-haspopup="dialog"
         aria-expanded={isOpen}
         aria-label={tooltipText}
@@ -745,7 +752,9 @@ export const HeaderWeatherWidget: React.FC<HeaderWeatherWidgetProps> = ({
           renderWeatherIcon(
             state.weather.code,
             state.weather.isDay,
-            'w-4 h-4 sm:w-[18px] sm:h-[18px] shrink-0 group-focus:!text-zinc-950',
+            variant === 'player'
+              ? 'w-4 h-4 shrink-0'
+              : 'w-4 h-4 sm:w-[18px] sm:h-[18px] shrink-0 group-focus:!text-zinc-950',
             variant === 'classic'
           )
         ) : (
@@ -753,12 +762,14 @@ export const HeaderWeatherWidget: React.FC<HeaderWeatherWidgetProps> = ({
             className={`w-4 h-4 sm:w-[18px] sm:h-[18px] shrink-0 ${
               variant === 'classic'
                 ? 'text-amber-500 dark:text-amber-300'
-                : 'text-amber-200/80 group-focus:!text-zinc-950'
+                : variant === 'player'
+                  ? 'text-amber-200/90'
+                  : 'text-amber-200/80 group-focus:!text-zinc-950'
             } ${isLoading ? 'animate-pulse' : ''}`}
             aria-hidden="true"
           />
         )}
-        <span className="text-[11px] sm:text-xs font-extrabold tabular-nums tracking-tight leading-none">
+        <span className={variant === 'player' ? 'text-xs sm:text-[13px] font-bold tabular-nums tracking-tight leading-none' : 'text-[11px] sm:text-xs font-extrabold tabular-nums tracking-tight leading-none'}>
           {state ? `${state.weather.temp}°` : '--°'}
         </span>
       </button>

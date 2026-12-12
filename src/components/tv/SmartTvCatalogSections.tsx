@@ -23,6 +23,8 @@ import {
   Lock,
   ChevronDown,
   Check,
+  ListPlus,
+  ListChecks,
 } from "lucide-react";
 import { isAdultTvChannel } from "../../services/tvApi";
 import { matchesSmartSearch } from "../../utils/smartSearch";
@@ -497,11 +499,15 @@ export const SmartTvCatalogSections: React.FC<any> = React.memo(({
   handleToggleLikeMusicTrack,
   seriesEpStatsMap = {},
   toggleSaveVodItem,
+  wishlistVodItems = [],
+  toggleWishlistVodItem,
   handleToggleWatchedStatus,
   isPinLockRequired = false,
 }: Record<string, any> & {
   vodItems: any[];
   savedVodItems: any[];
+  wishlistVodItems?: any[];
+  toggleWishlistVodItem?: (item: CinemetaItem) => void;
   favoriteTvChannels: any[];
   customTvChannels: any[];
   tvChannels: any[];
@@ -523,6 +529,37 @@ export const SmartTvCatalogSections: React.FC<any> = React.memo(({
   setIsFlKeyboardOpen: React.Dispatch<React.SetStateAction<boolean>>;
   setFlSearchQuery: React.Dispatch<React.SetStateAction<string>>;
 }) => {
+  const [wishlistMediaFilter, setWishlistMediaFilter] = useState<'all' | 'movie' | 'series'>('all');
+
+  const renderCatalogPosterWishlistPill = (item: CinemetaItem) => {
+    if (!toggleWishlistVodItem) return null;
+    const isWish = wishlistVodItems.some((x: CinemetaItem) => x.id === item.id);
+    return (
+      <span
+        role="button"
+        tabIndex={-1}
+        data-wishlist-btn="true"
+        title={
+          isWish
+            ? tr('Elimină din Dorințe', 'Remove from Watchlist', 'Убрать из «Хочу посмотреть»')
+            : tr('Adaugă la Dorințe (De văzut mai târziu)', 'Add to Watchlist', 'Хочу посмотреть')
+        }
+        onClick={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          toggleWishlistVodItem(item);
+        }}
+        className={`absolute bottom-2.5 right-11 z-20 p-2 rounded-full backdrop-blur-md border transition-all cursor-pointer shadow-lg ${
+          isWish
+            ? 'bg-[#E2BE74] hover:bg-[#ecd091] text-[#141414] border-[#f3d99d] opacity-100 scale-100'
+            : 'bg-black/60 hover:bg-black/90 text-zinc-300 hover:text-white border-white/20 opacity-0 group-hover:opacity-100 group-focus:opacity-100 focus:opacity-100'
+        }`}
+      >
+        {isWish ? <ListChecks className="w-3.5 h-3.5" /> : <ListPlus className="w-3.5 h-3.5" />}
+      </span>
+    );
+  };
+
   const handleCardPlayKey = (
     e: React.KeyboardEvent,
     item: CinemetaItem,
@@ -1345,6 +1382,7 @@ export const SmartTvCatalogSections: React.FC<any> = React.memo(({
                                       >
                                         <Heart className={`w-3.5 h-3.5 ${isFav ? 'fill-white text-white' : ''}`} />
                                       </span>
+                                      {renderCatalogPosterWishlistPill(item)}
                                     </div>
                                     <div className="mt-2.5 px-0.5">
                                       <div className="text-sm sm:text-[15px] font-normal text-zinc-100 group-focus:text-white leading-snug line-clamp-2">
@@ -1441,6 +1479,7 @@ export const SmartTvCatalogSections: React.FC<any> = React.memo(({
                                         >
                                           <Heart className={`w-3.5 h-3.5 ${isFav ? 'fill-white text-white' : ''}`} />
                                         </span>
+                                        {renderCatalogPosterWishlistPill(item)}
                                       </div>
                                       <div className="mt-2.5 px-0.5">
                                         <div className="text-sm sm:text-[15px] font-normal text-zinc-100 group-focus:text-white leading-snug line-clamp-2">
@@ -5094,6 +5133,187 @@ export const SmartTvCatalogSections: React.FC<any> = React.memo(({
                       )}
                     </div>
                   </div>
+                  );
+                })()}
+
+                {/* SECTION 7B: WATCHLIST / "DORINȚE — DE VĂZUT MAI TÂRZIU" */}
+                {section === 'wishlist' && (() => {
+                  const nonAdultWishlist = (wishlistVodItems || []).filter(
+                    (it: CinemetaItem) => !isAdult18WatchItem(it)
+                  );
+                  const movieCount = nonAdultWishlist.filter(
+                    (it: CinemetaItem) => it.type !== 'series'
+                  ).length;
+                  const seriesCount = nonAdultWishlist.filter(
+                    (it: CinemetaItem) => it.type === 'series'
+                  ).length;
+                  const visibleWishlist = nonAdultWishlist.filter((it: CinemetaItem) => {
+                    if (wishlistMediaFilter === 'movie') return it.type !== 'series';
+                    if (wishlistMediaFilter === 'series') return it.type === 'series';
+                    return true;
+                  });
+                  return (
+                    <div data-wishlist-section="true" className="space-y-6 pb-16">
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div className="space-y-1">
+                          <h2 className="text-xl sm:text-[22px] font-normal text-zinc-100 tracking-tight flex items-center gap-2.5">
+                            <ListPlus className="w-5 h-5 text-[#E2BE74] shrink-0" />
+                            <span>
+                              {tr(
+                                `Dorințe (${activeProfile.name}) — De văzut mai târziu (${nonAdultWishlist.length})`,
+                                `Watchlist (${activeProfile.name}) — Watch Later (${nonAdultWishlist.length})`,
+                                `Хочу посмотреть (${activeProfile.name}) — Позже (${nonAdultWishlist.length})`
+                              )}
+                            </span>
+                          </h2>
+                          <p className="text-xs text-zinc-400">
+                            {tr(
+                              'Filme și seriale salvate pentru a le viziona mai târziu. Apasă pe orice titlu pentru a porni redarea.',
+                              'Movies and series saved to watch later. Click any title to start watching.',
+                              'Фильмы и сериалы, отложенные на потом. Нажмите на любой, чтобы начать просмотр.'
+                            )}
+                          </p>
+                        </div>
+
+                        {movieCount > 0 && seriesCount > 0 && (
+                          <div className="inline-flex items-center gap-1.5 p-1 rounded-full bg-white/[0.06] border border-white/10">
+                            {(
+                              [
+                                { id: 'all', label: tr(`Toate (${nonAdultWishlist.length})`, `All (${nonAdultWishlist.length})`, `Все (${nonAdultWishlist.length})`) },
+                                { id: 'movie', label: tr(`Filme (${movieCount})`, `Movies (${movieCount})`, `Фильмы (${movieCount})`) },
+                                { id: 'series', label: tr(`Seriale (${seriesCount})`, `Series (${seriesCount})`, `Сериалы (${seriesCount})`) },
+                              ] as const
+                            ).map((tab) => (
+                              <button
+                                key={tab.id}
+                                type="button"
+                                onClick={() => setWishlistMediaFilter(tab.id)}
+                                className={`h-8 px-3.5 rounded-full text-xs font-bold transition-all cursor-pointer ${
+                                  wishlistMediaFilter === tab.id
+                                    ? 'bg-[#E2BE74] text-[#141414] shadow'
+                                    : 'text-zinc-300 hover:text-white'
+                                }`}
+                              >
+                                {tab.label}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+
+                      {nonAdultWishlist.length === 0 ? (
+                        <div className="py-16 px-6 rounded-2xl bg-[#202020] border border-white/10 text-center space-y-2.5">
+                          <div className="w-12 h-12 rounded-2xl bg-[#E2BE74]/15 border border-[#E2BE74]/35 text-[#E2BE74] mx-auto flex items-center justify-center">
+                            <ListPlus className="w-6 h-6" />
+                          </div>
+                          <div className="text-base font-extrabold text-white">
+                            {tr(
+                              'Lista ta de Dorințe este goală',
+                              'Your Watchlist is empty',
+                              'Список «Хочу посмотреть» пока пуст'
+                            )}
+                          </div>
+                          <p className="text-xs sm:text-sm text-zinc-400 max-w-md mx-auto">
+                            {tr(
+                              'Deschide orice film sau serial și apasă pe iconița „Adaugă la Dorințe” (lângă Favorite) ca să îl păstrezi pentru mai târziu.',
+                              'Open any movie or series and tap the Watchlist icon next to Favorites to save it for later.',
+                              'Откройте любой фильм или сериал и нажмите «Хочу посмотреть» рядом с Избранным.'
+                            )}
+                          </p>
+                        </div>
+                      ) : (
+                        <div className="grid grid-cols-2 sm:grid-cols-[repeat(auto-fill,minmax(175px,1fr))] gap-x-3 sm:gap-x-4 gap-y-5 sm:gap-y-6">
+                          {visibleWishlist.map((item: CinemetaItem) => {
+                            const posterUrl = resolveSafeVodPosterUrl(item);
+                            return (
+                              <button
+                                key={item.id}
+                                type="button"
+                                data-vod-card="true"
+                                data-wishlist-card-id={item.id}
+                                onFocus={() => handleFocusVodItem(item)}
+                                onMouseEnter={() => handleFocusVodItem(item)}
+                                onClick={() => handleOpenVod(item)}
+                                onKeyDown={(e) => handleCardPlayKey(e, item)}
+                                className="group w-full block text-left focus:outline-none cursor-pointer"
+                              >
+                                <div className="aspect-[2/3] w-full rounded-2xl bg-[#242424] relative overflow-hidden shadow-lg group-focus:ring-4 group-focus:ring-white group-hover:ring-2 group-hover:ring-white/80 group-focus:scale-[1.03] transition-all">
+                                  <img
+                                    src={posterUrl}
+                                    alt={item.name}
+                                    loading="lazy"
+                                    onError={(e) => handleVodPosterImgError(e, item)}
+                                    className="w-full h-full object-cover"
+                                  />
+                                  <div className="absolute top-2.5 left-2.5 z-10 flex items-center gap-1.5 pointer-events-none">
+                                    <VodCardProducerBadge item={item} />
+                                  </div>
+                                  {(() => {
+                                    const rInfo = getVodCardRatingInfo(item);
+                                    return (
+                                      <div className="absolute top-2.5 right-2.5 z-10 flex items-center gap-1 pointer-events-none">
+                                        <span className="px-1.5 py-0.5 rounded-md bg-black/85 backdrop-blur-sm border border-white/15 text-white text-[10px] font-extrabold tracking-tight shadow inline-flex items-center gap-1">
+                                          <span className={rInfo.isRussian ? 'text-[#ff5500]' : 'text-amber-400'}>
+                                            {rInfo.source}
+                                          </span>
+                                          <span>{rInfo.value}</span>
+                                        </span>
+                                        <span
+                                          className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold uppercase tracking-wider shadow ${
+                                            item.type === 'series'
+                                              ? 'bg-[#172554]/95 text-white border border-[#2563eb]/50'
+                                              : 'bg-amber-500/90 text-zinc-950'
+                                          }`}
+                                        >
+                                          {item.type === 'series'
+                                            ? formatSeriesCardBadgeText(item, seriesEpStatsMap[item.id] || uhdSeriesEpStats[item.id], tr)
+                                            : tr('FILM', 'MOVIE', 'ФИЛЬМ')}
+                                        </span>
+                                      </div>
+                                    );
+                                  })()}
+                                  {toggleWishlistVodItem && (
+                                    <span
+                                      role="button"
+                                      tabIndex={-1}
+                                      data-wishlist-remove-btn="true"
+                                      title={tr(
+                                        'Elimină din Dorințe',
+                                        'Remove from Watchlist',
+                                        'Убрать из «Хочу посмотреть»'
+                                      )}
+                                      onClick={(e) => {
+                                        e.preventDefault();
+                                        e.stopPropagation();
+                                        toggleWishlistVodItem(item);
+                                      }}
+                                      className="absolute bottom-2.5 right-2.5 z-20 p-2 rounded-full bg-[#E2BE74] hover:bg-rose-600 text-[#141414] hover:text-white border border-[#f3d99d] hover:border-rose-400 backdrop-blur-md transition-all cursor-pointer shadow-lg"
+                                    >
+                                      <ListChecks className="w-3.5 h-3.5" />
+                                    </span>
+                                  )}
+                                  <VodPosterWatchedControl
+                                    item={item}
+                                    entry={findWatchProgressEntry(watchProgressMap, item)}
+                                    stats={seriesEpStatsMap[item.id] || uhdSeriesEpStats[item.id]}
+                                    onToggleWatched={handleToggleWatchedStatus}
+                                    tr={tr}
+                                  />
+                                </div>
+                                <div className="mt-2.5 px-0.5">
+                                  <div className="text-sm sm:text-[15px] font-normal text-zinc-100 group-focus:text-white leading-snug line-clamp-2">
+                                    {item.name}
+                                  </div>
+                                  <div className="text-xs text-zinc-400 mt-0.5">
+                                    {formatSeriesCardSubtitleText(item, seriesEpStatsMap[item.id] || uhdSeriesEpStats[item.id], tr)}
+                                  </div>
+                                </div>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
                   );
                 })()}
     </>

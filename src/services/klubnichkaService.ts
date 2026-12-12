@@ -131,6 +131,13 @@ export const KLUBNICHKA_SOURCES: Array<{
   },
 ];
 
+export const KLUBNICHKA_CACHE_TTL_MS = 10 * 60 * 1000;
+
+export function isKlubCacheFresh(loadedAt: number, now = Date.now()): boolean {
+  if (!Number.isFinite(loadedAt) || loadedAt <= 0) return false;
+  return now - loadedAt < KLUBNICHKA_CACHE_TTL_MS;
+}
+
 export const KLUBNICHKA_CATEGORIES: Array<{
   id: KlubnichkaCategoryId;
   labelRo: string;
@@ -140,11 +147,19 @@ export const KLUBNICHKA_CATEGORIES: Array<{
   defaultOrder: KlubnichkaSortMode;
 }> = [
   {
+    id: 'latest_hd',
+    labelRo: 'Noi Azi (4K & HD)',
+    labelEn: 'Fresh Today (4K & HD)',
+    labelRu: 'Новинки дня (4K и HD)',
+    defaultQuery: 'all',
+    defaultOrder: 'latest',
+  },
+  {
     id: 'top_4k',
     labelRo: 'Top 4K & Full HD',
     labelEn: 'Top 4K & Full HD',
     labelRu: 'Топ 4K и Full HD',
-    defaultQuery: '4k 1080p',
+    defaultQuery: '4k',
     defaultOrder: 'top-weekly',
   },
   {
@@ -152,15 +167,7 @@ export const KLUBNICHKA_CATEGORIES: Array<{
     labelRo: 'Filme Erotice (Full)',
     labelEn: 'Full Erotic Movies',
     labelRu: 'Эротические фильмы (Full)',
-    defaultQuery: 'erotic movie full film sensual passion romance',
-    defaultOrder: 'longest',
-  },
-  {
-    id: 'latest_hd',
-    labelRo: 'Cele mai noi (HD)',
-    labelEn: 'Latest Releases (HD)',
-    labelRu: 'Новинки (HD)',
-    defaultQuery: '1080p',
+    defaultQuery: 'erotic full',
     defaultOrder: 'latest',
   },
   {
@@ -168,7 +175,7 @@ export const KLUBNICHKA_CATEGORIES: Array<{
     labelRo: 'Cele mai vizionate',
     labelEn: 'Most Viewed',
     labelRu: 'Популярные',
-    defaultQuery: '1080p hd',
+    defaultQuery: 'all',
     defaultOrder: 'most-popular',
   },
   {
@@ -176,7 +183,7 @@ export const KLUBNICHKA_CATEGORIES: Array<{
     labelRo: 'Top Rating',
     labelEn: 'Top Rated',
     labelRu: 'Лучший рейтинг',
-    defaultQuery: '4k full hd',
+    defaultQuery: 'all',
     defaultOrder: 'top-rated',
   },
   {
@@ -184,167 +191,167 @@ export const KLUBNICHKA_CATEGORIES: Array<{
     labelRo: '4K Ultra HD (2160p)',
     labelEn: '4K Ultra HD (2160p)',
     labelRu: '4K Ultra HD (2160p)',
-    defaultQuery: '2160p 4k',
-    defaultOrder: 'top-weekly',
+    defaultQuery: '4k',
+    defaultOrder: 'latest',
   },
   {
     id: 'fps_60',
     labelRo: '60 FPS Smooth HD',
     labelEn: '60 FPS Smooth HD',
     labelRu: '60 FPS Плавное HD',
-    defaultQuery: '60fps 1080p',
-    defaultOrder: 'top-weekly',
+    defaultQuery: '60fps',
+    defaultOrder: 'latest',
   },
   {
     id: 'studio_premium',
     labelRo: 'Studio VIP (Vixen, Tushy, Brazzers)',
     labelEn: 'Studio VIP (Vixen, Tushy, Brazzers)',
     labelRu: 'Студии VIP (Vixen, Tushy, Brazzers)',
-    defaultQuery: 'vixen deeper tushy brazzers blacked',
-    defaultOrder: 'top-weekly',
+    defaultQuery: 'vixen',
+    defaultOrder: 'latest',
   },
   {
     id: 'russian_euro',
     labelRo: 'Euro & RU',
     labelEn: 'Euro & RU',
     labelRu: 'Европа и RU',
-    defaultQuery: 'russian european',
-    defaultOrder: 'top-weekly',
+    defaultQuery: 'european',
+    defaultOrder: 'latest',
   },
   {
     id: 'russian',
     labelRo: 'Rusești HD (Russian)',
     labelEn: 'Russian HD',
     labelRu: 'Русское HD',
-    defaultQuery: 'russian hd',
-    defaultOrder: 'top-weekly',
+    defaultQuery: 'russian',
+    defaultOrder: 'latest',
   },
   {
     id: 'couples',
     labelRo: 'Cupluri HD (Couples)',
     labelEn: 'Couples HD',
     labelRu: 'Пары HD',
-    defaultQuery: 'real couple passionate hd',
-    defaultOrder: 'top-weekly',
+    defaultQuery: 'couple',
+    defaultOrder: 'latest',
   },
   {
     id: 'nudists',
     labelRo: 'Nudiști (Nudists)',
     labelEn: 'Nudists & Naturism',
     labelRu: 'Нудисты и Натуризм',
-    defaultQuery: 'nudist beach naturist nude',
-    defaultOrder: 'top-weekly',
+    defaultQuery: 'nudist',
+    defaultOrder: 'latest',
   },
   {
     id: 'swingers',
     labelRo: 'Swingers (Cupluri Swap)',
     labelEn: 'Swingers Party HD',
     labelRu: 'Свингеры и Клуб',
-    defaultQuery: 'swinger swinger party couple swap',
-    defaultOrder: 'top-weekly',
+    defaultQuery: 'swinger',
+    defaultOrder: 'latest',
   },
   {
     id: 'orgies',
     labelRo: 'Orgie & Grup (Orgies)',
     labelEn: 'Orgies & Group Sex HD',
     labelRu: 'Оргии и Групповуха HD',
-    defaultQuery: 'orgy gangbang group sex hd',
-    defaultOrder: 'top-weekly',
+    defaultQuery: 'orgy',
+    defaultOrder: 'latest',
   },
   {
     id: 'fkk',
     labelRo: 'FKK Nudism (Plajă)',
     labelEn: 'FKK Naturism Beach',
     labelRu: 'FKK Натуризм и Пляж',
-    defaultQuery: 'fkk naturism naturist nudist beach',
-    defaultOrder: 'top-weekly',
+    defaultQuery: 'fkk',
+    defaultOrder: 'latest',
   },
   {
     id: 'milf_mature',
     labelRo: 'MILF & Mature HD',
     labelEn: 'MILF & Mature HD',
     labelRu: 'MILF и Зрелые HD',
-    defaultQuery: 'milf stepmom mature hd',
-    defaultOrder: 'top-weekly',
+    defaultQuery: 'milf',
+    defaultOrder: 'latest',
   },
   {
     id: 'teen_18',
     labelRo: 'Young 18+ HD',
     labelEn: 'Young 18+ HD',
     labelRu: 'Молодые 18+ HD',
-    defaultQuery: 'young petite 18 hd',
-    defaultOrder: 'top-weekly',
+    defaultQuery: 'petite',
+    defaultOrder: 'latest',
   },
   {
     id: 'anal_hd',
     labelRo: 'Anal 4K & HD',
     labelEn: 'Anal 4K & HD',
     labelRu: 'Анал 4K и HD',
-    defaultQuery: 'anal tushy 4k hd',
-    defaultOrder: 'top-weekly',
+    defaultQuery: 'anal',
+    defaultOrder: 'latest',
   },
   {
     id: 'lesbian_hd',
     labelRo: 'Lesbian & Girls HD',
     labelEn: 'Lesbian & Girls HD',
     labelRu: 'Лесби и Девушки HD',
-    defaultQuery: 'lesbian girls sensual hd',
-    defaultOrder: 'top-weekly',
+    defaultQuery: 'lesbian',
+    defaultOrder: 'latest',
   },
   {
     id: 'massage_spa',
     labelRo: 'Massage & Oil HD',
     labelEn: 'Massage & Oil HD',
     labelRu: 'Массаж и Масло HD',
-    defaultQuery: 'massage oil nuru hd',
-    defaultOrder: 'top-weekly',
+    defaultQuery: 'massage',
+    defaultOrder: 'latest',
   },
   {
     id: 'sensual',
     labelRo: 'Sensual & Romantic',
     labelEn: 'Sensual & Romantic',
     labelRu: 'Чувственное и Романтика',
-    defaultQuery: 'sensual passionate romantic couple',
-    defaultOrder: 'top-weekly',
+    defaultQuery: 'sensual',
+    defaultOrder: 'latest',
   },
   {
     id: 'amateur',
     labelRo: 'Amateur & Homemade HD',
     labelEn: 'Amateur & Homemade HD',
     labelRu: 'Любительское и Домашнее HD',
-    defaultQuery: 'amateur homemade real couple hd',
-    defaultOrder: 'top-weekly',
+    defaultQuery: 'amateur',
+    defaultOrder: 'latest',
   },
   {
     id: 'big_tits_ass',
     labelRo: 'Busty & Curvy HD',
     labelEn: 'Busty & Curvy HD',
     labelRu: 'Пышные формы HD',
-    defaultQuery: 'busty big tits big ass hd',
-    defaultOrder: 'top-weekly',
+    defaultQuery: 'busty',
+    defaultOrder: 'latest',
   },
   {
     id: 'threesome_orgy',
     labelRo: 'Threesome & Party HD',
     labelEn: 'Threesome & Party HD',
     labelRu: 'Тройничок и Вечеринки HD',
-    defaultQuery: 'threesome ffm party hd',
-    defaultOrder: 'top-weekly',
+    defaultQuery: 'threesome',
+    defaultOrder: 'latest',
   },
   {
     id: 'cosplay_vr',
     labelRo: 'Cosplay & Fantasy HD',
     labelEn: 'Cosplay & Fantasy HD',
     labelRu: 'Косплей и Фантазии HD',
-    defaultQuery: 'cosplay uniform roleplay hd',
-    defaultOrder: 'top-weekly',
+    defaultQuery: 'cosplay',
+    defaultOrder: 'latest',
   },
   {
     id: 'long_movies',
     labelRo: 'Filme Complete (Full Movies)',
     labelEn: 'Full Length Movies',
     labelRu: 'Полнометражные фильмы',
-    defaultQuery: 'full movie feature film hd',
+    defaultQuery: 'full movie',
     defaultOrder: 'longest',
   },
   {
@@ -353,25 +360,162 @@ export const KLUBNICHKA_CATEGORIES: Array<{
     labelEn: 'FileList XXX (Torrents)',
     labelRu: 'FileList XXX (Торренты)',
     defaultQuery: '',
-    defaultOrder: 'top-weekly',
+    defaultOrder: 'latest',
   },
 ];
 
 function decodeHtmlEntities(str: string): string {
+  const namedMap: Record<string, string> = {
+    amp: '&',
+    quot: '"',
+    apos: "'",
+    lt: '<',
+    gt: '>',
+    nbsp: ' ',
+    rsquo: "'",
+    lsquo: "'",
+    rdquo: '"',
+    ldquo: '"',
+    ndash: '–',
+    mdash: '—',
+    hellip: '…',
+    aacute: 'á',
+    eacute: 'é',
+    iacute: 'í',
+    oacute: 'ó',
+    uacute: 'ú',
+    ntilde: 'ñ',
+    Aacute: 'Á',
+    Eacute: 'É',
+    Iacute: 'Í',
+    Oacute: 'Ó',
+    Uacute: 'Ú',
+    Ntilde: 'Ñ',
+  };
   return String(str || '')
-    .replace(/&amp;/g, '&')
-    .replace(/&quot;/g, '"')
-    .replace(/&#039;|&apos;/g, "'")
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>');
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => {
+      const code = parseInt(hex, 16);
+      return Number.isFinite(code) ? String.fromCodePoint(code) : '';
+    })
+    .replace(/&#(\d+);/g, (_, dec) => {
+      const code = parseInt(dec, 10);
+      return Number.isFinite(code) ? String.fromCodePoint(code) : '';
+    })
+    .replace(/&([a-zA-Z]+);/g, (full, name) => namedMap[name] ?? full);
 }
 
-function cleanKlubnichkaTitle(raw: string): string {
+export function cleanKlubnichkaTitle(raw: string): string {
   return decodeHtmlEntities(raw)
     .replace(/â\x80\x93|â\x80\x94/g, '–')
     .replace(/â\x80\x99/g, "'")
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+export function isBroadKlubQuery(query: string): boolean {
+  const norm = String(query || '').trim().toLowerCase();
+  return norm === '' || norm === 'all' || norm === 'hd' || norm === '1080p';
+}
+
+export function buildEpornerCatalogUrl(
+  effectiveQuery: string,
+  effectiveOrder: KlubnichkaSortMode,
+  page: number,
+  perPage = 48
+): string {
+  const safePage = Math.max(1, Math.floor(page || 1));
+  const safeQuery = isBroadKlubQuery(effectiveQuery) ? 'all' : effectiveQuery.trim();
+  return `https://www.eporner.com/api/v2/video/search/?query=${encodeURIComponent(
+    safeQuery
+  )}&per_page=${perPage}&page=${safePage}&thumbsize=big&order=${encodeURIComponent(
+    effectiveOrder
+  )}&gay=0&lq=0&format=json`;
+}
+
+export function buildXVideosCatalogUrls(
+  effectiveQuery: string,
+  effectiveOrder: KlubnichkaSortMode,
+  page: number
+): string[] {
+  const safePage = Math.max(1, Math.floor(page || 1));
+  const xvPage = Math.max(0, safePage - 1);
+  const pageSuffix = xvPage > 0 ? `&p=${xvPage}` : '';
+
+  if (isBroadKlubQuery(effectiveQuery) && effectiveOrder === 'latest') {
+    return [
+      `https://www.xvideos.com/new/${safePage}`,
+      `https://www.xvideos.com/?k=hd&sort=uploaddate&datef=week&quality=hd${pageSuffix}`,
+    ];
+  }
+
+  const searchTerm = isBroadKlubQuery(effectiveQuery)
+    ? effectiveOrder === 'top-weekly'
+      ? '4k'
+      : 'hd'
+    : effectiveQuery.trim();
+  const q = encodeURIComponent(searchTerm);
+
+  if (effectiveOrder === 'latest') {
+    return [
+      `https://www.xvideos.com/?k=${q}&sort=uploaddate&datef=week&quality=hd${pageSuffix}`,
+      `https://www.xvideos.com/?k=${q}&sort=uploaddate&quality=hd${pageSuffix}`,
+    ];
+  }
+
+  const xvSort =
+    effectiveOrder === 'most-popular'
+      ? 'views'
+      : effectiveOrder === 'longest'
+        ? 'length'
+        : 'rating';
+
+  return [
+    `https://www.xvideos.com/?k=${q}&sort=${xvSort}&datef=month&quality=hd${pageSuffix}`,
+    `https://www.xvideos.com/?k=${q}&sort=${xvSort}&quality=hd${pageSuffix}`,
+  ];
+}
+
+export function buildXnxxCatalogUrls(
+  effectiveQuery: string,
+  effectiveOrder: KlubnichkaSortMode,
+  page: number
+): string[] {
+  const safePage = Math.max(1, Math.floor(page || 1));
+  const xnPage = Math.max(0, safePage - 1);
+  const pageSuffix = xnPage > 0 ? `/${xnPage}` : '';
+
+  if (
+    isBroadKlubQuery(effectiveQuery) &&
+    (effectiveOrder === 'latest' || effectiveOrder === 'top-weekly')
+  ) {
+    return [
+      `https://www.xnxx.com/todays-selection${pageSuffix}`,
+      `https://www.xnxx.com/search/date/hd-only/hd${pageSuffix}`,
+    ];
+  }
+
+  const searchTerm = isBroadKlubQuery(effectiveQuery) ? '4k' : effectiveQuery.trim();
+  const slugQuery = encodeURIComponent(searchTerm.replace(/\s+/g, '+'));
+
+  if (effectiveOrder === 'latest') {
+    return [
+      `https://www.xnxx.com/search/date/hd-only/${slugQuery}${pageSuffix}`,
+      `https://www.xnxx.com/search/month/hd-only/${slugQuery}${pageSuffix}`,
+    ];
+  }
+
+  if (effectiveOrder === 'top-weekly') {
+    return [
+      `https://www.xnxx.com/search/week/hd-only/${slugQuery}${pageSuffix}`,
+      `https://www.xnxx.com/search/month/hd-only/${slugQuery}${pageSuffix}`,
+      `https://www.xnxx.com/search/hd-only/${slugQuery}${pageSuffix}`,
+    ];
+  }
+
+  return [
+    `https://www.xnxx.com/search/month/hd-only/${slugQuery}${pageSuffix}`,
+    `https://www.xnxx.com/search/hd-only/${slugQuery}${pageSuffix}`,
+  ];
 }
 
 function formatViewsCount(views: number): string {
@@ -420,7 +564,7 @@ async function fetchJsonWithProxyFallback(
   const isEpornerXhr = targetUrl.includes('/xhr/video/');
   if (!isEpornerXhr) {
     try {
-      const directRes = await fetch(targetUrl);
+      const directRes = await fetch(targetUrl, { cache: 'no-store' });
       if (directRes.ok) {
         return await directRes.json();
       }
@@ -430,7 +574,8 @@ async function fetchJsonWithProxyFallback(
   }
   try {
     const proxyRes = await fetch(
-      `/api/tv-proxy?raw=1&url=${encodeURIComponent(targetUrl)}&ref=${encodeURIComponent(referer)}`
+      `/api/tv-proxy?raw=1&url=${encodeURIComponent(targetUrl)}&ref=${encodeURIComponent(referer)}`,
+      { cache: 'no-store' }
     );
     if (proxyRes.ok) {
       return await proxyRes.json();
@@ -447,7 +592,8 @@ async function fetchTextWithProxyFallback(
 ): Promise<string> {
   try {
     const proxyRes = await fetch(
-      `/api/tv-proxy?raw=1&url=${encodeURIComponent(targetUrl)}&ref=${encodeURIComponent(referer)}`
+      `/api/tv-proxy?raw=1&url=${encodeURIComponent(targetUrl)}&ref=${encodeURIComponent(referer)}`,
+      { cache: 'no-store' }
     );
     if (proxyRes.ok) {
       return await proxyRes.text();
@@ -456,7 +602,7 @@ async function fetchTextWithProxyFallback(
     // fallback to direct
   }
   try {
-    const directRes = await fetch(targetUrl);
+    const directRes = await fetch(targetUrl, { cache: 'no-store' });
     if (directRes.ok) {
       return await directRes.text();
     }
@@ -472,11 +618,11 @@ async function fetchFileListXxxSource(
   page: number
 ): Promise<{ items: KlubnichkaVideoCard[]; hasMore: boolean }> {
   try {
-    const sortParam = sort === 'latest' ? 'latest' : 'seeders';
+    const sortParam = !sort || sort === 'latest' ? 'latest' : 'seeders';
     const url = `/api/filelist/catalog?section=xxx&sort=${sortParam}&page=${page}${
       cleanQuery ? `&q=${encodeURIComponent(cleanQuery)}` : ''
     }`;
-    const res = await fetch(url);
+    const res = await fetch(url, { cache: 'no-store' });
     if (!res.ok) return { items: [], hasMore: false };
     const data = await res.json();
     const list: FileListTorrentCard[] = Array.isArray(data?.items) ? data.items : [];
@@ -499,7 +645,7 @@ async function fetchFileListXxxSource(
       sourceKind: 'filelist_xxx',
       flTorrent: tor,
     }));
-    return { items: mapped, hasMore: false };
+    return { items: mapped, hasMore: mapped.length >= 20 };
   } catch {
     return { items: [], hasMore: false };
   }
@@ -512,11 +658,7 @@ async function fetchEpornerSource(
   perPage = 48
 ): Promise<{ items: KlubnichkaVideoCard[]; hasMore: boolean }> {
   try {
-    const apiUrl = `https://www.eporner.com/api/v2/video/search/?query=${encodeURIComponent(
-      effectiveQuery
-    )}&per_page=${perPage}&page=${page}&thumbsize=big&order=${encodeURIComponent(
-      effectiveOrder
-    )}&gay=0&lq=0&format=json`;
+    const apiUrl = buildEpornerCatalogUrl(effectiveQuery, effectiveOrder, page, perPage);
 
     const data = await fetchJsonWithProxyFallback(apiUrl, 'https://www.eporner.com/');
     const rawVideos: any[] = Array.isArray(data?.videos) ? data.videos : [];
@@ -566,78 +708,130 @@ async function fetchEpornerSource(
   }
 }
 
+function parseXVideosHtml(html: string): KlubnichkaVideoCard[] {
+  const blocks = html.split(/<div id="video_/i).slice(1);
+  const items: KlubnichkaVideoCard[] = [];
+
+  for (const b of blocks) {
+    const idMatch = b.match(/data-id="(\d+)"/i);
+    const srcMatch = b.match(/data-src="([^"]+)"/i);
+    const titleMatch =
+      b.match(/class="title"[^>]*>\s*<a[^>]*title="([^"]+)"/i) ||
+      b.match(/title="([^"]+)"/i);
+    if (!idMatch?.[1] || !srcMatch?.[1] || !titleMatch?.[1]) continue;
+
+    const vidId = idMatch[1];
+    const poster = srcMatch[1];
+    const title = cleanKlubnichkaTitle(titleMatch[1]);
+    const durText = (b.match(/<span class="duration">([^<]+)<\/span>/i)?.[1] || '14 min').trim();
+    const hdMark = (b.match(/<span class="video-hd-mark">([^<]+)<\/span>/i)?.[1] || '1080p').trim();
+    const channelName = cleanKlubnichkaTitle(
+      b.match(/<span class="name">([^<]+)<\/span>/i)?.[1] || 'XVideos Studio'
+    );
+    const viewsRaw = (
+      b.match(/([\d.,]+[kKmM]?)\s*<span class="sprfluous">Views/i)?.[1] || '250K'
+    ).toUpperCase();
+
+    items.push({
+      id: `klub_xv_${vidId}`,
+      rawVideoId: `xv_${vidId}`,
+      title,
+      subtitle: `XVideos HD • ${channelName}`,
+      poster,
+      previewThumbs: buildCdnPreviewThumbs(poster),
+      durationText: durText,
+      durationSec: 840,
+      views: 250000,
+      viewsFormatted: `${viewsRaw} viz.`,
+      rating: hdMark === '1440p' || hdMark === '2160p' || hdMark === '4K' ? '4.85' : '4.65',
+      qualityBadge: inferVideoQualityBadge(title, hdMark, `${hdMark} Full HD`),
+      providerBadge: 'XVideos HD',
+      addedDate: '2026',
+      embedUrl: `https://www.xvideos.com/embedframe/${vidId}`,
+      sourceKind: 'stream',
+    });
+  }
+  return items;
+}
+
 async function fetchXVideosSource(
   effectiveQuery: string,
   effectiveOrder: KlubnichkaSortMode,
   page: number
 ): Promise<{ items: KlubnichkaVideoCard[]; hasMore: boolean }> {
   try {
-    const xvSort =
-      effectiveOrder === 'latest'
-        ? 'uploaddate'
-        : effectiveOrder === 'most-popular'
-          ? 'views'
-          : effectiveOrder === 'longest'
-            ? 'length'
-            : 'rating';
-    const xvPage = Math.max(0, page - 1);
-    const searchUrl = `https://www.xvideos.com/?k=${encodeURIComponent(
-      effectiveQuery
-    )}&sort=${xvSort}&quality=hd${xvPage > 0 ? `&p=${xvPage}` : ''}`;
-
-    const html = await fetchTextWithProxyFallback(searchUrl, 'https://www.xvideos.com/');
-    if (!html) return { items: [], hasMore: false };
-
-    const blocks = html.split(/<div id="video_/i).slice(1);
-    const items: KlubnichkaVideoCard[] = [];
-
-    for (const b of blocks) {
-      const idMatch = b.match(/data-id="(\d+)"/i);
-      const srcMatch = b.match(/data-src="([^"]+)"/i);
-      const titleMatch =
-        b.match(/class="title"[^>]*>\s*<a[^>]*title="([^"]+)"/i) ||
-        b.match(/title="([^"]+)"/i);
-      if (!idMatch?.[1] || !srcMatch?.[1] || !titleMatch?.[1]) continue;
-
-      const vidId = idMatch[1];
-      const poster = srcMatch[1];
-      const title = cleanKlubnichkaTitle(titleMatch[1]);
-      const durText = (b.match(/<span class="duration">([^<]+)<\/span>/i)?.[1] || '14 min').trim();
-      const hdMark = (b.match(/<span class="video-hd-mark">([^<]+)<\/span>/i)?.[1] || '1080p').trim();
-      const channelName = cleanKlubnichkaTitle(
-        b.match(/<span class="name">([^<]+)<\/span>/i)?.[1] || 'XVideos Studio'
-      );
-      const viewsRaw = (
-        b.match(/([\d.,]+[kKmM]?)\s*<span class="sprfluous">Views/i)?.[1] || '250K'
-      ).toUpperCase();
-
-      items.push({
-        id: `klub_xv_${vidId}`,
-        rawVideoId: `xv_${vidId}`,
-        title,
-        subtitle: `XVideos HD • ${channelName}`,
-        poster,
-        previewThumbs: buildCdnPreviewThumbs(poster),
-        durationText: durText,
-        durationSec: 840,
-        views: 250000,
-        viewsFormatted: `${viewsRaw} viz.`,
-        rating: hdMark === '1440p' || hdMark === '2160p' || hdMark === '4K' ? '4.85' : '4.65',
-        qualityBadge: inferVideoQualityBadge(title, hdMark, `${hdMark} Full HD`),
-        providerBadge: 'XVideos HD',
-        addedDate: '2026',
-        embedUrl: `https://www.xvideos.com/embedframe/${vidId}`,
-        sourceKind: 'stream',
-      });
+    const candidateUrls = buildXVideosCatalogUrls(effectiveQuery, effectiveOrder, page);
+    let bestItems: KlubnichkaVideoCard[] = [];
+    for (const searchUrl of candidateUrls) {
+      const html = await fetchTextWithProxyFallback(searchUrl, 'https://www.xvideos.com/');
+      if (!html) continue;
+      const parsed = parseXVideosHtml(html);
+      if (parsed.length > bestItems.length) {
+        bestItems = parsed;
+      }
+      if (parsed.length >= 6) break;
     }
 
     return {
-      items,
-      hasMore: items.length >= 12,
+      items: bestItems,
+      hasMore: bestItems.length >= 12,
     };
   } catch {
     return { items: [], hasMore: false };
   }
+}
+
+function parseXnxxHtml(html: string): KlubnichkaVideoCard[] {
+  const blocks = html.split(/<div id="video_/i).slice(1);
+  const items: KlubnichkaVideoCard[] = [];
+
+  for (const b of blocks) {
+    const idMatch = b.match(/data-id="(\d+)"/i);
+    const eidMatch = b.match(/data-eid="([^"]+)"/i);
+    const srcMatch = b.match(/data-src="([^"]+)"/i);
+    const titleMatch =
+      b.match(/<div class="thumb-under">\s*<p>\s*<a[^>]*title="([^"]+)"/i) ||
+      b.match(/title="([^"]+)"/i);
+    if (!idMatch?.[1] || !srcMatch?.[1] || !titleMatch?.[1]) continue;
+
+    const vidId = idMatch[1];
+    const eid = eidMatch?.[1] || '';
+    const poster = srcMatch[1];
+    const title = cleanKlubnichkaTitle(titleMatch[1]);
+    const channelName = cleanKlubnichkaTitle(
+      b.match(/<span class="name">([^<]+)<\/span>/i)?.[1] || 'XNXX Gold Studio'
+    );
+    const viewsRaw = (
+      b.match(/([\d.,]+[kKmM]?)\s*<span class="icon-f icf-eye">/i)?.[1] || '400K'
+    ).toUpperCase();
+    const durText = (
+      b.match(/<\/span><\/span>\s*([0-9]+\s*min|[0-9]+\s*h\s*[0-9]*\s*min)/i)?.[1] ||
+      '15 min'
+    ).trim();
+    const hdMark = (
+      b.match(/<span class="video-hd">[\s\S]*?(\d{3,4}p)/i)?.[1] || '1080p'
+    ).trim();
+
+    items.push({
+      id: `klub_xn_${vidId}`,
+      rawVideoId: `xn_${vidId}_${eid}`,
+      title,
+      subtitle: `XNXX Gold • ${channelName}`,
+      poster,
+      previewThumbs: buildCdnPreviewThumbs(poster),
+      durationText: durText,
+      durationSec: 900,
+      views: 400000,
+      viewsFormatted: `${viewsRaw} viz.`,
+      rating: '4.75',
+      qualityBadge: inferVideoQualityBadge(title, hdMark, `${hdMark} Full HD`),
+      providerBadge: 'XNXX Gold',
+      addedDate: '2026',
+      embedUrl: `https://www.xvideos.com/embedframe/${vidId}`,
+      sourceKind: 'stream',
+    });
+  }
+  return items;
 }
 
 async function fetchXnxxSource(
@@ -646,69 +840,21 @@ async function fetchXnxxSource(
   page: number
 ): Promise<{ items: KlubnichkaVideoCard[]; hasMore: boolean }> {
   try {
-    const xnPage = Math.max(0, page - 1);
-    const slugQuery = encodeURIComponent(effectiveQuery.trim().replace(/\s+/g, '+'));
-    const searchUrl =
-      xnPage > 0
-        ? `https://www.xnxx.com/search/hd-only/${slugQuery}/${xnPage}`
-        : `https://www.xnxx.com/search/hd-only/${slugQuery}`;
-
-    const html = await fetchTextWithProxyFallback(searchUrl, 'https://www.xnxx.com/');
-    if (!html) return { items: [], hasMore: false };
-
-    const blocks = html.split(/<div id="video_/i).slice(1);
-    const items: KlubnichkaVideoCard[] = [];
-
-    for (const b of blocks) {
-      const idMatch = b.match(/data-id="(\d+)"/i);
-      const eidMatch = b.match(/data-eid="([^"]+)"/i);
-      const srcMatch = b.match(/data-src="([^"]+)"/i);
-      const titleMatch =
-        b.match(/<div class="thumb-under">\s*<p>\s*<a[^>]*title="([^"]+)"/i) ||
-        b.match(/title="([^"]+)"/i);
-      if (!idMatch?.[1] || !srcMatch?.[1] || !titleMatch?.[1]) continue;
-
-      const vidId = idMatch[1];
-      const eid = eidMatch?.[1] || '';
-      const poster = srcMatch[1];
-      const title = cleanKlubnichkaTitle(titleMatch[1]);
-      const channelName = cleanKlubnichkaTitle(
-        b.match(/<span class="name">([^<]+)<\/span>/i)?.[1] || 'XNXX Gold Studio'
-      );
-      const viewsRaw = (
-        b.match(/([\d.,]+[kKmM]?)\s*<span class="icon-f icf-eye">/i)?.[1] || '400K'
-      ).toUpperCase();
-      const durText = (
-        b.match(/<\/span><\/span>\s*([0-9]+\s*min|[0-9]+\s*h\s*[0-9]*\s*min)/i)?.[1] ||
-        '15 min'
-      ).trim();
-      const hdMark = (
-        b.match(/<span class="video-hd">[\s\S]*?(\d{3,4}p)/i)?.[1] || '1080p'
-      ).trim();
-
-      items.push({
-        id: `klub_xn_${vidId}`,
-        rawVideoId: `xn_${vidId}_${eid}`,
-        title,
-        subtitle: `XNXX Gold • ${channelName}`,
-        poster,
-        previewThumbs: buildCdnPreviewThumbs(poster),
-        durationText: durText,
-        durationSec: 900,
-        views: 400000,
-        viewsFormatted: `${viewsRaw} viz.`,
-        rating: '4.75',
-        qualityBadge: inferVideoQualityBadge(title, hdMark, `${hdMark} Full HD`),
-        providerBadge: 'XNXX Gold',
-        addedDate: '2026',
-        embedUrl: `https://www.xvideos.com/embedframe/${vidId}`,
-        sourceKind: 'stream',
-      });
+    const candidateUrls = buildXnxxCatalogUrls(effectiveQuery, effectiveOrder, page);
+    let bestItems: KlubnichkaVideoCard[] = [];
+    for (const searchUrl of candidateUrls) {
+      const html = await fetchTextWithProxyFallback(searchUrl, 'https://www.xnxx.com/');
+      if (!html) continue;
+      const parsed = parseXnxxHtml(html);
+      if (parsed.length > bestItems.length) {
+        bestItems = parsed;
+      }
+      if (parsed.length >= 6) break;
     }
 
     return {
-      items,
-      hasMore: items.length >= 12,
+      items: bestItems,
+      hasMore: bestItems.length >= 12,
     };
   } catch {
     return { items: [], hasMore: false };
@@ -732,8 +878,8 @@ export async function fetchKlubnichkaCatalog(options: {
   const catDef =
     KLUBNICHKA_CATEGORIES.find((c) => c.id === category) ||
     KLUBNICHKA_CATEGORIES[0];
-  const effectiveQuery = cleanQuery || catDef.defaultQuery || '4k';
-  const effectiveOrder = sort || catDef.defaultOrder || 'top-weekly';
+  const effectiveQuery = cleanQuery || catDef.defaultQuery || 'all';
+  const effectiveOrder = sort || catDef.defaultOrder || 'latest';
 
   if (source === 'eporner') {
     return fetchEpornerSource(effectiveQuery, effectiveOrder, page, 48);

@@ -28,6 +28,7 @@ export interface AudioZonesClientState {
   coreName: string;
   lanIp: string;
   coreAvailable: boolean;
+  remoteNetwork: boolean;
   airplaySyncAvailable: boolean;
   airplaySyncMemberIds: string[];
   isLoading: boolean;
@@ -35,6 +36,12 @@ export interface AudioZonesClientState {
   zones: AudioZoneInfo[];
   activeZoneId: string;
   lastUpdatedAt: number;
+}
+
+function isTailscaleRemoteHost(): boolean {
+  if (typeof window === 'undefined') return false;
+  const h = window.location.hostname.toLowerCase();
+  return /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(h);
 }
 
 function readStoredZoneId(): string {
@@ -61,6 +68,7 @@ let state: AudioZonesClientState = {
   coreName: 'QNAP Filmio Core',
   lanIp: '',
   coreAvailable: false,
+  remoteNetwork: false,
   airplaySyncAvailable: false,
   airplaySyncMemberIds: [],
   isLoading: false,
@@ -170,6 +178,20 @@ export async function refreshAudioZones(force = false): Promise<AudioZoneInfo[]>
   if (!force && inFlightListPromise) return inFlightListPromise;
 
   const task = (async () => {
+    if (isTailscaleRemoteHost()) {
+      setState({
+        isLoading: false,
+        coreAvailable: false,
+        remoteNetwork: true,
+        airplaySyncAvailable: false,
+        airplaySyncMemberIds: [],
+        zones: [],
+        activeZoneId: LOCAL_AUDIO_ZONE_ID,
+        error: null,
+        lastUpdatedAt: Date.now(),
+      });
+      return [];
+    }
     setState({ isLoading: true, error: null });
     try {
       let url = await resolveZonesEndpoint(
@@ -209,6 +231,7 @@ export async function refreshAudioZones(force = false): Promise<AudioZoneInfo[]>
       }
       const data = (await res.json()) as {
         ok?: boolean;
+        remoteNetwork?: boolean;
         coreName?: string;
         lanIp?: string;
         airplaySyncAvailable?: boolean;
@@ -216,6 +239,22 @@ export async function refreshAudioZones(force = false): Promise<AudioZoneInfo[]>
         zones?: AudioZoneInfo[];
         error?: string;
       };
+      if (data.remoteNetwork) {
+        setState({
+          coreAvailable: false,
+          remoteNetwork: true,
+          coreName: data.coreName || 'QNAP Filmio Core',
+          lanIp: '',
+          airplaySyncAvailable: false,
+          airplaySyncMemberIds: [],
+          zones: [],
+          activeZoneId: LOCAL_AUDIO_ZONE_ID,
+          isLoading: false,
+          error: null,
+          lastUpdatedAt: Date.now(),
+        });
+        return [];
+      }
       if (!data.ok || !Array.isArray(data.zones)) {
         throw new Error(data.error || 'Răspuns invalid de la QNAP Audio Core');
       }
@@ -242,6 +281,7 @@ export async function refreshAudioZones(force = false): Promise<AudioZoneInfo[]>
 
       setState({
         coreAvailable: true,
+        remoteNetwork: false,
         coreName: data.coreName || 'QNAP Filmio Core',
         lanIp: data.lanIp || '',
         airplaySyncAvailable: syncAvail,

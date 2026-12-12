@@ -945,6 +945,124 @@ function tvStreamProxyPlugin(): Plugin {
         res.end(JSON.stringify(localSaved));
       });
 
+      const inMemoryRemovedWishlistByProf: Record<string, Record<string, number>> = {};
+
+      const getTvWishlistFileForProfile = (profileId: string) => {
+        const cleanId = (profileId || 'p1').replace(/[^a-zA-Z0-9_-]/g, '') || 'p1';
+        return path.resolve(__dirname, `.tv-wishlist-${cleanId}.json`);
+      };
+
+      server.middlewares.use('/api/tv-wishlist', (req, res) => {
+        res.setHeader('Access-Control-Allow-Origin', '*');
+        res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+        res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Removed-Vod-Ids');
+        res.setHeader('Access-Control-Expose-Headers', 'X-Server-Removed-Vod-Ids');
+        if (req.method === 'OPTIONS') {
+          res.writeHead(204);
+          res.end();
+          return;
+        }
+        const reqUrl = new URL(req.url || '', 'http://localhost');
+        const profileId = reqUrl.searchParams.get('profileId') || 'p1';
+        const targetWishlistFile = getTvWishlistFileForProfile(profileId);
+        if (!inMemoryRemovedWishlistByProf[profileId]) {
+          inMemoryRemovedWishlistByProf[profileId] = {};
+        }
+
+        const readDiskWishlist = (): unknown[] => {
+          try {
+            if (fs.existsSync(targetWishlistFile)) {
+              const parsed = JSON.parse(fs.readFileSync(targetWishlistFile, 'utf-8'));
+              return Array.isArray(parsed) ? parsed : [];
+            }
+          } catch {
+            // ignore
+          }
+          return [];
+        };
+
+        if (req.method === 'POST') {
+          let body = '';
+          req.on('data', (chunk) => {
+            body += chunk;
+          });
+          req.on('end', () => {
+            lanCloudGetCache.delete(`wishlist:${profileId}`);
+            const removedMap = inMemoryRemovedWishlistByProf[profileId];
+            let incomingRemovedHeader = '{}';
+            try {
+              const rawRem = String(req.headers['x-removed-vod-ids'] || '{}');
+              const parsedRem = JSON.parse(rawRem);
+              if (parsedRem && typeof parsedRem === 'object') {
+                for (const [rid, rts] of Object.entries(parsedRem)) {
+                  const tsNum = Number(rts) || 0;
+                  if (rid && tsNum > (removedMap[rid] || 0)) {
+                    removedMap[rid] = tsNum;
+                  }
+                }
+              }
+              incomingRemovedHeader = JSON.stringify(removedMap);
+            } catch {
+              // ignore
+            }
+            try {
+              const incoming = JSON.parse(body || '[]');
+              if (Array.isArray(incoming)) {
+                for (const it of incoming) {
+                  if (it && it.id && removedMap[it.id]) {
+                    const incTs = Number(it.savedAt) || 0;
+                    if (incTs > removedMap[it.id]) {
+                      delete removedMap[it.id];
+                    }
+                  }
+                }
+                const filtered = incoming.filter((it: any) => {
+                  if (!it || !it.id) return false;
+                  const remTs = Number(removedMap[it.id]) || 0;
+                  const savedTs = Number(it.savedAt) || 1;
+                  return remTs === 0 || savedTs > remTs;
+                });
+                incomingRemovedHeader = JSON.stringify(removedMap);
+                writeFileAtomicSync(targetWishlistFile, JSON.stringify(filtered));
+                fetch(
+                  `https://filmio.my/api/tv-wishlist?profileId=${encodeURIComponent(
+                    profileId
+                  )}`,
+                  {
+                    method: 'POST',
+                    headers: {
+                      'Content-Type': 'application/json',
+                      'X-Removed-Vod-Ids': incomingRemovedHeader,
+                    },
+                    body: JSON.stringify(filtered),
+                  }
+                ).catch(() => { });
+              }
+            } catch {
+              // ignore
+            }
+            res.setHeader('X-Server-Removed-Vod-Ids', incomingRemovedHeader);
+            res.writeHead(200, {
+              'Content-Type': 'application/json; charset=utf-8',
+              'Cache-Control': 'no-cache, no-store',
+            });
+            res.end(JSON.stringify(readDiskWishlist()));
+          });
+          return;
+        }
+
+        const localWishlist = readDiskWishlist();
+        res.setHeader(
+          'X-Server-Removed-Vod-Ids',
+          JSON.stringify(inMemoryRemovedWishlistByProf[profileId] || {})
+        );
+        res.writeHead(200, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': 'no-cache, no-store',
+        });
+        res.end(JSON.stringify(localWishlist));
+      });
+
       const getTvRadioFavsFileForProfile = (profileId: string) => {
         const cleanId =
           (profileId || 'p1').replace(/[^a-zA-Z0-9_-]/g, '') || 'p1';

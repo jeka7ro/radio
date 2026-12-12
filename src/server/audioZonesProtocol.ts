@@ -677,3 +677,57 @@ export function buildAirPlaySyncSignalPath(
     ],
   };
 }
+
+export function normalizeClientIp(raw: string | undefined | null): string {
+  const first = String(raw || '').split(',')[0].trim();
+  if (!first) return '';
+  return first.replace(/^::ffff:/i, '');
+}
+
+/**
+ * Determines whether an HTTP request originates from the SAME physical Home LAN as QNAP
+ * (where Sonos & Devialet Phantom speakers live), strictly blocking Office Wi-Fi, 4G/5G,
+ * Tailscale VPN (100.64.0.0/10), and foreign subnets from listing or playing on home speakers.
+ */
+export function isClientOnHomeAudioLan(params: {
+  socketRemoteAddress?: string | null;
+  cfConnectingIp?: string | null;
+  xForwardedFor?: string | null;
+  cfRay?: string | null;
+  qnapLanIp: string;
+  qnapPublicWanIp?: string | null;
+}): boolean {
+  const qnapLan = normalizeClientIp(params.qnapLanIp);
+  const qnapWan = normalizeClientIp(params.qnapPublicWanIp);
+  const lanPrefix = /^\d+\.\d+\.\d+\./.exec(qnapLan)?.[0] || '';
+
+  const cfIp = normalizeClientIp(params.cfConnectingIp);
+  const xffIp = normalizeClientIp(params.xForwardedFor);
+  const sockIp = normalizeClientIp(params.socketRemoteAddress);
+  const isProxiedByTunnel = Boolean(cfIp || params.cfRay || xffIp);
+
+  const effectiveIp = cfIp || xffIp || sockIp;
+  if (!effectiveIp) return false;
+
+  // Tailscale CGNAT (100.64.0.0/10) is ALWAYS a remote VPN hop, never the home speaker LAN
+  if (/^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(effectiveIp)) {
+    return false;
+  }
+
+  // Direct unproxied connection on QNAP loopback or exact same /24 Home LAN subnet (e.g. 192.168.2.x)
+  if (!isProxiedByTunnel) {
+    if (effectiveIp === '127.0.0.1' || effectiveIp === '::1') return true;
+    if (lanPrefix && effectiveIp.startsWith(lanPrefix)) return true;
+  }
+
+  // Proxied / Hairpin connection (`https://filmio.my` -> `stream.filmio.my` / Cloudflare Tunnel):
+  // ONLY allow when the real external IP matches QNAP's own Home WAN IP (or router hairpin LAN IP).
+  if (lanPrefix && effectiveIp.startsWith(lanPrefix)) {
+    return true;
+  }
+  if (qnapWan && effectiveIp === qnapWan) {
+    return true;
+  }
+
+  return false;
+}

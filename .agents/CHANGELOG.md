@@ -6,6 +6,109 @@ Acest fișier ține evidența tuturor modificărilor făcute în proiect, indife
 
 ---
 
+### 2026-12-11 22:28 — **Klubnichka 18+: conținut proaspăt zilnic din toate sursele + reîmprospătare „Conținut nou” + expirare automată cache** (`klubnichkaService.ts`, `SmartTvKlubnichkaSection.tsx`, `FilmioRemoteView.tsx`, `klubnichkaService.test.ts`)
+- **Autor:** Antigravity
+- **Ce:**
+  - Rezolvat cauza rădăcină din [klubnichkaService.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/services/klubnichkaService.ts): interogările multi-cuvânt restrictive (ex. `4k 1080p`, `vixen deeper tushy brazzers blacked`, `erotic movie full film...`) returnau 0 rezultate sau clipuri statice din 2024 pe Eporner, XVideos nu folosea feed-ul zilnic `/new/{page}` / `datef=week`, iar XNXX ignora complet parametrul `effectiveOrder`.
+  - Schimbat landing-ul implicit pe **Noi Azi (4K & HD)** (`latest_hd`, sortare `latest`), care combină zilnic 3 feed-uri distincte și proaspete: Eporner `query=all&order=latest`, XVideos `/new/{page}` și XNXX `/todays-selection`, plus filtre de recență (`datef=week`/`month`, `/search/date/hd-only/...`, `/search/week/hd-only/...`) pe toate categoriile, `cache: 'no-store'` și decodare completă a entităților HTML.
+  - Adăugat expirare automată cache (TTL 10 min) în [SmartTvKlubnichkaSection.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/components/tv/SmartTvKlubnichkaSection.tsx) și buton dedicat **„Conținut nou”** (`RefreshCw`) atât pe TV/Desktop, cât și în `/remote` ([FilmioRemoteView.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/FilmioRemoteView.tsx)) pentru a aduce instant un lot proaspăt de videoclipuri.
+  - Adăugat 5 teste unitare noi în [klubnichkaService.test.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/tests/klubnichkaService.test.ts).
+- **De ce:** Utilizatorul a semnalat că în Klubnichka apărea mereu același conținut vechi.
+- **Fișiere:** `src/services/klubnichkaService.ts`, `src/components/tv/SmartTvKlubnichkaSection.tsx`, `src/views/FilmioRemoteView.tsx`, `tests/klubnichkaService.test.ts`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-11 18:52 — **Player VOD: eliminat butonul „De la 00:00” din bara de sus** (`SmartTvLampaViewCore.tsx`)
+- **Autor:** Antigravity
+- **Ce:** Eliminat complet butonul albastru `De la 00:00` (`pendingResumePromptSec > 10`) din colțul dreapta-sus al barei `[data-vod-top-bar="true"]` din [SmartTvLampaViewCore.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/SmartTvLampaViewCore.tsx), păstrând curat sus în dreapta doar temperatura locală (`HeaderWeatherWidget variant="player"`) și ora locală (`clockText`).
+- **De ce:** Utilizatorul a cerut explicit eliminarea butonului „De la început / De la 00:00” din partea de sus a playerului video.
+- **Fișiere:** `src/views/SmartTvLampaViewCore.tsx`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-11 18:36 — **Player VOD: afișare temperatură locală (+ ora curentă) în colțul dreapta-sus al ecranului de redare** (`HeaderWeatherWidget.tsx`, `SmartTvLampaViewCore.tsx`)
+- **Autor:** Antigravity
+- **Ce:** Adăugat varianta `variant="player"` (stil Apple Liquid Glass `apple-vod-liquid-dock`) în [HeaderWeatherWidget.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/components/tv/HeaderWeatherWidget.tsx) și randată în colțul dreapta-sus din `[data-vod-top-bar="true"]` al playerului video alături de ora locală (`clockText`), vizibilă odată cu HUD-ul playerului pe toate ecranele (LG TV, Desktop, iPad, iPhone).
+- **De ce:** Utilizatorul a cerut (cu screenshot din playerul video) afișarea temperaturii locale sus în dreapta ecranului de redare.
+- **Fișiere:** `src/components/tv/HeaderWeatherWidget.tsx`, `src/views/SmartTvLampaViewCore.tsx`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-11 18:30 — **Card serial: butonul „Marchează văzut” (`✓`) bifează strict sezonul curent, nu tot serialul** (`SmartTvLampaViewCore.tsx`)
+- **Autor:** Antigravity
+- **Ce:** Schimbat butonul `data-vod-watched-btn="true"` de pe cardul serialelor să folosească `handleToggleSeasonWatched(activeVodItem, selectedSeason)` și să reflecte starea de vizionare strict pe `Sezonul ${selectedSeason}` (lăsând toate celelalte sezoane neatinse), plus adăugat toast de confirmare per sezon (`Sezonul X marcat văzut ✓`).
+- **De ce:** Utilizatorul a semnalat că butonul „Marchează văzut” bifa toate sezoanele laolaltă în loc să marcheze doar sezonul selectat.
+- **Fișiere:** `src/views/SmartTvLampaViewCore.tsx`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-11 18:24 — **Pagină nouă „Recomandări / What to Watch” în Sidebar (Cele mai vizionate Filme & Seriale separate, cu note IMDb / KP live, separate Străine & Rusești)** (`recommendationsEngine.ts`, `SmartTvRecommendationsSection.tsx`, `SmartTvLampaViewCore.tsx`, `smartTvLampaHelpers.ts`, `recommendationsEngine.test.ts`)
+- **Autor:** Antigravity
+- **Ce:**
+  - Adăugat secțiunea nouă **Recomandări** (`What to Watch` / `Что посмотреть`, iconiță `Compass`) direct în sidebar sub `Acasă`.
+  - Creat motorul pur [recommendationsEngine.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/utils/recommendationsEngine.ts) și componenta dedicată [SmartTvRecommendationsSection.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/components/tv/SmartTvRecommendationsSection.tsx):
+    - **Separare strictă pe origine**: tab dedicat **`Străine (Internaționale)`** (live din Cinemeta global most-watched + IMDb top rated, filtrând exclusiv titluri cu note IMDb reale) și tab dedicat **`Rusești`** (live din Kinopoisk cele mai votate/vizionate filme și seriale rusești cu note reale IMDb + Kinopoisk).
+    - **Separare clară Filme & Seriale**: rafturi distincte **Top Filme** și **Top Seriale** (plus comutator `Filme & Seriale` / `Doar Filme` / `Doar Seriale`), sortare `Cele mai vizionate` / `Top Note IMDb` / `Noi & Populare (2024–2026)`, badge-uri de clasament `#1, #2, #3…`, comutator `Ascunde văzute`, cache 15 min + buton manual `Actualizează` și acțiuni rapide `Favorite` / `Dorințe` / `Văzut` direct pe card.
+  - Adăugat 3 teste unitare în `tests/recommendationsEngine.test.ts`.
+- **De ce:** Utilizatorul a cerut o pagină nouă în sidebar („What to Watch / Recomandări”) cu cele mai vizionate filme și seriale separate, clasate pe baza ratingurilor online cu note IMDb, separat pentru Străine și separat pentru Rusești.
+- **Fișiere:** `src/utils/recommendationsEngine.ts`, `src/components/tv/SmartTvRecommendationsSection.tsx`, `src/views/SmartTvLampaViewCore.tsx`, `src/views/smartTvLampaHelpers.ts`, `tests/recommendationsEngine.test.ts`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-11 18:16 — **Player Trailere Cinema HD (fix YouTube Eroare 153 + redare nativă 1080p MP4 via QNAP) & buton Back coborât ușor pe LG Smart TV** (`SmartTvLampaViewCore.tsx`, `SmartTvDrawersAndModals.tsx`, `smartTvLampaHelpers.ts`, `index.css`)
+- **Autor:** Antigravity
+- **Ce:**
+  - **Trailer HD nativ + eliminat YouTube Eroare 153**:
+    - `handleOpenTrailer` populează acum `streamUrl` direct prin `/api/youtube/stream?id=...` (via QNAP LAN / `stream.filmio.my` — 1080p MP4 nativ fără reclame și fără blocaje embed), deduplică după `ytId`, curăță etichetele duplicat (ex. `The Dog Stars` × 3 → `Trailer Oficial`, `Trailer 2`, `Trailer 3`) și înlocuiește vechiul fallback mort `embed?listType=search` cu căutare reală prin `/api/youtube/search`.
+    - `SmartTvDrawersAndModals.tsx`: redesign curat Apple TV+ Obsidian/Glass cu auto-ascundere HUD în timpul redării native, eliminat săgeata dublă `← ← Înapoi la Film`, adăugat watchdog automat 12s spre fallback `youtube-nocookie.com` **cu `referrerPolicy="strict-origin-when-cross-origin"`** (eliminând definitiv Eroarea 153 cauzată de `<meta name="referrer" content="no-referrer" />`), plus toggle manual `Nativ HD / YouTube`.
+  - **Buton Back coborât puțin pe LG Smart TV (`html.smart-tv-mode`)**: adăugat spațiere superioară discretă pe header (`+14px`), bara playerului VOD (`top: 38px`) și bara trailerului (`padding-top: 38px`) exclusiv în modul Smart TV.
+- **De ce:** Utilizatorul a raportat Eroarea 153 pe trailere + aspectul slab al playerului de trailer (cu screenshot `The Dog Stars`) și a cerut coborârea ușoară a butonului Back pe LG TV.
+- **Fișiere:** `src/views/smartTvLampaHelpers.ts`, `src/views/SmartTvLampaViewCore.tsx`, `src/components/tv/SmartTvDrawersAndModals.tsx`, `src/index.css`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-11 18:02 — **Card film: buton „Marchează văzut” compact, doar cu iconiță** (`SmartTvLampaViewCore.tsx`)
+- **Autor:** Antigravity
+- **Ce:** Eliminat textul din butonul `data-vod-watched-btn="true"` din cardul filmului/serialului, transformându-l într-un buton rotund doar cu iconița `CheckCircle2` (`h-9 w-9 sm:h-11 sm:w-12`), aliniat identic cu butoanele `Favorite`, `Dorințe` și `Subtitrări`, păstrând tooltip-ul `title` și `aria-label`.
+- **De ce:** Utilizatorul a cerut explicit eliminarea textului din butonul „Marchează ca văzut”.
+- **Fișiere:** `src/views/SmartTvLampaViewCore.tsx`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-11 17:58 — **Filmio: Resetare automată text la revenirea în Căutare + Listă „Dorințe” (De văzut mai târziu) în Card Film, Postere și Sidebar** (`SmartTvLampaViewCore.tsx`, `SmartTvCatalogSections.tsx`, `smartTvLampaHelpers.ts`, `tv-sync.mjs`, `netlify.toml`, `vite.config.ts`, `tvWishlistSync.test.ts`)
+- **Autor:** Antigravity
+- **Ce:**
+  - **Căutare curată la revenire**: `searchQuery` și `searchResults` se șterg automat când părăsești secțiunea `Căutare`, când apeși iconița `🔍` / `Căutare` din sidebar sau când te întorci în `Căutare` după ce ai deschis/închis un card de film (eliminând lipirea textului vechi precum `Zendayamosqu`), păstrând intactă comanda `onRemoteSearchText` din `/remote`.
+  - **Dorințe („De văzut mai târziu” / Watchlist)** izolat complet pe `profileId` și separat de `Favorite`:
+    - Adăugat buton dedicat `Dorințe` (`ListPlus` / `ListChecks` în Warm Gold `#E2BE74` când este activ) direct lângă iconița `Favorite` în cardul filmului/serialului (`data-vod-wishlist-btn="true"`) și pe posterele din Home/Catalog (`data-wishlist-btn="true"`).
+    - Adăugat intrarea **Dorințe** în sidebar (sub `Favorite`, cu badge de numărare) și secțiunea dedicată `section === 'wishlist'` cu filtrare `Toate / Filme / Seriale`, click direct pe card pentru redare și ștergere rapidă dintr-o atingere.
+    - Adăugat sincronizare multi-dispozitiv și persistență locală/cloud `/api/tv-wishlist` (Netlify Blobs `wishlist_v1_${profileId}` cu write-dedupe + tombstones `X-Removed-Vod-Ids`, Vite dev `.tv-wishlist-${profileId}.json`, `localStorage` per profil).
+  - Adăugat test unitar în `tests/tvWishlistSync.test.ts`.
+- **De ce:** Utilizatorul a cerut curățarea automată a textului vechi la revenirea în Căutare (screenshot `Zendayamosqu`) și adăugarea listei „Dorințe” („De văzut mai târziu”) lângă Favorite pe cardul filmului și în sidebar.
+- **Fișiere:** `src/views/SmartTvLampaViewCore.tsx`, `src/components/tv/SmartTvCatalogSections.tsx`, `src/views/smartTvLampaHelpers.ts`, `netlify/functions/tv-sync.mjs`, `netlify.toml`, `vite.config.ts`, `tests/tvWishlistSync.test.ts`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-11 14:38 — **Filmio Remote (`/remote`): Mutat mini-playerul persistent SUS (sticky sub bara de căutare) în modul restrâns al ferestrei** (`FilmioRemoteView.tsx`)
+- **Autor:** Antigravity
+- **Ce:** Mutat bara persistentă `Now Playing` (`data-remote-narrow-now-playing="true"`) din zona de jos (deasupra tab-urilor) direct **sus în `<header>` (`sticky top-0`)**, sub bara de căutare, în modul restrâns/mobil (`< lg`), eliberând zona posterelor de jos și adăugând buton direct `Post următor` pentru Radio.
+- **De ce:** Utilizatorul a cerut explicit (cu screenshot) ca playerul din modul restrâns să stea sus, nu jos.
+- **Fișiere:** `src/views/FilmioRemoteView.tsx`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-11 11:32 — **Izolare strictă Home-LAN pentru Surse Audio (Sonos / Devialet ascunse și blocate automat din altă rețea / birou / 4G / Tailscale)** (`audioZonesProtocol.ts`, `audioZonesServer.ts`, `audioZonesClient.ts`, `AudioZonesDrawer.tsx`, `FilmioRemoteView.tsx`, `RemoteFullPlayerModal.tsx`, `audioZonesProtocol.test.ts`)
+- **Autor:** Antigravity
+- **Ce:**
+  - Adăugat funcția pură `isClientOnHomeAudioLan()` în [audioZonesProtocol.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/server/audioZonesProtocol.ts) și aplicată direct pe serverul QNAP în [audioZonesServer.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/server/audioZonesServer.ts): expune boxele de acasă (Sonos / Devialet Phantom) **EXCLUSIV** când cererea vine din același `/24` LAN cu QNAP (`192.168.2.x`) sau prin hairpin/Cloudflare cu IP public identic cu WAN-ul de acasă (`82.76.123.80`).
+  - Pentru orice cerere din altă rețea (birou, 4G/5G, Tailscale `100.x.x.x`, altă subrețea VPN): `GET /api/audio-zones/list` și `/state` returnează instant `zones: [], remoteNetwork: true`, iar toate rutele de control (`POST /play`, `/transport`, `/volume`, `/group`, etc.) sunt blocate cu **HTTP `403`**.
+  - Actualizat [audioZonesClient.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/services/audioZonesClient.ts), [AudioZonesDrawer.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/components/hifi/AudioZonesDrawer.tsx), [FilmioRemoteView.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/FilmioRemoteView.tsx) și [RemoteFullPlayerModal.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/components/remote/RemoteFullPlayerModal.tsx) să ascundă complet boxele Sonos/Phantom, tab-ul `Surse Audio`, butonul `Boxe` și `Redă Radio pe` când utilizatorul este pe o rețea externă (`remoteNetwork: true`), rămânând doar `Acest dispozitiv` / sursele active.
+  - Adăugat test unitar cu 8 scenarii reale în `tests/audioZonesProtocol.test.ts`.
+- **De ce:** Utilizatorul a semnalat că pe `https://filmio.my` de la birou (altă rețea fără Sonos/Phantom) încă apăreau boxele audio de acasă venite prin QNAP bridge.
+- **Fișiere:** `src/server/audioZonesProtocol.ts`, `src/server/audioZonesServer.ts`, `src/services/audioZonesClient.ts`, `src/components/hifi/AudioZonesDrawer.tsx`, `src/views/FilmioRemoteView.tsx`, `src/components/remote/RemoteFullPlayerModal.tsx`, `tests/audioZonesProtocol.test.ts`, `.agents/CHANGELOG.md`
+
+---
+
 ### 2026-12-11 11:25 — **Curățare selector surse `/remote`: eliminate mesajele „TV nu este deschis” și butoanele offline redundante** (`FilmioRemoteView.tsx`)
 - **Autor:** Antigravity
 - **Ce:** Eliminat caseta cu textul „TV-ul (LG Smart TV) nu este deschis acum...”, textul descriptiv lung din starea goală și butoanele punctate `TV · Offline` / `Laptop · Offline`; bara rapidă de comutare apare curat doar când există 2+ dispozitive active simultan.

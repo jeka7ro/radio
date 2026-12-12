@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import http from 'node:http';
 import dgram from 'node:dgram';
+import dns from 'node:dns';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -21,6 +22,7 @@ import {
   computeAirPlaySyncGroupMutation,
   extractSoapTagValue,
   formatHhMmSs,
+  isClientOnHomeAudioLan,
   isHlsRadioStreamUrl,
   isValidPrivateLanIpv4,
   parseHhMmSs,
@@ -2067,6 +2069,99 @@ function sendJson(res: ServerResponse, status: number, payload: unknown): void {
   res.end(JSON.stringify(payload));
 }
 
+const HOME_WAN_IP_TTL_MS = 15 * 60 * 1000;
+let cachedHomeWanIp = '';
+let cachedHomeWanIpAt = 0;
+let inFlightHomeWanLookup: Promise<string> | null = null;
+
+async function getCachedHomeWanIp(): Promise<string> {
+  const now = Date.now();
+  if (cachedHomeWanIp && now - cachedHomeWanIpAt < HOME_WAN_IP_TTL_MS) {
+    return cachedHomeWanIp;
+  }
+  if (inFlightHomeWanLookup) return inFlightHomeWanLookup;
+
+  inFlightHomeWanLookup = (async () => {
+    const envWan = String(process.env.FILMIO_HOME_WAN_IP || '').trim();
+    if (/^\d+\.\d+\.\d+\.\d+$/.test(envWan)) {
+      cachedHomeWanIp = envWan;
+      cachedHomeWanIpAt = Date.now();
+      return cachedHomeWanIp;
+    }
+    try {
+      const res = await fetch('https://api.ipify.org', {
+        signal: AbortSignal.timeout(3500),
+      });
+      if (res.ok) {
+        const ip = (await res.text()).trim();
+        if (/^\d+\.\d+\.\d+\.\d+$/.test(ip)) {
+          cachedHomeWanIp = ip;
+          cachedHomeWanIpAt = Date.now();
+          return cachedHomeWanIp;
+        }
+      }
+    } catch {
+      // fall back to DDNS lookup below
+    }
+    try {
+      const ddnsHost = (process.env.FILMIO_HOME_DDNS_HOST || 'stream.filmio.my').trim();
+      const addrs = await dns.promises.resolve4(ddnsHost);
+      if (addrs && addrs[0] && /^\d+\.\d+\.\d+\.\d+$/.test(addrs[0])) {
+        cachedHomeWanIp = addrs[0];
+        cachedHomeWanIpAt = Date.now();
+        return cachedHomeWanIp;
+      }
+    } catch {
+      // fail closed if WAN IP cannot be verified
+    }
+    return cachedHomeWanIp;
+  })().finally(() => {
+    inFlightHomeWanLookup = null;
+  });
+
+  return inFlightHomeWanLookup;
+}
+
+async function isRequestFromHomeAudioLan(req: IncomingMessage): Promise<boolean> {
+  const qnapLanIp = getLanIpv4Address();
+  const cfConnectingIp =
+    typeof req.headers['cf-connecting-ip'] === 'string'
+      ? req.headers['cf-connecting-ip']
+      : undefined;
+  const xForwardedFor =
+    typeof req.headers['x-forwarded-for'] === 'string'
+      ? req.headers['x-forwarded-for']
+      : undefined;
+  const cfRay =
+    typeof req.headers['cf-ray'] === 'string' ? req.headers['cf-ray'] : undefined;
+  const socketRemoteAddress = req.socket?.remoteAddress || '';
+
+  // Fast-path: direct unproxied Home LAN connection (zero external lookup needed)
+  if (
+    isClientOnHomeAudioLan({
+      socketRemoteAddress,
+      cfConnectingIp,
+      xForwardedFor,
+      cfRay,
+      qnapLanIp,
+      qnapPublicWanIp: cachedHomeWanIp,
+    })
+  ) {
+    return true;
+  }
+
+  // Proxied / WAN hairpin path: verify against QNAP's own public Home WAN IP
+  const qnapPublicWanIp = await getCachedHomeWanIp();
+  return isClientOnHomeAudioLan({
+    socketRemoteAddress,
+    cfConnectingIp,
+    xForwardedFor,
+    cfRay,
+    qnapLanIp,
+    qnapPublicWanIp,
+  });
+}
+
 export async function handleAudioZonesRequest(
   req: IncomingMessage,
   res: ServerResponse
@@ -2088,6 +2183,43 @@ export async function handleAudioZonesRequest(
     );
     if (streamMatch && (req.method === 'GET' || req.method === 'HEAD')) {
       return await handleZoneStreamServing(req, res, streamMatch[1]);
+    }
+
+    // Home-LAN isolation guard: NEVER expose or allow controlling home Sonos/Devialet speakers
+    // when the client is on another network (office Wi-Fi, 4G/5G, Tailscale VPN, foreign WAN IP)!
+    const onHomeLan = await isRequestFromHomeAudioLan(req);
+    if (!onHomeLan) {
+      if (pathname === '/api/audio-zones/list' && req.method === 'GET') {
+        sendJson(res, 200, {
+          ok: true,
+          remoteNetwork: true,
+          coreName: process.env.FILMIO_NODE_NAME || 'QNAP Filmio Core',
+          lanIp: '',
+          port: 0,
+          airplaySyncAvailable: false,
+          airplaySyncMemberIds: [],
+          zones: [],
+          scannedAt: Date.now(),
+        });
+        return true;
+      }
+      if (pathname === '/api/audio-zones/state' && req.method === 'GET') {
+        sendJson(res, 200, {
+          ok: true,
+          remoteNetwork: true,
+          zones: [],
+          zone: null,
+          coordinator: null,
+          queue: [],
+        });
+        return true;
+      }
+      sendJson(res, 403, {
+        ok: false,
+        remoteNetwork: true,
+        error: 'Boxele de acasă (Sonos / Devialet) nu sunt disponibile din altă rețea.',
+      });
+      return true;
     }
 
     // 2. Discover & list all hardware zones

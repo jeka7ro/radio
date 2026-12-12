@@ -146,6 +146,71 @@ export const SmartTvDrawersAndModals: React.FC<any> = ({
 }) => {
   const modalBackTouchRef = React.useRef<{ x: number; y: number } | null>(null);
   const lastModalBackAtRef = React.useRef<number>(0);
+  const [trailerFallbackKeys, setTrailerFallbackKeys] = React.useState<Record<string, boolean>>({});
+  const [trailerVideoReady, setTrailerVideoReady] = React.useState<boolean>(false);
+  const [trailerHudVisible, setTrailerHudVisible] = React.useState<boolean>(true);
+  const [trailerHudPing, setTrailerHudPing] = React.useState<number>(0);
+
+  const activeTrailerItem: TrailerItem | undefined = trailerList?.[activeTrailerIdx];
+  const activeTrailerKey = activeTrailerItem ? `${activeTrailerItem.id}_${activeTrailerIdx}` : '';
+  const useTrailerIframe = Boolean(
+    activeTrailerItem &&
+      (!activeTrailerItem.streamUrl || trailerFallbackKeys[activeTrailerKey])
+  );
+
+  React.useEffect(() => {
+    if (!isTrailerModalOpen) {
+      setTrailerFallbackKeys({});
+      setTrailerVideoReady(false);
+      setTrailerHudVisible(true);
+      return;
+    }
+    setTrailerVideoReady(false);
+    setTrailerHudVisible(true);
+  }, [isTrailerModalOpen, activeTrailerIdx]);
+
+  // Stall watchdog: if native 1080p MP4 stream doesn't deliver metadata within 12s, seamlessly switch to fixed YouTube embed
+  React.useEffect(() => {
+    if (
+      !isTrailerModalOpen ||
+      isLoadingTrailer ||
+      !activeTrailerItem?.streamUrl ||
+      useTrailerIframe ||
+      trailerVideoReady
+    ) {
+      return;
+    }
+    const targetKey = activeTrailerKey;
+    const timer = window.setTimeout(() => {
+      setTrailerFallbackKeys((prev) =>
+        prev[targetKey] ? prev : { ...prev, [targetKey]: true }
+      );
+    }, 12000);
+    return () => window.clearTimeout(timer);
+  }, [
+    isTrailerModalOpen,
+    isLoadingTrailer,
+    activeTrailerItem?.streamUrl,
+    activeTrailerKey,
+    useTrailerIframe,
+    trailerVideoReady,
+  ]);
+
+  // Auto-hide cinema HUD 3.5s after native MP4 trailer starts playing; reappear instantly on user activity
+  React.useEffect(() => {
+    if (!isTrailerModalOpen || !trailerVideoReady || useTrailerIframe) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setTrailerHudVisible(false);
+    }, 3500);
+    return () => window.clearTimeout(timer);
+  }, [isTrailerModalOpen, trailerVideoReady, useTrailerIframe, trailerHudPing]);
+
+  const wakeTrailerHud = () => {
+    setTrailerHudVisible(true);
+    setTrailerHudPing((n) => n + 1);
+  };
 
   const runDeduplicatedBack = (fn: () => void) => {
     const now = Date.now();
@@ -2095,21 +2160,29 @@ export const SmartTvDrawersAndModals: React.FC<any> = ({
       {/* Live HLS TV Video Player Modal (when a TV channel is clicked outside the dedicated TV Online section) */}
       {section !== 'tv' && <TvPlayerModal isSmartTvFullMode />}
 
-{/* LAMPA FULLSCREEN TRAILER PLAYER (EDGE-TO-EDGE 100% CINEMA DISPLAY) */}
+{/* CINEMA FULLSCREEN TRAILER PLAYER (Native 1080p MP4 via QNAP + Referrer-Safe YouTube Fallback) */}
       {isTrailerModalOpen && activeVodItem && (
         <div
           data-trailer-fullscreen-box="true"
-          className="fixed inset-0 w-full h-[100vh] z-[260] bg-black flex flex-col overflow-hidden select-none"
+          className="fixed inset-0 w-full h-[100dvh] z-[260] bg-[#06070A] flex flex-col overflow-hidden select-none"
+          onMouseMove={wakeTrailerHud}
+          onTouchStart={wakeTrailerHud}
+          onKeyDown={wakeTrailerHud}
           onClick={() => setIsTrailerModalOpen(false)}
         >
-          {/* Floating Cinema Top HUD */}
+          {/* Floating Apple TV+ Cinema Top HUD (auto-hides gracefully while native video plays) */}
           <div
+            data-trailer-top-bar="true"
             style={{
               paddingTop: 'max(1rem, calc(var(--safe-top, env(safe-area-inset-top, 0px)) + 0.5rem))',
               paddingLeft: 'max(1.25rem, var(--safe-left, env(safe-area-inset-left, 0px)))',
               paddingRight: 'max(1.25rem, var(--safe-right, env(safe-area-inset-right, 0px)))',
             }}
-            className="absolute top-0 inset-x-0 z-30 flex flex-wrap items-center justify-between gap-3 px-5 py-4 bg-gradient-to-b from-black/95 via-black/60 to-transparent pointer-events-auto"
+            className={`absolute top-0 inset-x-0 z-30 flex flex-wrap items-center justify-between gap-3 px-5 pb-6 bg-gradient-to-b from-black/95 via-black/65 to-transparent transition-opacity duration-300 ${
+              trailerHudVisible || useTrailerIframe || isLoadingTrailer
+                ? 'opacity-100 pointer-events-auto'
+                : 'opacity-0 pointer-events-none'
+            }`}
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center gap-3 min-w-0">
@@ -2117,6 +2190,7 @@ export const SmartTvDrawersAndModals: React.FC<any> = ({
                 type="button"
                 autoFocus
                 data-trailer-back="true"
+                onFocus={wakeTrailerHud}
                 onTouchStart={(e) => {
                   const t = e.touches?.[0];
                   if (t) modalBackTouchRef.current = { x: t.clientX, y: t.clientY };
@@ -2141,97 +2215,175 @@ export const SmartTvDrawersAndModals: React.FC<any> = ({
                   e.stopPropagation();
                   runDeduplicatedBack(() => setIsTrailerModalOpen(false));
                 }}
-                className="min-h-[44px] min-w-[44px] h-11 px-5 rounded-full bg-white text-[#141414] hover:bg-zinc-200 focus:bg-amber-400 focus:text-black font-extrabold text-xs sm:text-sm inline-flex items-center gap-2 shadow-2xl shrink-0 cursor-pointer touch-manipulation focus:outline-none focus:ring-4 focus:ring-white transition-all"
+                className="min-h-[44px] min-w-[44px] h-11 px-4 sm:px-5 rounded-full bg-zinc-950/80 border border-white/20 backdrop-blur-2xl text-white hover:bg-white hover:text-[#141414] focus:bg-[#E2BE74] focus:text-[#141414] focus:border-[#f3d99d] font-semibold text-xs sm:text-sm inline-flex items-center gap-2 shadow-[0_10px_28px_rgba(0,0,0,0.65)] shrink-0 cursor-pointer touch-manipulation focus:outline-none focus:ring-4 focus:ring-white/60 transition-all"
               >
-                <ArrowLeft className="w-4 h-4" />
-                <span>{tr('← Înapoi la Film', '← Back to Movie', '← Назад к фильму')}</span>
+                <ArrowLeft className="w-4 h-4 shrink-0" />
+                <span>{tr('Înapoi la Film', 'Back to Movie', 'Назад к фильму')}</span>
               </button>
               <div className="min-w-0">
-                <div className="text-sm sm:text-lg font-bold text-white truncate drop-shadow-md">
-                  {activeVodItem.name} — {tr('Trailer Oficial', 'Official Trailer', 'Официальный трейлер')}
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="text-sm sm:text-base font-bold text-white truncate drop-shadow-md">
+                    {activeVodItem.name}
+                  </span>
+                  <span className="hidden sm:inline-flex items-center px-2 py-0.5 rounded-md bg-[#E2BE74]/18 border border-[#E2BE74]/40 text-[#E2BE74] text-[10px] font-extrabold uppercase tracking-wider shrink-0">
+                    {!useTrailerIframe && activeTrailerItem?.streamUrl ? 'TRAILER HD' : 'YOUTUBE'}
+                  </span>
                 </div>
-                {trailerList[activeTrailerIdx]?.title && (
-                  <div className="text-xs text-zinc-300 truncate drop-shadow">
-                    {trailerList[activeTrailerIdx].title}
+                {activeTrailerItem?.title && (
+                  <div className="text-xs text-zinc-300/90 truncate drop-shadow">
+                    {activeTrailerItem.title}
                   </div>
                 )}
               </div>
             </div>
 
-            {trailerList.length > 1 && (
-              <div className="flex flex-wrap items-center gap-2">
-                {trailerList.map((trailerItem: TrailerItem, idx: number) => (
+            <div className="flex flex-wrap items-center gap-2">
+              {trailerList.length > 1 &&
+                trailerList.map((trailerItem: TrailerItem, idx: number) => (
                   <button
-                    key={trailerItem.id + idx}
+                    key={`${trailerItem.id}_${idx}`}
                     type="button"
                     data-trailer-pill="true"
+                    onFocus={wakeTrailerHud}
                     onClick={() => setActiveTrailerIdx(idx)}
-                    className={`h-9 px-4 rounded-full text-xs font-extrabold transition-all cursor-pointer focus:outline-none focus:ring-2 focus:ring-white ${
+                    className={`min-h-[38px] h-9 px-3.5 rounded-full text-xs font-bold transition-all cursor-pointer border focus:outline-none focus:ring-2 focus:ring-white ${
                       activeTrailerIdx === idx
-                        ? 'bg-amber-400 text-zinc-950 font-black shadow-lg scale-105'
-                        : 'bg-white/20 hover:bg-white/30 text-white backdrop-blur-md'
+                        ? 'bg-[#E2BE74] text-[#141414] border-[#f3d99d] shadow-[0_6px_18px_rgba(226,190,116,0.35)]'
+                        : 'bg-zinc-950/75 hover:bg-white/20 text-zinc-200 border-white/15 backdrop-blur-xl'
                     }`}
                   >
-                    {trailerItem.title || tr(`Trailer #${idx + 1}`, `Trailer #${idx + 1}`, `Трейлер #${idx + 1}`)}
+                    {trailerItem.title || tr(`Trailer ${idx + 1}`, `Trailer ${idx + 1}`, `Трейлер ${idx + 1}`)}
                   </button>
                 ))}
-              </div>
-            )}
+
+              {activeTrailerItem?.streamUrl && activeTrailerItem?.embedUrl && (
+                <button
+                  type="button"
+                  data-trailer-mode-toggle="true"
+                  onFocus={wakeTrailerHud}
+                  onClick={() => {
+                    setTrailerVideoReady(false);
+                    setTrailerFallbackKeys((prev) => ({
+                      ...prev,
+                      [activeTrailerKey]: !prev[activeTrailerKey],
+                    }));
+                  }}
+                  title={
+                    useTrailerIframe
+                      ? tr('Comută pe player nativ HD fără reclame', 'Switch to native ad-free HD stream', 'Нативный HD плеер без рекламы')
+                      : tr('Comută pe player YouTube', 'Switch to YouTube player', 'Переключить на YouTube')
+                  }
+                  className="min-h-[38px] h-9 px-3 rounded-full text-[11px] font-bold bg-zinc-950/75 hover:bg-white/20 text-zinc-300 hover:text-white border border-white/15 backdrop-blur-xl transition-all cursor-pointer focus:outline-none focus:ring-2 focus:ring-white"
+                >
+                  {useTrailerIframe ? 'Nativ HD' : 'YouTube'}
+                </button>
+              )}
+            </div>
           </div>
 
           {/* 100% Screen Edge-to-Edge Trailer Video Surface */}
           <div
             className="relative w-full h-full flex-1 bg-black flex items-center justify-center overflow-hidden"
-            onClick={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              wakeTrailerHud();
+            }}
           >
             {isLoadingTrailer ? (
-              <div className="flex flex-col items-center gap-3 text-zinc-300 z-10">
-                <Loader2 className="w-12 h-12 text-white animate-spin" />
-                <span className="text-base font-bold">
-                  {tr('Se încarcă trailerul în ecran complet...', 'Loading fullscreen trailer...', 'Загрузка трейлера на полный экран...')}
+              <div className="relative w-full h-full flex flex-col items-center justify-center gap-3.5 text-zinc-200 z-10">
+                {(detailedMeta?.background || activeVodItem.poster) && (
+                  <img
+                    src={detailedMeta?.background || activeVodItem.poster}
+                    alt=""
+                    aria-hidden="true"
+                    className="absolute inset-0 w-full h-full object-cover opacity-20 blur-xl scale-105 pointer-events-none"
+                  />
+                )}
+                <Loader2 className="relative z-10 w-11 h-11 text-[#E2BE74] animate-spin" />
+                <span className="relative z-10 text-sm sm:text-base font-semibold tracking-tight">
+                  {tr('Se caută trailerul oficial HD...', 'Loading official HD trailer...', 'Поиск официального HD трейлера...')}
                 </span>
               </div>
-            ) : trailerList[activeTrailerIdx] ? (
+            ) : activeTrailerItem ? (
               <div className="w-full h-full relative bg-black flex items-center justify-center">
-                {trailerList[activeTrailerIdx].streamUrl ? (
+                {!useTrailerIframe && activeTrailerItem.streamUrl ? (
                   <>
+                    {!trailerVideoReady && (
+                      <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 bg-black/85 pointer-events-none">
+                        {(detailedMeta?.background || activeVodItem.poster) && (
+                          <img
+                            src={detailedMeta?.background || activeVodItem.poster}
+                            alt=""
+                            aria-hidden="true"
+                            className="absolute inset-0 w-full h-full object-cover opacity-25 blur-xl scale-105"
+                          />
+                        )}
+                        <Loader2 className="relative z-10 w-10 h-10 text-[#E2BE74] animate-spin" />
+                        <span className="relative z-10 text-xs sm:text-sm font-semibold text-zinc-200">
+                          {tr('Pornire trailer 1080p fără reclame...', 'Starting ad-free 1080p trailer...', 'Запуск 1080p трейлера без рекламы...')}
+                        </span>
+                      </div>
+                    )}
                     <video
-                      key={`tr_stream_${trailerList[activeTrailerIdx].id}`}
-                      src={trailerList[activeTrailerIdx].streamUrl}
+                      key={`tr_stream_${activeTrailerKey}`}
+                      data-trailer-native-video="true"
+                      src={activeTrailerItem.streamUrl}
+                      poster={detailedMeta?.background || activeVodItem.poster || undefined}
                       autoPlay
                       controls
                       playsInline
                       className="w-full h-full object-contain bg-black"
-                      onError={(e) => {
-                        const target = e.currentTarget;
-                        target.style.display = 'none';
-                        const fallback = document.getElementById(`trailer-fallback-iframe-${trailerList[activeTrailerIdx].id}`);
-                        if (fallback) fallback.style.display = 'block';
+                      onLoadedData={() => setTrailerVideoReady(true)}
+                      onCanPlay={() => setTrailerVideoReady(true)}
+                      onPlaying={() => setTrailerVideoReady(true)}
+                      onEnded={() => {
+                        setTrailerHudVisible(true);
+                        if (activeTrailerIdx + 1 < trailerList.length) {
+                          setActiveTrailerIdx(activeTrailerIdx + 1);
+                        }
                       }}
-                    />
-                    <iframe
-                      id={`trailer-fallback-iframe-${trailerList[activeTrailerIdx].id}`}
-                      key={`tr_embed_${trailerList[activeTrailerIdx].id}`}
-                      src={trailerList[activeTrailerIdx].embedUrl}
-                      title={trailerList[activeTrailerIdx].title}
-                      style={{ display: 'none' }}
-                      className="w-full h-full border-0 absolute inset-0"
-                      allow="autoplay; fullscreen; encrypted-media; picture-in-picture"
-                      allowFullScreen
+                      onError={() => {
+                        if (activeTrailerItem.embedUrl) {
+                          setTrailerFallbackKeys((prev) => ({
+                            ...prev,
+                            [activeTrailerKey]: true,
+                          }));
+                        }
+                      }}
                     />
                   </>
                 ) : (
                   <iframe
-                    key={`tr_embed_${trailerList[activeTrailerIdx].id}`}
-                    src={trailerList[activeTrailerIdx].embedUrl}
-                    title={trailerList[activeTrailerIdx].title}
-                    className="w-full h-full border-0 absolute inset-0"
+                    key={`tr_embed_${activeTrailerKey}`}
+                    data-trailer-embed-iframe="true"
+                    src={activeTrailerItem.embedUrl}
+                    title={activeTrailerItem.title || activeVodItem.name}
+                    referrerPolicy="strict-origin-when-cross-origin"
+                    style={{ backgroundColor: '#000000', colorScheme: 'dark' }}
+                    className="w-full h-full border-0 absolute inset-0 bg-black"
                     allow="autoplay; fullscreen; encrypted-media; picture-in-picture"
                     allowFullScreen
                   />
                 )}
               </div>
-            ) : null}
+            ) : (
+              <div className="flex flex-col items-center justify-center gap-4 px-6 text-center z-10">
+                <div className="text-base sm:text-lg font-bold text-white">
+                  {tr(
+                    'Nu am găsit un trailer oficial disponibil pentru acest titlu.',
+                    'No official trailer found for this title.',
+                    'Официальный трейлер для этого фильма не найден.'
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setIsTrailerModalOpen(false)}
+                  className="h-11 px-5 rounded-full bg-[#E2BE74] text-[#141414] font-bold text-sm cursor-pointer hover:bg-[#ecd091] transition"
+                >
+                  {tr('Înapoi la Film', 'Back to Movie', 'Назад к фильму')}
+                </button>
+              </div>
+            )}
           </div>
         </div>
       )}

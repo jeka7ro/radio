@@ -10,6 +10,7 @@ import {
   extractSoapTagValue,
   formatDevialetSourceLabel,
   formatHhMmSs,
+  isClientOnHomeAudioLan,
   isHlsRadioStreamUrl,
   isValidPrivateLanIpv4,
   parseHhMmSs,
@@ -435,4 +436,91 @@ test('computeAirPlaySyncGroupMutation manages cross-brand Devialet + Sonos sync 
   assert.equal(sp.stages.length, 3);
   assert.ok(sp.stages[2].detail.includes('Phantom Ultimate 108 dB'));
   assert.ok(sp.stages[2].detail.includes('Living Room'));
+});
+
+test('isClientOnHomeAudioLan exposes Home Sonos/Devialet ONLY on Home LAN and strictly blocks Office/4G/Tailscale', () => {
+  const qnapLanIp = '192.168.2.92';
+  const homeWanIp = '82.76.123.80';
+
+  // 1. Direct Home LAN Wi-Fi device (192.168.2.57) -> ALLOWED
+  assert.equal(
+    isClientOnHomeAudioLan({ socketRemoteAddress: '::ffff:192.168.2.57', qnapLanIp, qnapPublicWanIp: homeWanIp }),
+    true
+  );
+
+  // 2. At HOME using https://filmio.my via Cloudflare Tunnel (cf-connecting-ip === homeWanIp) -> ALLOWED
+  assert.equal(
+    isClientOnHomeAudioLan({
+      socketRemoteAddress: '127.0.0.1',
+      cfConnectingIp: '82.76.123.80',
+      cfRay: 'abc123-OTP',
+      qnapLanIp,
+      qnapPublicWanIp: homeWanIp,
+    }),
+    true
+  );
+
+  // 3. At HOME using https://filmio.my via stream.filmio.my hairpin (WAN IP matches homeWanIp) -> ALLOWED
+  assert.equal(
+    isClientOnHomeAudioLan({
+      socketRemoteAddress: '::ffff:82.76.123.80',
+      qnapLanIp,
+      qnapPublicWanIp: homeWanIp,
+    }),
+    true
+  );
+
+  // 4. At OFFICE using https://filmio.my via Cloudflare Tunnel (Office WAN IP != homeWanIp!) -> BLOCKED!
+  assert.equal(
+    isClientOnHomeAudioLan({
+      socketRemoteAddress: '127.0.0.1',
+      cfConnectingIp: '185.44.90.12',
+      cfRay: 'xyz999-OTP',
+      qnapLanIp,
+      qnapPublicWanIp: homeWanIp,
+    }),
+    false
+  );
+
+  // 5. At OFFICE using https://filmio.my via stream.filmio.my (Office WAN IP != homeWanIp!) -> BLOCKED!
+  assert.equal(
+    isClientOnHomeAudioLan({
+      socketRemoteAddress: '::ffff:185.44.90.12',
+      qnapLanIp,
+      qnapPublicWanIp: homeWanIp,
+    }),
+    false
+  );
+
+  // 6. Tailscale VPN (100.x.x.x) from Office / 4G -> BLOCKED!
+  assert.equal(
+    isClientOnHomeAudioLan({
+      socketRemoteAddress: '::ffff:100.79.113.57',
+      qnapLanIp,
+      qnapPublicWanIp: homeWanIp,
+    }),
+    false
+  );
+
+  // 7. Different Office / WireGuard subnet (192.168.101.44 or 10.8.0.2) -> BLOCKED!
+  assert.equal(
+    isClientOnHomeAudioLan({
+      socketRemoteAddress: '::ffff:192.168.101.44',
+      qnapLanIp,
+      qnapPublicWanIp: homeWanIp,
+    }),
+    false
+  );
+
+  // 8. Fail-closed when proxied via Cloudflare Tunnel and Home WAN IP is not yet resolved -> BLOCKED!
+  assert.equal(
+    isClientOnHomeAudioLan({
+      socketRemoteAddress: '127.0.0.1',
+      cfConnectingIp: '82.76.123.80',
+      cfRay: 'abc123-OTP',
+      qnapLanIp,
+      qnapPublicWanIp: '',
+    }),
+    false
+  );
 });

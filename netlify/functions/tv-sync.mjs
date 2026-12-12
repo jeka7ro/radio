@@ -24,6 +24,8 @@ const globalStore = globalThis.__aetherCloudSyncStore || {
   progressDeletedByProfile: {},
   savedByProfile: { ...(SEED_SAVED_BY_PROFILE || {}) },
   savedRemovedByProfile: {},
+  wishlistByProfile: {},
+  wishlistRemovedByProfile: {},
   radioFavsByProfile: {},
   tvFavChannelsByProfile: {},
   musicByProfile: {},
@@ -33,6 +35,12 @@ const globalStore = globalThis.__aetherCloudSyncStore || {
 };
 if (!globalStore.savedRemovedByProfile) {
   globalStore.savedRemovedByProfile = {};
+}
+if (!globalStore.wishlistByProfile) {
+  globalStore.wishlistByProfile = {};
+}
+if (!globalStore.wishlistRemovedByProfile) {
+  globalStore.wishlistRemovedByProfile = {};
 }
 if (!globalStore.progressDeletedByProfile) {
   globalStore.progressDeletedByProfile = {};
@@ -439,6 +447,102 @@ export default async (req) => {
       }
 
       return new Response(JSON.stringify(currentSaved), {
+        status: 200,
+        headers: {
+          ...corsHeaders,
+          'X-Server-Removed-Vod-Ids': JSON.stringify(mergedRemovedMap),
+        },
+      });
+    }
+
+    // 2a-bis. /api/tv-wishlist (Per-profile Watchlist / "Dorințe — De văzut mai târziu")
+    if (path.includes('tv-wishlist')) {
+      const { data: blobWishlist } = await readBlobState(
+        blobStore,
+        `wishlist_v1_${profileId}`,
+        isMutation
+      );
+      const blobItems = Array.isArray(blobWishlist)
+        ? blobWishlist
+        : Array.isArray(blobWishlist?.items)
+          ? blobWishlist.items
+          : [];
+      const mergedRemovedMap = {
+        ...(globalStore.wishlistRemovedByProfile[profileId] || {}),
+        ...(blobWishlist &&
+        !Array.isArray(blobWishlist) &&
+        blobWishlist.removedMap &&
+        typeof blobWishlist.removedMap === 'object'
+          ? blobWishlist.removedMap
+          : {}),
+      };
+      let incomingRemoved = {};
+      try {
+        const rawRem = req.headers.get('x-removed-vod-ids');
+        if (rawRem) {
+          const parsedRem = JSON.parse(rawRem);
+          if (parsedRem && typeof parsedRem === 'object') {
+            incomingRemoved = parsedRem;
+          }
+        }
+      } catch {
+        // ignore
+      }
+      for (const [rid, rts] of Object.entries(incomingRemoved)) {
+        const tsNum = Number(rts) || 0;
+        if (rid && tsNum > (Number(mergedRemovedMap[rid]) || 0)) {
+          mergedRemovedMap[rid] = tsNum;
+        }
+      }
+
+      let currentWishlist = dedupeAndMergeSavedLists([
+        globalStore.wishlistByProfile[profileId] || [],
+        blobItems,
+      ]).filter((it) => {
+        const remTs = Number(mergedRemovedMap[it.id]) || 0;
+        const savedTs = Number(it.savedAt) || 1;
+        return remTs === 0 || savedTs > remTs;
+      });
+
+      if (req.method === 'POST') {
+        const incoming = await req.json().catch(() => null);
+        if (Array.isArray(incoming)) {
+          const incomingIds = new Set(incoming.map((x) => x?.id).filter(Boolean));
+          for (const it of incoming) {
+            if (!it?.id) continue;
+            const remTs = Number(mergedRemovedMap[it.id]) || 0;
+            const incSavedTs = Number(it.savedAt) || 0;
+            if (remTs > 0 && incSavedTs > remTs) {
+              delete mergedRemovedMap[it.id];
+            }
+          }
+          for (const prevIt of currentWishlist) {
+            if (prevIt?.id && !incomingIds.has(prevIt.id) && incomingRemoved[prevIt.id]) {
+              mergedRemovedMap[prevIt.id] = Math.max(
+                Number(mergedRemovedMap[prevIt.id]) || 0,
+                Number(incomingRemoved[prevIt.id]) || Date.now()
+              );
+            }
+          }
+          currentWishlist = dedupeAndMergeSavedLists([incoming, currentWishlist]).filter((it) => {
+            const remTs = Number(mergedRemovedMap[it.id]) || 0;
+            const savedTs = Number(it.savedAt) || 1;
+            return remTs === 0 || savedTs > remTs;
+          });
+          globalStore.wishlistByProfile[profileId] = currentWishlist;
+          globalStore.wishlistRemovedByProfile[profileId] = mergedRemovedMap;
+          const payloadToStore =
+            Object.keys(mergedRemovedMap).length > 0
+              ? { items: currentWishlist, removedMap: mergedRemovedMap }
+              : currentWishlist;
+          await writeBlobState(blobStore, `wishlist_v1_${profileId}`, payloadToStore);
+        }
+      } else {
+        globalStore.wishlistByProfile[profileId] = currentWishlist;
+        globalStore.wishlistRemovedByProfile[profileId] = mergedRemovedMap;
+      }
+
+      return new Response(JSON.stringify(currentWishlist), {
         status: 200,
         headers: {
           ...corsHeaders,

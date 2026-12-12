@@ -7,6 +7,7 @@ import {
   Film,
   ArrowLeft,
   Lock,
+  RefreshCw,
 } from 'lucide-react';
 import {
   KLUBNICHKA_CATEGORIES,
@@ -16,6 +17,7 @@ import {
   KlubnichkaSortMode,
   KlubnichkaVideoCard,
   fetchKlubnichkaCatalog,
+  isKlubCacheFresh,
 } from '../../services/klubnichkaService';
 import {
   CinemetaItem,
@@ -37,16 +39,16 @@ const SORT_MODES: Array<{
   labelRu: string;
 }> = [
   {
-    id: 'top-weekly',
-    labelRo: 'Sortare: Top Săptămânal',
-    labelEn: 'Sort: Top Weekly',
-    labelRu: 'Сортировка: Топ недели',
-  },
-  {
     id: 'latest',
     labelRo: 'Sortare: Cele mai noi',
     labelEn: 'Sort: Latest',
     labelRu: 'Сортировка: Новинки',
+  },
+  {
+    id: 'top-weekly',
+    labelRo: 'Sortare: Top Săptămânal',
+    labelEn: 'Sort: Top Weekly',
+    labelRu: 'Сортировка: Топ недели',
   },
   {
     id: 'most-popular',
@@ -68,7 +70,8 @@ const SORT_MODES: Array<{
   },
 ];
 
-// Persist Klubnichka state across video player open/close so Back returns instantly to the exact card & category
+// Persist Klubnichka state across video player open/close so Back returns instantly to the exact card & category,
+// while automatically refreshing fresh uploads after KLUBNICHKA_CACHE_TTL_MS (10 min).
 export const persistedKlubCache: {
   selectedSource: KlubnichkaSourceId;
   selectedCategory: KlubnichkaCategoryId;
@@ -76,18 +79,22 @@ export const persistedKlubCache: {
   searchQuery: string;
   items: KlubnichkaVideoCard[];
   page: number;
+  freshOffset: number;
   hasMore: boolean;
   loadedKey: string;
+  loadedAt: number;
   lastClickedCardId: string | null;
 } = {
   selectedSource: 'all',
-  selectedCategory: 'top_4k',
-  sortMode: 'top-weekly',
+  selectedCategory: 'latest_hd',
+  sortMode: 'latest',
   searchQuery: '',
   items: [],
   page: 1,
+  freshOffset: 0,
   hasMore: false,
   loadedKey: '',
+  loadedAt: 0,
   lastClickedCardId: null,
 };
 
@@ -157,17 +164,21 @@ export const SmartTvKlubnichkaSection: React.FC<
     persistedKlubCache.searchQuery.trim()
   );
   const [isKeyboardOpen, setIsKeyboardOpen] = useState<boolean>(false);
+  const [freshOffset, setFreshOffsetState] = useState<number>(
+    () => persistedKlubCache.freshOffset
+  );
 
-  const currentQueryKey = `${selectedSource}::${selectedCategory}::${sortMode}::${debouncedQuery}`;
+  const currentQueryKey = `${selectedSource}::${selectedCategory}::${sortMode}::${debouncedQuery}::${freshOffset}`;
   const hasCachedInitial =
     persistedKlubCache.loadedKey === currentQueryKey &&
-    persistedKlubCache.items.length > 0;
+    persistedKlubCache.items.length > 0 &&
+    isKlubCacheFresh(persistedKlubCache.loadedAt);
 
   const [items, setItems] = useState<KlubnichkaVideoCard[]>(() =>
     hasCachedInitial ? persistedKlubCache.items : []
   );
   const [page, setPage] = useState<number>(() =>
-    hasCachedInitial ? persistedKlubCache.page : 1
+    hasCachedInitial ? persistedKlubCache.page : 1 + freshOffset
   );
   const [hasMore, setHasMore] = useState<boolean>(() =>
     hasCachedInitial ? persistedKlubCache.hasMore : false
@@ -175,22 +186,37 @@ export const SmartTvKlubnichkaSection: React.FC<
   const [isLoading, setIsLoading] = useState<boolean>(() => !hasCachedInitial);
   const [isLoadingMore, setIsLoadingMore] = useState<boolean>(false);
 
+  const setFreshOffset = (val: number | ((prev: number) => number)) => {
+    setFreshOffsetState((prev) => {
+      const next = typeof val === 'function' ? val(prev) : val;
+      persistedKlubCache.freshOffset = next;
+      return next;
+    });
+  };
   const setSelectedSource = (next: KlubnichkaSourceId) => {
     persistedKlubCache.selectedSource = next;
+    persistedKlubCache.freshOffset = 0;
+    setFreshOffsetState(0);
     setSelectedSourceState(next);
   };
   const setSelectedCategory = (next: KlubnichkaCategoryId) => {
     persistedKlubCache.selectedCategory = next;
+    persistedKlubCache.freshOffset = 0;
+    setFreshOffsetState(0);
     setSelectedCategoryState(next);
   };
   const setSortMode = (next: KlubnichkaSortMode) => {
     persistedKlubCache.sortMode = next;
+    persistedKlubCache.freshOffset = 0;
+    setFreshOffsetState(0);
     setSortModeState(next);
   };
   const setSearchQuery = (val: string | ((prev: string) => string)) => {
     setSearchQueryState((prev) => {
       const next = typeof val === 'function' ? val(prev) : val;
       persistedKlubCache.searchQuery = next;
+      persistedKlubCache.freshOffset = 0;
+      setFreshOffsetState(0);
       return next;
     });
   };
@@ -218,10 +244,11 @@ export const SmartTvKlubnichkaSection: React.FC<
   }, [activePreviewId]);
 
   useEffect(() => {
-    const targetKey = `${selectedSource}::${selectedCategory}::${sortMode}::${debouncedQuery}`;
+    const targetKey = `${selectedSource}::${selectedCategory}::${sortMode}::${debouncedQuery}::${freshOffset}`;
     if (
       persistedKlubCache.loadedKey === targetKey &&
-      persistedKlubCache.items.length > 0
+      persistedKlubCache.items.length > 0 &&
+      isKlubCacheFresh(persistedKlubCache.loadedAt)
     ) {
       setItems(persistedKlubCache.items);
       setPage(persistedKlubCache.page);
@@ -231,24 +258,26 @@ export const SmartTvKlubnichkaSection: React.FC<
     }
 
     let cancelled = false;
+    const startPage = 1 + freshOffset;
     setIsLoading(true);
-    setPage(1);
+    setPage(startPage);
 
     fetchKlubnichkaCatalog({
       category: selectedCategory,
       source: selectedSource,
       query: debouncedQuery,
       sort: sortMode,
-      page: 1,
+      page: startPage,
     })
       .then((res) => {
         if (cancelled) return;
         setItems(res.items);
         setHasMore(res.hasMore);
         persistedKlubCache.items = res.items;
-        persistedKlubCache.page = 1;
+        persistedKlubCache.page = startPage;
         persistedKlubCache.hasMore = res.hasMore;
         persistedKlubCache.loadedKey = targetKey;
+        persistedKlubCache.loadedAt = Date.now();
       })
       .catch(() => {
         if (!cancelled) {
@@ -265,12 +294,12 @@ export const SmartTvKlubnichkaSection: React.FC<
     return () => {
       cancelled = true;
     };
-  }, [selectedSource, selectedCategory, debouncedQuery, sortMode]);
+  }, [selectedSource, selectedCategory, debouncedQuery, sortMode, freshOffset]);
 
   const handleLoadMore = async () => {
     if (isLoadingMore || !hasMore) return;
     const nextPage = page + 1;
-    const targetKey = `${selectedSource}::${selectedCategory}::${sortMode}::${debouncedQuery}`;
+    const targetKey = `${selectedSource}::${selectedCategory}::${sortMode}::${debouncedQuery}::${freshOffset}`;
     setIsLoadingMore(true);
     try {
       const res = await fetchKlubnichkaCatalog({
@@ -290,6 +319,7 @@ export const SmartTvKlubnichkaSection: React.FC<
         persistedKlubCache.page = nextPage;
         persistedKlubCache.hasMore = res.hasMore;
         persistedKlubCache.loadedKey = targetKey;
+        persistedKlubCache.loadedAt = Date.now();
         return merged;
       });
       setPage(nextPage);
@@ -373,7 +403,7 @@ export const SmartTvKlubnichkaSection: React.FC<
                 if (src.id === 'filelist_xxx') {
                   setSelectedCategory('filelist_xxx');
                 } else if (selectedCategory === 'filelist_xxx') {
-                  setSelectedCategory('top_4k');
+                  setSelectedCategory('latest_hd');
                 }
               }}
               className={`h-10 px-4 rounded-full text-xs sm:text-sm font-extrabold shrink-0 transition-all focus:outline-none focus:ring-4 focus:ring-white focus:bg-white focus:text-[#141414] cursor-pointer ${
@@ -403,6 +433,21 @@ export const SmartTvKlubnichkaSection: React.FC<
             : uiLang === 'en'
               ? currentSortObj.labelEn
               : currentSortObj.labelRo}
+        </button>
+
+        <button
+          type="button"
+          data-top-pill="true"
+          data-klub-refresh-btn="true"
+          onClick={() => {
+            persistedKlubCache.lastClickedCardId = null;
+            persistedKlubCache.loadedAt = 0;
+            setFreshOffset((prev) => (prev + 1) % 8);
+          }}
+          className="h-10 px-4 rounded-full bg-[#E2BE74]/15 hover:bg-[#E2BE74]/25 focus:outline-none focus:ring-4 focus:ring-white focus:bg-white focus:text-[#141414] text-[#E2BE74] text-xs sm:text-sm font-extrabold border border-[#E2BE74]/35 inline-flex items-center gap-2 shrink-0 transition-all cursor-pointer"
+        >
+          <RefreshCw className={`w-4 h-4 ${isLoading ? 'animate-spin' : ''}`} />
+          <span>{tr('Conținut nou', 'Fresh Content', 'Новые видео')}</span>
         </button>
 
         <span className="px-3.5 py-1.5 rounded-full bg-rose-500/15 border border-rose-500/35 text-rose-300 text-xs font-extrabold inline-flex items-center gap-1.5 shrink-0">

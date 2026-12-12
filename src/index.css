@@ -1254,6 +1254,19 @@ html.smart-tv-mode button {
   transition-property: transform, opacity, border-color, background-color, color;
 }
 
+/* LG webOS / Smart TV: nudge top-left Back buttons slightly lower so Magic Remote clears the webOS top bar */
+html.smart-tv-mode [data-lampa-root="true"] > header {
+  padding-top: 14px !important;
+}
+
+html.smart-tv-mode [data-vod-top-bar="true"] {
+  top: 38px !important;
+}
+
+html.smart-tv-mode [data-trailer-top-bar="true"] {
+  padding-top: 38px !important;
+}
+
 /* === END SMART TV SMOOTH PERFORMANCE OPTIMIZATION === */
 
 /* ============================================================================

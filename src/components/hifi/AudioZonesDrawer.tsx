@@ -147,6 +147,7 @@ export const AudioZonesListPanel: React.FC<AudioZonesListPanelProps> = ({
   const {
     zones,
     activeZoneId,
+    remoteNetwork,
     airplaySyncAvailable,
     airplaySyncMemberIds,
     isLoading,
@@ -723,11 +724,11 @@ export const AudioZonesListPanel: React.FC<AudioZonesListPanelProps> = ({
             )}
           </button>
 
-          {/* Discovered Hardware Speakers (Devialet + Sonos) */}
-          {zones.map((zone) => renderZoneRow(zone))}
+          {/* Discovered Hardware Speakers (Devialet + Sonos) — only on Home LAN */}
+          {!remoteNetwork && zones.map((zone) => renderZoneRow(zone))}
 
-          {/* Progressive Disclosure Row: Add Speaker by IP… (Apple HIG list action row) */}
-          {!showAddIp ? (
+          {/* Progressive Disclosure Row: Add Speaker by IP… (only on Home LAN) */}
+          {!remoteNetwork && (!showAddIp ? (
             <button
               type="button"
               onClick={() => setShowAddIp(true)}
@@ -797,7 +798,7 @@ export const AudioZonesListPanel: React.FC<AudioZonesListPanelProps> = ({
                 </button>
               </div>
             </form>
-          )}
+          ))}
         </div>
       </section>
 

@@ -61,7 +61,7 @@ interface RemoteFullPlayerModalProps {
   onToggleRadioFavorite: () => void;
   onPickRadioStation: (st: Station) => void;
   onOpenDevices?: () => void;
-  onOpenAudioZones: () => void;
+  onOpenAudioZones?: () => void;
   onOpenVodDetails?: () => void;
   hardwareZoneVolume?: number | null;
   hardwareZoneMuted?: boolean;
@@ -298,16 +298,18 @@ export const RemoteFullPlayerModal: React.FC<RemoteFullPlayerModalProps> = ({
               />
             </button>
           )}
-          <button
-            type="button"
-            onClick={onOpenAudioZones}
-            aria-label="Surse Audio și Boxe"
-            title="Surse Audio"
-            style={{ touchAction: 'manipulation' }}
-            className="w-11 h-11 rounded-full bg-white/[0.08] hover:bg-white/[0.16] active:scale-95 border border-white/[0.1] text-[#E2BE74] flex items-center justify-center backdrop-blur-xl transition cursor-pointer"
-          >
-            <Speaker className="w-[18px] h-[18px]" />
-          </button>
+          {onOpenAudioZones && (
+            <button
+              type="button"
+              onClick={onOpenAudioZones}
+              aria-label="Surse Audio și Boxe"
+              title="Surse Audio"
+              style={{ touchAction: 'manipulation' }}
+              className="w-11 h-11 rounded-full bg-white/[0.08] hover:bg-white/[0.16] active:scale-95 border border-white/[0.1] text-[#E2BE74] flex items-center justify-center backdrop-blur-xl transition cursor-pointer"
+            >
+              <Speaker className="w-[18px] h-[18px]" />
+            </button>
+          )}
         </div>
       </div>
 

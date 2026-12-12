@@ -58,6 +58,9 @@ import {
   Airplay,
   Car,
   PictureInPicture2,
+  ListPlus,
+  ListChecks,
+  Compass,
 } from 'lucide-react';
 import { matchesSmartSearch } from '../utils/smartSearch';
 import {
@@ -231,6 +234,7 @@ import {
   retryProbeLocalBridge,
   isFileListExclusiveRomanianTitle,
   buildFileListApiUrl,
+  getFileListServerBase,
   normalizeFileListResolveData,
   isProfileRememberedOnDevice,
   rememberProfileOnDevice,
@@ -256,6 +260,7 @@ interface SmartTvLampaViewProps {
 
 import { SmartTvDrawersAndModals } from "../components/tv/SmartTvDrawersAndModals";
 import { SmartTvCatalogSections } from "../components/tv/SmartTvCatalogSections";
+import { SmartTvRecommendationsSection } from "../components/tv/SmartTvRecommendationsSection";
 import { SmartTvSeriesCalendarSection } from "../components/tv/SmartTvSeriesCalendarSection";
 import { IedemMediatekaSection } from "../components/tv/IedemMediatekaSection";
 import { SmartTvAdult18Section } from '../components/tv/SmartTvAdult18Section';
@@ -316,6 +321,7 @@ import {
   formatWatchSeconds,
   getWatchProgressKeyForProfile,
   getSavedVodKeyForProfile,
+  getWishlistVodKeyForProfile,
   getVodCanonicalKey,
   areVodItemsSame,
   findWatchProgressEntry,
@@ -332,6 +338,10 @@ import {
   saveSavedVodItems,
   loadRemovedSavedVodMap,
   markSavedVodRemoved,
+  loadWishlistVodItems,
+  saveWishlistVodItems,
+  loadRemovedWishlistVodMap,
+  markWishlistVodRemoved,
   isEpisodeProgressWatched,
   getSeriesWatchedEpisodesCount,
   isVodEntryWatched,
@@ -2556,6 +2566,9 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
   const [searchResults, setSearchResults] = useState<CinemetaItem[]>([]);
   const [isSearchLoading, setIsSearchLoading] = useState<boolean>(false);
   const [isSidebarPlatformsOpen, setIsSidebarPlatformsOpen] = useState<boolean>(true);
+  const remoteSearchTextJustAppliedRef = useRef<boolean>(false);
+  const prevSearchSectionRef = useRef<TvSectionId>(section);
+  const prevSearchActiveVodRef = useRef<CinemetaItem | null>(null);
 
   // Watch Progress & Saved Items (Per-Profile Isolated)
   const [watchProgressMap, setWatchProgressMap] = useState<
@@ -2593,6 +2606,9 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
   );
   const savedVodItemsRef = useRef(savedVodItems);
   savedVodItemsRef.current = savedVodItems;
+  const [wishlistVodItems, setWishlistVodItems] = useState<CinemetaItem[]>(() =>
+    loadWishlistVodItems(loadActiveProfileId())
+  );
   const handleFocusVodItemRef = useRef<(item: CinemetaItem, isHeroBannerPreload?: boolean) => void>(() => { });
   const lastFocusedVodItemRef = useRef<CinemetaItem | null>(null);
   const lastPlaybackTimeRef = useRef<{
@@ -2683,6 +2699,9 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
 
       const nextSaved = loadSavedVodItems(cleanId);
       setSavedVodItems(nextSaved);
+
+      const nextWishlist = loadWishlistVodItems(cleanId);
+      setWishlistVodItems(nextWishlist);
 
       switchRadioFavoritesProfile(cleanId);
       setEditingProfileId(null);
@@ -8854,7 +8873,7 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
     [activeVodItem, handleStartVodPlayback, playerStatus, selectedSeason, stopRadio, watchProgressMap]
   );
 
-  // Open Official Movie / Series Trailer in Lampa Fullscreen Modal
+  // Open Official Movie / Series Trailer in Cinema Fullscreen Modal (Native 1080p MP4 via QNAP + Referrer-Safe YouTube Fallback)
   const handleOpenTrailer = useCallback(async () => {
     if (!activeVodItem) return;
     setIsTrailerModalOpen(true);
@@ -8862,39 +8881,101 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
     setActiveTrailerIdx(0);
 
     const found: TrailerItem[] = [];
+    const seenIds = new Set<string>();
     const seenUrls = new Set<string>();
-    const addTrailer = (id: string, title: string, embedUrl: string) => {
+    const usedLabels = new Map<string, number>();
+
+    const canUseNativeYtStream =
+      isLocalHomeServer() || Boolean(getFileListServerBase());
+    const cleanMovieTitle = (activeVodItem.name || '').trim().toLowerCase();
+    const cleanOrigTitle = (detailedMeta?.nameOriginal || '').trim().toLowerCase();
+
+    const buildYtEmbedUrl = (ytId: string): string => {
+      const originParam =
+        typeof window !== 'undefined' && window.location.protocol === 'https:'
+          ? `&origin=${encodeURIComponent(window.location.origin)}`
+          : '';
+      return `https://www.youtube-nocookie.com/embed/${encodeURIComponent(
+        ytId
+      )}?autoplay=1&rel=0&modestbranding=1&playsinline=1&iv_load_policy=3${originParam}`;
+    };
+
+    const normalizeTrailerLabel = (rawTitle: string, index: number): string => {
+      let cleaned = String(rawTitle || '')
+        .replace(/\|.*$/g, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+      const lower = cleaned.toLowerCase();
+      if (
+        !cleaned ||
+        lower === cleanMovieTitle ||
+        (cleanOrigTitle && lower === cleanOrigTitle) ||
+        lower === `${cleanMovieTitle} — trailer` ||
+        lower === `${cleanMovieTitle} — official trailer`
+      ) {
+        cleaned = index === 0 ? 'Trailer Oficial' : `Trailer ${index + 1}`;
+      } else {
+        const escapedName = activeVodItem.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        if (escapedName) {
+          const stripped = cleaned
+            .replace(new RegExp(`^${escapedName}\\s*[-—:|•]+\\s*`, 'i'), '')
+            .trim();
+          if (stripped.length >= 4) cleaned = stripped;
+        }
+        if (cleaned.length > 34) {
+          cleaned = `${cleaned.slice(0, 32).trim()}…`;
+        }
+      }
+      const key = cleaned.toLowerCase();
+      const prevCount = usedLabels.get(key) || 0;
+      usedLabels.set(key, prevCount + 1);
+      return prevCount === 0 ? cleaned : `${cleaned} #${prevCount + 1}`;
+    };
+
+    const addYoutubeTrailer = (rawYtId: string, rawTitle: string) => {
+      const ytId = String(rawYtId || '').trim();
+      if (!/^[A-Za-z0-9_-]{11}$/.test(ytId) || seenIds.has(ytId)) return;
+      seenIds.add(ytId);
+      const embedUrl = buildYtEmbedUrl(ytId);
+      seenUrls.add(embedUrl);
+      const streamUrl = canUseNativeYtStream
+        ? buildFileListApiUrl(`/api/youtube/stream?id=${encodeURIComponent(ytId)}`)
+        : undefined;
+      found.push({
+        id: ytId,
+        ytId,
+        title: normalizeTrailerLabel(rawTitle, found.length),
+        embedUrl,
+        streamUrl,
+      });
+    };
+
+    const addExternalTrailer = (id: string, rawTitle: string, embedUrl: string) => {
       if (!embedUrl || seenUrls.has(embedUrl)) return;
       seenUrls.add(embedUrl);
-      found.push({ id, title, embedUrl });
+      found.push({
+        id,
+        title: normalizeTrailerLabel(rawTitle, found.length),
+        embedUrl,
+      });
     };
 
     try {
-      // 1. Check already loaded Cinemeta trailers on detailedMeta
       if (Array.isArray(detailedMeta?.trailerStreams)) {
         for (const ts of detailedMeta.trailerStreams) {
-          if (ts.ytId) {
-            addTrailer(
-              ts.ytId,
-              ts.title || `${activeVodItem.name} — Trailer`,
-              `https://www.youtube.com/embed/${ts.ytId}?autoplay=1&rel=0`
-            );
+          if (ts?.ytId) {
+            addYoutubeTrailer(ts.ytId, ts.title || '');
           }
         }
       }
       if (Array.isArray(detailedMeta?.trailers)) {
-        for (const tr of detailedMeta.trailers) {
-          if (tr.source) {
-            addTrailer(
-              tr.source,
-              `${activeVodItem.name} — Official Trailer`,
-              `https://www.youtube.com/embed/${tr.source}?autoplay=1&rel=0`
-            );
+        for (const trItem of detailedMeta.trailers) {
+          if (trItem?.source) {
+            addYoutubeTrailer(trItem.source, '');
           }
         }
       }
 
-      // 2. If no Cinemeta trailer yet, resolve IMDb ID (by ID or title search) and fetch Cinemeta meta
       let imdbId = activeVodItem.id.startsWith('tt')
         ? activeVodItem.id
         : detailedMeta?.imdbId || '';
@@ -8924,35 +9005,26 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
         if (Array.isArray(meta?.trailerStreams)) {
           for (const ts of meta.trailerStreams) {
             if (ts?.ytId) {
-              addTrailer(
-                ts.ytId,
-                ts.title || `${activeVodItem.name} — Trailer`,
-                `https://www.youtube.com/embed/${ts.ytId}?autoplay=1&rel=0`
-              );
+              addYoutubeTrailer(ts.ytId, ts.title || '');
             }
           }
         }
         if (Array.isArray(meta?.trailers)) {
-          for (const tr of meta.trailers) {
-            if (tr?.source) {
-              addTrailer(
-                tr.source,
-                `${activeVodItem.name} — Official Trailer`,
-                `https://www.youtube.com/embed/${tr.source}?autoplay=1&rel=0`
-              );
+          for (const trItem of meta.trailers) {
+            if (trItem?.source) {
+              addYoutubeTrailer(trItem.source, '');
             }
           }
         }
       }
 
-      // 3. Also check Kinopoisk /videos for Russian/Original trailers
       const kp =
         activeVodItem.kpId ||
         detailedMeta?.kpId ||
         (activeVodItem.id.startsWith('kp_')
           ? activeVodItem.id.replace(/^kp_/, '')
           : '');
-      if (kp) {
+      if (kp && found.length < 4) {
         const kpVideos = await fetch(
           `https://kinopoiskapiunofficial.tech/api/v2.2/films/${kp}/videos`,
           {
@@ -8972,35 +9044,41 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
               /(?:youtube\.com\/(?:watch\?v=|embed\/|v\/)|youtu\.be\/)([A-Za-z0-9_-]{11})/
             );
             if (ytMatch?.[1]) {
-              addTrailer(
-                ytMatch[1],
-                name,
-                `https://www.youtube.com/embed/${ytMatch[1]}?autoplay=1&rel=0`
-              );
+              addYoutubeTrailer(ytMatch[1], name);
             } else if (url.includes('widgets.kinopoisk.ru/discovery/trailer/')) {
-              addTrailer(url, `${name} (КП)`, url);
+              addExternalTrailer(url, `${name} (КП)`, url);
             }
           }
+        }
+      }
+
+      if (found.length === 0) {
+        const yearMatch = String(activeVodItem.releaseInfo || '').match(/\b(19|20)\d{2}\b/);
+        const q = `${detailedMeta?.nameOriginal || activeVodItem.name} ${
+          yearMatch?.[0] || ''
+        } official trailer`.trim();
+        const searchEndpoint = canUseNativeYtStream
+          ? buildFileListApiUrl(`/api/youtube/search?q=${encodeURIComponent(q)}`)
+          : `/api/youtube/search?q=${encodeURIComponent(q)}`;
+        const ytData = await fetch(searchEndpoint, {
+          signal: AbortSignal.timeout(6500),
+        })
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null);
+        const ytResults = Array.isArray(ytData?.items) ? ytData.items : [];
+        for (const cand of ytResults) {
+          if (found.length >= 3) break;
+          if (!cand?.videoId || cand.isLive) continue;
+          const dur = Number(cand.durationSec) || 0;
+          if (dur > 0 && (dur < 25 || dur > 420)) continue;
+          addYoutubeTrailer(String(cand.videoId), String(cand.title || ''));
         }
       }
     } catch {
       // ignore
     }
 
-    // 4. Fallback if no explicit trailer ID was found
-    if (found.length === 0) {
-      const q = `${detailedMeta?.nameOriginal || activeVodItem.name
-        } ${activeVodItem.releaseInfo || ''} official trailer`.trim();
-      addTrailer(
-        'yt_search',
-        `${activeVodItem.name} — Official Trailer`,
-        `https://www.youtube.com/embed?listType=search&list=${encodeURIComponent(
-          q
-        )}&autoplay=1`
-      );
-    }
-
-    setTrailerList(found);
+    setTrailerList(found.slice(0, 4));
     setIsLoadingTrailer(false);
   }, [activeVodItem, detailedMeta]);
 
@@ -13114,6 +13192,7 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
         setSection(sec as TvSectionId);
       },
       onRemoteSearchText: (text) => {
+        remoteSearchTextJustAppliedRef.current = true;
         setActiveVodItem(null);
         setIsPlayingVod(false);
         setSection('search');
@@ -13275,7 +13354,29 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
 
   const lastSyncedProgressHashRef = useRef<Record<string, string>>({});
   const lastSyncedSavedHashRef = useRef<Record<string, string>>({});
+  const lastSyncedWishlistHashRef = useRef<Record<string, string>>({});
   const lastFullSyncAtRef = useRef<Record<string, number>>({});
+
+  // Auto-clear Search text when leaving Search or returning to Search after viewing a movie card
+  useEffect(() => {
+    const prevSec = prevSearchSectionRef.current;
+    const prevVod = prevSearchActiveVodRef.current;
+    prevSearchSectionRef.current = section;
+    prevSearchActiveVodRef.current = activeVodItem;
+
+    if (remoteSearchTextJustAppliedRef.current) {
+      remoteSearchTextJustAppliedRef.current = false;
+      return;
+    }
+
+    const leftSearch = prevSec === 'search' && section !== 'search';
+    const returnedFromCardToSearch =
+      section === 'search' && Boolean(prevVod) && !activeVodItem;
+    if (leftSearch || returnedFromCardToSearch) {
+      setSearchQuery('');
+      setSearchResults([]);
+    }
+  }, [section, activeVodItem]);
 
   // Sync watch progress & saved favorites across devices (GET when unchanged, 300s cloud poll, 120s focus cooldown)
   useEffect(() => {
@@ -13544,6 +13645,90 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
         })
         .catch(() => { });
 
+      const localWishlist = loadWishlistVodItems(currentProf);
+      const removedWishlistMap = loadRemovedWishlistVodMap(currentProf);
+      const removedWishlistStr = JSON.stringify(removedWishlistMap);
+      const wishlistBodyStr = JSON.stringify(localWishlist);
+      const wishlistSyncSignature = `${wishlistBodyStr}|${removedWishlistStr}`;
+      const wishlistDirty =
+        lastSyncedWishlistHashRef.current[currentProf] !== wishlistSyncSignature;
+      let serverRemovedWishlistMap: Record<string, number> = {};
+      fetch(`/api/tv-wishlist?profileId=${cleanProf}`, {
+        ...(wishlistDirty
+          ? {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                'X-Removed-Vod-Ids': removedWishlistStr,
+              },
+              body: wishlistBodyStr,
+            }
+          : { cache: 'no-store' as RequestCache }),
+      })
+        .then(async (r) => {
+          if (!r.ok) return null;
+          const ct = r.headers.get('content-type') || '';
+          if (!ct.includes('application/json')) return null;
+          try {
+            const rawRem = r.headers.get('X-Server-Removed-Vod-Ids');
+            if (rawRem) {
+              const parsed = JSON.parse(rawRem);
+              if (parsed && typeof parsed === 'object') {
+                serverRemovedWishlistMap = parsed;
+              }
+            }
+          } catch {
+            // ignore
+          }
+          return r.json();
+        })
+        .then((remoteWishlist: CinemetaItem[] | null) => {
+          if (syncEffectCancelled || activeProfileIdRef.current !== currentProf) return;
+          if (Array.isArray(remoteWishlist)) {
+            lastSyncedWishlistHashRef.current[currentProf] = wishlistSyncSignature;
+            setWishlistVodItems((prev) => {
+              const currentLocalWish = loadWishlistVodItems(currentProf);
+              const mergedRemoved: Record<string, number> = {
+                ...loadRemovedWishlistVodMap(currentProf),
+                ...serverRemovedWishlistMap,
+              };
+              const seen = new Set<string>();
+              const nextMerged: CinemetaItem[] = [];
+              for (const item of remoteWishlist) {
+                if (!item || !item.id || seen.has(item.id)) continue;
+                const remTs = mergedRemoved[item.id] || 0;
+                const itemTs = item.savedAt || 0;
+                if (remTs > 0 && remTs > itemTs) continue;
+                seen.add(item.id);
+                nextMerged.push(item);
+              }
+              for (const item of currentLocalWish) {
+                if (!item || !item.id || seen.has(item.id)) continue;
+                const remTs = serverRemovedWishlistMap[item.id] || 0;
+                const itemTs = item.savedAt || 0;
+                if (remTs > 0 && remTs > itemTs) continue;
+                seen.add(item.id);
+                nextMerged.push(item);
+              }
+              const prevIds = prev.map((x) => x.id).join(',');
+              const nextIds = nextMerged.map((x) => x.id).join(',');
+              if (prevIds === nextIds && prev.length === nextMerged.length) {
+                return prev;
+              }
+              try {
+                localStorage.setItem(
+                  getWishlistVodKeyForProfile(currentProf),
+                  JSON.stringify(nextMerged)
+                );
+              } catch {
+                // ignore
+              }
+              return nextMerged;
+            });
+          }
+        })
+        .catch(() => { });
+
       void syncRadioFavoritesWithServer(currentProf);
     };
 
@@ -13625,12 +13810,12 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
   const [favToast, setFavToast] = useState<{
     message: string;
     isFav: boolean;
-    kind?: 'fav' | 'watched';
+    kind?: 'fav' | 'watched' | 'wishlist';
   } | null>(null);
   const favToastTimerRef = useRef<number | null>(null);
 
   const showVodActionToast = useCallback(
-    (message: string, isActive = true, kind: 'fav' | 'watched' = 'fav') => {
+    (message: string, isActive = true, kind: 'fav' | 'watched' | 'wishlist' = 'fav') => {
       if (favToastTimerRef.current) {
         window.clearTimeout(favToastTimerRef.current);
       }
@@ -13675,6 +13860,71 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
   }, [activeProfileId, tr, showVodActionToast]);
 
   toggleSaveVodItemRef.current = toggleSaveVodItem;
+
+  const toggleWishlistVodItem = useCallback((item: CinemetaItem) => {
+    setWishlistVodItems((prev) => {
+      const exists = prev.some((x) => x.id === item.id);
+      const stampedItem: CinemetaItem = exists
+        ? item
+        : { ...item, savedAt: Date.now() };
+      const next = exists
+        ? prev.filter((x) => x.id !== item.id)
+        : [stampedItem, ...prev];
+      const nextRemovedMap = markWishlistVodRemoved(item.id, exists, activeProfileId);
+      saveWishlistVodItems(next, activeProfileId, nextRemovedMap);
+
+      showVodActionToast(
+        exists
+          ? tr(
+              `Eliminat din Dorințe · ${item.name}`,
+              `Removed from Watchlist · ${item.name}`,
+              `Удалено из «Хочу посмотреть» · ${item.name}`
+            )
+          : tr(
+              `Adăugat la Dorințe · ${item.name}`,
+              `Added to Watchlist · ${item.name}`,
+              `В «Хочу посмотреть» · ${item.name}`
+            ),
+        !exists,
+        'wishlist'
+      );
+
+      return next;
+    });
+  }, [activeProfileId, tr, showVodActionToast]);
+
+  const nonAdultWishlistCount = useMemo(
+    () => wishlistVodItems.filter((item) => !isAdult18WatchItem(item)).length,
+    [wishlistVodItems]
+  );
+
+  const renderPosterWishlistPill = (item: CinemetaItem) => {
+    const isWish = wishlistVodItems.some((x) => x.id === item.id);
+    return (
+      <span
+        role="button"
+        tabIndex={-1}
+        data-wishlist-btn="true"
+        title={
+          isWish
+            ? tr('Elimină din Dorințe', 'Remove from Watchlist', 'Убрать из «Хочу посмотреть»')
+            : tr('Adaugă la Dorințe (De văzut mai târziu)', 'Add to Watchlist', 'Хочу посмотреть')
+        }
+        onClick={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          toggleWishlistVodItem(item);
+        }}
+        className={`absolute bottom-2.5 right-11 z-20 p-2 rounded-full backdrop-blur-md border transition-all cursor-pointer shadow-lg ${
+          isWish
+            ? 'bg-[#E2BE74] hover:bg-[#ecd091] text-[#141414] border-[#f3d99d] opacity-100 scale-100'
+            : 'bg-black/60 hover:bg-black/90 text-zinc-300 hover:text-white border-white/20 opacity-0 group-hover:opacity-100 group-focus:opacity-100 focus:opacity-100'
+        }`}
+      >
+        {isWish ? <ListChecks className="w-3.5 h-3.5" /> : <ListPlus className="w-3.5 h-3.5" />}
+      </span>
+    );
+  };
 
   const historyList = useMemo<VodWatchProgressEntry[]>(() => {
     const isAdultAllowed = activeProfile?.id === 'p1' || (activeProfile as any)?.role === 'admin' || (activeProfile as any)?.allowAdult;
@@ -14335,6 +14585,11 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
         seasonsMap.get(sNum) || (sNum === selectedSeason ? episodesForSeason : []);
       if (!seasonEpisodes || seasonEpisodes.length === 0) return;
 
+      const existingSnap = findWatchProgressEntry(watchProgressMapRef.current, item);
+      const wasSeasonWatchedSnap = seasonEpisodes.every((ep) =>
+        isEpisodeProgressWatched(existingSnap?.episodeProgressMap?.[`S${sNum}E${ep.episode}`])
+      );
+
       setWatchProgressMap((prev) => {
         const existing = findWatchProgressEntry(prev, item);
         const now = Date.now();
@@ -14571,6 +14826,21 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
       });
       setResumeStartSeconds(0);
       setPendingResumePromptSec(null);
+      showVodActionToast(
+        wasSeasonWatchedSnap
+          ? tr(
+              `Sezonul ${sNum} anulat din văzute · ${item.name}`,
+              `Season ${sNum} unmarked · ${item.name}`,
+              `Сезон ${sNum} снят с просмотренных · ${item.name}`
+            )
+          : tr(
+              `Sezonul ${sNum} marcat văzut ✓ · ${item.name}`,
+              `Season ${sNum} marked watched ✓ · ${item.name}`,
+              `Сезон ${sNum} отмечен просмотренным ✓ · ${item.name}`
+            ),
+        !wasSeasonWatchedSnap,
+        'watched'
+      );
     },
     [
       activeVodItem,
@@ -14583,6 +14853,8 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
       preferredSubLang,
       activeProfileId,
       section,
+      tr,
+      showVodActionToast,
     ]
   );
 
@@ -15615,6 +15887,8 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                     return;
                   }
                   setActiveVodItem(null);
+                  setSearchQuery('');
+                  setSearchResults([]);
                   setSection('search');
                 }}
                 aria-label={tr('Căutare', 'Search', 'Поиск')}
@@ -16059,6 +16333,11 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                     Icon: Home,
                   },
                   {
+                    id: 'recommendations',
+                    label: tr('Recomandări', 'What to Watch', 'Что посмотреть'),
+                    Icon: Compass,
+                  },
+                  {
                     id: 'movies',
                     label: tr('Filme', 'Movies', 'Фильмы'),
                     Icon: Clapperboard,
@@ -16117,6 +16396,11 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                     id: 'saved',
                     label: tr('Favorite', 'My List', 'Избранное'),
                     Icon: Bookmark,
+                  },
+                  {
+                    id: 'wishlist',
+                    label: tr('Dorințe', 'Watchlist', 'Хочу посмотреть'),
+                    Icon: ListPlus,
                   },
                   {
                     id: 'downloads',
@@ -16202,6 +16486,10 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                           }
                           setIsFilterDrawerOpen(false);
                           setIsCatalogDrawerOpen(false);
+                          if (id === 'search') {
+                            setSearchQuery('');
+                            setSearchResults([]);
+                          }
                           setSection(id);
                           const mainEl =
                             rootContainerRef.current?.querySelector<HTMLElement>('main');
@@ -16238,6 +16526,11 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                         <span className="inline truncate flex-1 text-left">
                           {label}
                         </span>
+                        {id === 'wishlist' && nonAdultWishlistCount > 0 && (
+                          <span className="ml-1.5 px-1.5 py-0.5 rounded-md bg-[#E2BE74]/20 border border-[#E2BE74]/40 text-[#E2BE74] text-[11px] font-extrabold tabular-nums shrink-0">
+                            {nonAdultWishlistCount}
+                          </span>
+                        )}
                         {id === 'downloads' &&
                           (activeDownloadProgress || offlineMusicState.batchStats.active ? (
                             <Loader2 className="w-4 h-4 ml-1.5 text-[#60a5fa] animate-spin shrink-0" />
@@ -16960,27 +17253,6 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                       }}
                       className="flex items-center gap-2 shrink-0 pointer-events-auto group-[.invisible]/vodtopbar:pointer-events-none"
                     >
-                      {pendingResumePromptSec !== null &&
-                        pendingResumePromptSec > 10 && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setResumeStartSeconds(0);
-                              setPendingResumePromptSec(null);
-                            }}
-                            className="h-9 sm:h-10 px-3 sm:px-4 rounded-full bg-[#1e3a8a] hover:bg-[#1d4ed8] focus:bg-white focus:text-[#081220] text-white border border-[#3b82f6]/50 font-extrabold text-xs inline-flex items-center gap-1.5 shadow-lg cursor-pointer"
-                          >
-                            <RotateCcw className="w-3.5 h-3.5" />
-                            <span>
-                              {tr(
-                                'De la 00:00',
-                                'From 00:00',
-                                'С 00:00'
-                              )}
-                            </span>
-                          </button>
-                        )}
-
                       {/* Only show Audio & Source Sheet button in Top Bar when using an external iframe server */}
                       {!activeVodItem.id.startsWith('yt_') &&
                         activeServer !== 'kinogram_hls' &&
@@ -17013,6 +17285,17 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                             </span>
                           </button>
                         )}
+                      <HeaderWeatherWidget
+                        uiLang={uiLang}
+                        isMobilePhone={isMobilePhone}
+                        variant="player"
+                      />
+                      <div
+                        data-vod-top-clock="true"
+                        className="hidden sm:inline-flex h-9 sm:h-10 px-3.5 rounded-full apple-vod-liquid-dock text-white/95 text-xs sm:text-[13px] font-bold tabular-nums tracking-tight items-center justify-center shrink-0 select-none"
+                      >
+                        {clockText}
+                      </div>
                     </div>
                   </div>
 
@@ -19329,7 +19612,7 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                             );
                           })()}
 
-                          {/* Watched Status Toggle Pill */}
+                          {/* Watched Status Toggle Pill (icon-only; per-season for Series, whole movie for Movies) */}
                           {(() => {
                             const detailProg = findWatchProgressEntry(
                               watchProgressMap,
@@ -19340,68 +19623,86 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                               (activeVodItem.imdbId
                                 ? seriesEpStatsMap[activeVodItem.imdbId]
                                 : undefined);
-                            const isDetailWatched = isVodEntryWatched(
-                              detailProg,
-                              detailStats
-                            );
-                            const detailWatchedEps =
+                            const activeSeasonNum = selectedSeason || 1;
+                            const curSeasonEps =
                               activeVodItem.type === 'series'
-                                ? getSeriesWatchedEpisodesCount(detailProg)
+                                ? seasonsMap.get(activeSeasonNum) || episodesForSeason || []
+                                : [];
+                            const seasonWatchedCount =
+                              activeVodItem.type === 'series' && detailProg?.episodeProgressMap
+                                ? curSeasonEps.filter((ep) =>
+                                    isEpisodeProgressWatched(
+                                      detailProg.episodeProgressMap?.[`S${activeSeasonNum}E${ep.episode}`]
+                                    )
+                                  ).length
                                 : 0;
+                            const isDetailWatched =
+                              activeVodItem.type === 'series'
+                                ? curSeasonEps.length > 0 &&
+                                  seasonWatchedCount >= curSeasonEps.length
+                                : isVodEntryWatched(detailProg, detailStats);
                             return (
                               <button
                                 type="button"
                                 data-vod-watched-btn="true"
                                 title={
-                                  isDetailWatched
-                                    ? tr(
-                                        'Marcat ca văzut (apasă pentru a anula)',
-                                        'Marked as watched (click to unmark)',
-                                        'Просмотрено (нажмите, чтобы снять)'
-                                      )
+                                  activeVodItem.type === 'series'
+                                    ? isDetailWatched
+                                      ? tr(
+                                          `Sezonul ${activeSeasonNum} marcat văzut (apasă pentru a anula)`,
+                                          `Season ${activeSeasonNum} marked watched (click to unmark)`,
+                                          `Сезон ${activeSeasonNum} просмотрен (нажмите, чтобы снять)`
+                                        )
+                                      : tr(
+                                          `Marchează Sezonul ${activeSeasonNum} ca văzut`,
+                                          `Mark Season ${activeSeasonNum} as watched`,
+                                          `Отметить Сезон ${activeSeasonNum} просмотренным`
+                                        )
+                                    : isDetailWatched
+                                      ? tr(
+                                          'Marcat ca văzut (apasă pentru a anula)',
+                                          'Marked as watched (click to unmark)',
+                                          'Просмотрено (нажмите, чтобы снять)'
+                                        )
+                                      : tr(
+                                          'Marchează filmul ca văzut',
+                                          'Mark movie as watched',
+                                          'Отметить фильм просмотренным'
+                                        )
+                                }
+                                aria-label={
+                                  activeVodItem.type === 'series'
+                                    ? isDetailWatched
+                                      ? tr(
+                                          `Sezonul ${activeSeasonNum} văzut`,
+                                          `Season ${activeSeasonNum} watched`,
+                                          `Сезон ${activeSeasonNum} просмотрен`
+                                        )
+                                      : tr(
+                                          `Marchează Sezonul ${activeSeasonNum} ca văzut`,
+                                          `Mark Season ${activeSeasonNum} as watched`,
+                                          `Отметить Сезон ${activeSeasonNum} просмотренным`
+                                        )
                                     : tr(
-                                        activeVodItem.type === 'series'
-                                          ? 'Marchează tot serialul ca văzut'
-                                          : 'Marchează filmul ca văzut',
-                                        activeVodItem.type === 'series'
-                                          ? 'Mark entire series as watched'
-                                          : 'Mark movie as watched',
-                                        activeVodItem.type === 'series'
-                                          ? 'Отметить весь сериал просмотренным'
-                                          : 'Отметить фильм просмотренным'
+                                        isDetailWatched ? 'Văzut' : 'Marchează văzut',
+                                        isDetailWatched ? 'Watched' : 'Mark watched',
+                                        isDetailWatched ? 'Просмотрено' : 'Отметить'
                                       )
                                 }
-                                aria-label={tr(
-                                  isDetailWatched ? 'Văzut' : 'Marchează văzut',
-                                  isDetailWatched ? 'Watched' : 'Mark watched',
-                                  isDetailWatched ? 'Просмотрено' : 'Отметить'
-                                )}
-                                onClick={() =>
-                                  handleToggleWatchedStatus(
-                                    activeVodItem,
-                                    undefined,
-                                    undefined,
-                                    { wholeSeries: activeVodItem.type === 'series' }
-                                  )
-                                }
-                                className={`h-9 sm:h-11 px-3 sm:px-4 rounded-full border flex items-center justify-center gap-1.5 shrink-0 text-xs sm:text-sm font-bold transition-all cursor-pointer focus:outline-none focus:ring-4 focus:ring-white ${
+                                onClick={() => {
+                                  if (activeVodItem.type === 'series') {
+                                    handleToggleSeasonWatched(activeVodItem, activeSeasonNum);
+                                  } else {
+                                    handleToggleWatchedStatus(activeVodItem);
+                                  }
+                                }}
+                                className={`h-9 w-9 sm:h-11 sm:w-12 rounded-full border flex items-center justify-center shrink-0 transition-all cursor-pointer focus:outline-none focus:ring-4 focus:ring-white ${
                                   isDetailWatched
                                     ? 'bg-emerald-600/95 hover:bg-emerald-500 text-white border-emerald-300/75 shadow-[0_6px_20px_rgba(16,185,129,0.35)]'
                                     : 'bg-white/10 backdrop-blur-xl border-white/15 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)] hover:bg-white hover:text-[#141414] focus:bg-white focus:text-[#141414] text-white'
                                 }`}
                               >
                                 <CheckCircle2 className="w-4 h-4 sm:w-[18px] sm:h-[18px] shrink-0" />
-                                <span>
-                                  {isDetailWatched
-                                    ? tr('Văzut', 'Watched', 'Просм.')
-                                    : detailWatchedEps > 0 && activeVodItem.type === 'series'
-                                      ? tr(
-                                          `Văzut (${detailWatchedEps})`,
-                                          `Watched (${detailWatchedEps})`,
-                                          `Просм. (${detailWatchedEps})`
-                                        )
-                                      : tr('Marchează văzut', 'Mark watched', 'Просмотрено')}
-                                </span>
                               </button>
                             );
                           })()}
@@ -19421,6 +19722,49 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                               filled={savedVodItems.some((x) => x.id === activeVodItem.id)}
                             />
                           </button>
+
+                          {/* Wishlist ("Dorințe" / Watch Later) Icon Pill */}
+                          {(() => {
+                            const isInWishlist = wishlistVodItems.some(
+                              (x) => x.id === activeVodItem.id
+                            );
+                            return (
+                              <button
+                                type="button"
+                                data-vod-wishlist-btn="true"
+                                title={
+                                  isInWishlist
+                                    ? tr(
+                                        'Elimină din Dorințe (De văzut mai târziu)',
+                                        'Remove from Watchlist',
+                                        'Убрать из «Хочу посмотреть»'
+                                      )
+                                    : tr(
+                                        'Adaugă la Dorințe (De văzut mai târziu)',
+                                        'Add to Watchlist',
+                                        'Добавить в «Хочу посмотреть»'
+                                      )
+                                }
+                                aria-label={
+                                  isInWishlist
+                                    ? tr('În Dorințe', 'In Watchlist', 'В списке желаний')
+                                    : tr('Adaugă la Dorințe', 'Add to Watchlist', 'Хочу посмотреть')
+                                }
+                                onClick={() => toggleWishlistVodItem(activeVodItem)}
+                                className={`h-9 w-9 sm:h-11 sm:w-12 rounded-full border flex items-center justify-center shrink-0 transition-all cursor-pointer focus:outline-none focus:ring-4 focus:ring-white ${
+                                  isInWishlist
+                                    ? 'bg-[#E2BE74] hover:bg-[#ecd091] text-[#141414] border-[#f3d99d] shadow-[0_6px_20px_rgba(226,190,116,0.35)]'
+                                    : 'bg-white/10 backdrop-blur-xl border-white/15 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)] hover:bg-white hover:text-[#141414] focus:bg-white focus:text-[#141414] text-white'
+                                }`}
+                              >
+                                {isInWishlist ? (
+                                  <ListChecks className="w-4 h-4 sm:w-[18px] sm:h-[18px] shrink-0" />
+                                ) : (
+                                  <ListPlus className="w-4 h-4 sm:w-[18px] sm:h-[18px] shrink-0" />
+                                )}
+                              </button>
+                            );
+                          })()}
 
                           {/* Subtitles Icon Pill */}
                           <button
@@ -21437,6 +21781,7 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                                       >
                                         <Heart className={`w-3.5 h-3.5 ${isFav ? 'fill-white text-white' : ''}`} />
                                       </span>
+                                      {renderPosterWishlistPill(item)}
                                       <VodPosterWatchedControl
                                         item={item}
                                         entry={findWatchProgressEntry(watchProgressMap, item)}
@@ -21636,6 +21981,7 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                                       >
                                         <Heart className={`w-3.5 h-3.5 ${isFav ? 'fill-white text-white' : ''}`} />
                                       </span>
+                                      {renderPosterWishlistPill(item)}
                                       <VodPosterWatchedControl
                                         item={item}
                                         entry={findWatchProgressEntry(watchProgressMap, item)}
@@ -21746,6 +22092,7 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                                       >
                                         <Heart className={`w-3.5 h-3.5 ${isFav ? 'fill-white text-white' : ''}`} />
                                       </span>
+                                      {renderPosterWishlistPill(item)}
                                       <VodPosterWatchedControl
                                         item={item}
                                         entry={findWatchProgressEntry(watchProgressMap, item)}
@@ -21856,6 +22203,7 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                                       >
                                         <Heart className={`w-3.5 h-3.5 ${isFav ? 'fill-white text-white' : ''}`} />
                                       </span>
+                                      {renderPosterWishlistPill(item)}
                                       <VodPosterWatchedControl
                                         item={item}
                                         entry={findWatchProgressEntry(watchProgressMap, item)}
@@ -21961,6 +22309,7 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                                       >
                                         <Heart className={`w-3.5 h-3.5 ${isFav ? 'fill-white text-white' : ''}`} />
                                       </span>
+                                      {renderPosterWishlistPill(item)}
                                       <VodPosterWatchedControl
                                         item={item}
                                         entry={findWatchProgressEntry(watchProgressMap, item)}
@@ -22798,6 +23147,22 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                   );
                 })()}
 
+                {section === 'recommendations' && (
+                  <SmartTvRecommendationsSection
+                    canAccessRussian={!activeProfile?.isKids}
+                    watchProgressMap={watchProgressMap}
+                    savedVodItems={savedVodItems}
+                    wishlistVodItems={wishlistVodItems}
+                    seriesEpStatsMap={seriesEpStatsMap}
+                    onOpenVod={handleOpenVod}
+                    onFocusVodItem={handleFocusVodItem}
+                    onToggleSaveVodItem={toggleSaveVodItem}
+                    onToggleWishlistVodItem={toggleWishlistVodItem}
+                    onToggleWatchedStatus={handleToggleWatchedStatus}
+                    tr={tr}
+                  />
+                )}
+
                 <SmartTvCatalogSections
                   section={section}
                   imdbMediaType={imdbMediaType}
@@ -22814,6 +23179,8 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                   vodItems={vodItems}
                   savedVodItems={savedVodItems}
                   toggleSaveVodItem={toggleSaveVodItem}
+                  wishlistVodItems={wishlistVodItems}
+                  toggleWishlistVodItem={toggleWishlistVodItem}
                   handleToggleWatchedStatus={handleToggleWatchedStatus}
                   isPinLockRequired={isPinLockRequired}
                   handleFocusVodItem={handleFocusVodItem}
@@ -23377,6 +23744,12 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
               <CheckCircle2
                 className={`w-4 h-4 shrink-0 ${favToast.isFav ? 'text-emerald-400' : 'text-zinc-400'}`}
               />
+            ) : favToast.kind === 'wishlist' ? (
+              favToast.isFav ? (
+                <ListChecks className="w-4 h-4 shrink-0 text-[#E2BE74]" />
+              ) : (
+                <ListPlus className="w-4 h-4 shrink-0 text-zinc-400" />
+              )
             ) : (
               <SfBookmarkIcon
                 className={`w-4 h-4 shrink-0 ${favToast.isFav ? 'text-[#60a5fa]' : 'text-zinc-400'}`}
