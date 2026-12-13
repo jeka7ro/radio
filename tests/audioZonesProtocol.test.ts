@@ -1,16 +1,24 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  alignPcmFrameChunk,
   buildAirPlaySyncSignalPath,
   buildDidlLiteMetadata,
   buildSignalPath,
   buildSoapEnvelope,
+  clampSpeakerSyncOffsetMs,
+  collectSonosSlavesToUngroupForAirPlaySync,
   computeAirPlaySyncGroupMutation,
+  computeAirPlaySyncSkewSummary,
+  computeAirPlaySyncStartUnixMs,
+  computeNormalizedSpeakerDelayBytes,
   computeZoneVolumeUpdate,
+  expandAirPlaySyncGroupJoinMembers,
   extractSoapTagValue,
   formatDevialetSourceLabel,
   formatHhMmSs,
   isClientOnHomeAudioLan,
+  isExternalTrackUriTakeover,
   isHlsRadioStreamUrl,
   isValidPrivateLanIpv4,
   parseHhMmSs,
@@ -203,6 +211,160 @@ test('shouldAutoAdvanceZone advances only on natural track EOF and never during 
 
   // Too many consecutive errors -> stop safely (anti-loop)
   assert.equal(shouldAutoAdvanceZone({ ...base, consecutiveErrors: 3 }), false);
+});
+
+test('shouldAutoAdvanceZone blocks ghost playback from external pause timeout, stale sessions, mid-track stop, and external source takeover', () => {
+  const freshEof = {
+    liveTransportState: 'STOPPED' as const,
+    previousNonStoppedState: 'PLAYING' as const,
+    isRadio: false,
+    pausedByUser: false,
+    advancing: false,
+    sawPlaying: true,
+    startedAt: 1_000,
+    lastPlayingAtMs: 212_500,
+    nowMs: 215_000,
+    lastElapsedSec: 211,
+    lastDurationSec: 214,
+    queueLength: 10,
+    consecutiveErrors: 0,
+    externalSourceTakeover: false,
+  };
+
+  // 1. Genuine live natural EOF (PLAYING -> STOPPED within 20s near track end) -> MUST advance
+  assert.equal(shouldAutoAdvanceZone(freshEof), true);
+
+  // 2. Genuine FLAC track longer than torrent metadata estimate (281s elapsed vs 240s metadata) -> MUST advance
+  assert.equal(
+    shouldAutoAdvanceZone({
+      ...freshEof,
+      lastElapsedSec: 281,
+      lastDurationSec: 240,
+    }),
+    true
+  );
+
+  // 3. Unknown duration (0s) with active playback >= 20s and fresh PLAYING -> STOPPED -> MUST advance
+  assert.equal(
+    shouldAutoAdvanceZone({
+      ...freshEof,
+      lastElapsedSec: 180,
+      lastDurationSec: 0,
+    }),
+    true
+  );
+
+  // 4. SMOKING GUN BUG: External pause (Sonos app / physical button) followed hours later by Sonos pause timeout -> STOPPED
+  // Even if pausedByUser were somehow false, previousNonStoppedState=PAUSED AND stale lastPlayingAtMs MUST block it!
+  assert.equal(
+    shouldAutoAdvanceZone({
+      ...freshEof,
+      previousNonStoppedState: 'PAUSED',
+      lastPlayingAtMs: 212_500,
+      nowMs: 215_000,
+    }),
+    false
+  );
+  assert.equal(
+    shouldAutoAdvanceZone({
+      ...freshEof,
+      previousNonStoppedState: 'PLAYING',
+      lastPlayingAtMs: 212_500,
+      nowMs: 212_500 + 3_600_000, // 1 hour later
+    }),
+    false
+  );
+  assert.equal(
+    shouldAutoAdvanceZone({
+      ...freshEof,
+      previousNonStoppedState: 'PLAYING',
+      lastPlayingAtMs: 212_500,
+      nowMs: 212_500 + 25_000, // > 20s stale window
+    }),
+    false
+  );
+
+  // 5. External mid-track stop or stream drop (stopped at 45s of 240s) -> NEVER jump to next song
+  assert.equal(
+    shouldAutoAdvanceZone({
+      ...freshEof,
+      lastElapsedSec: 45,
+      lastDurationSec: 240,
+    }),
+    false
+  );
+
+  // 6. Unknown duration that barely played (< 20s) -> NEVER advance
+  assert.equal(
+    shouldAutoAdvanceZone({
+      ...freshEof,
+      lastElapsedSec: 8,
+      lastDurationSec: 0,
+    }),
+    false
+  );
+
+  // 7. External source takeover (Spotify Connect / AirPlay / Sonos app) -> NEVER hijack speaker
+  assert.equal(
+    shouldAutoAdvanceZone({
+      ...freshEof,
+      externalSourceTakeover: true,
+    }),
+    false
+  );
+
+  // 8. Never observed PLAYING (lastPlayingAtMs === 0) -> NEVER advance
+  assert.equal(
+    shouldAutoAdvanceZone({
+      ...freshEof,
+      lastPlayingAtMs: 0,
+    }),
+    false
+  );
+});
+
+test('isExternalTrackUriTakeover distinguishes Filmio QNAP streams from Spotify, AirPlay, TV HDMI, and Sonos Radio', () => {
+  const flacPath = '/api/music-library/torrents/stream/-1081527/1.flac';
+  const m4aPath = '/api/audio-zones/stream/az_abc123.m4a';
+
+  // Same Filmio stream (even with query params or protocol differences) -> NOT takeover
+  assert.equal(
+    isExternalTrackUriTakeover(
+      'http://192.168.2.92:8769/api/music-library/torrents/stream/-1081527/1.flac?targetRate=48000&targetBits=24',
+      flacPath
+    ),
+    false
+  );
+  assert.equal(
+    isExternalTrackUriTakeover(
+      'http://192.168.2.92:8769/api/audio-zones/stream/az_abc123.m4a',
+      m4aPath
+    ),
+    false
+  );
+
+  // Empty or NOT_IMPLEMENTED (normal when speaker stops) -> NOT takeover
+  assert.equal(isExternalTrackUriTakeover('', flacPath), false);
+  assert.equal(isExternalTrackUriTakeover('NOT_IMPLEMENTED', flacPath), false);
+  assert.equal(isExternalTrackUriTakeover(undefined, flacPath), false);
+
+  // External sources -> MUST detect takeover immediately
+  assert.equal(
+    isExternalTrackUriTakeover('x-sonos-spotify:spotify%3atrack%3a12345', flacPath),
+    true
+  );
+  assert.equal(
+    isExternalTrackUriTakeover('x-sonos-vli:RINCON_542A1BFD37FA01400:1,airplay:123', flacPath),
+    true
+  );
+  assert.equal(
+    isExternalTrackUriTakeover('x-sonos-htastream:RINCON_48A6B808238301400:spdif', flacPath),
+    true
+  );
+  assert.equal(
+    isExternalTrackUriTakeover('x-sonosapi-stream:s12345?sid=254', m4aPath),
+    true
+  );
 });
 
 test('pickNextQueueTrack advances sequentially, wraps around, respects repeat and shuffle without repeating current', () => {
@@ -523,4 +685,184 @@ test('isClientOnHomeAudioLan exposes Home Sonos/Devialet ONLY on Home LAN and st
     }),
     false
   );
+});
+
+test('computeNormalizedSpeakerDelayBytes compensates hardware deviceRenderMs and user syncOffsetMs with 4-byte frame precision', () => {
+  // 1. Hardware render latency compensation: Sonos Arc reports 75ms render DSP, Devialet Phantom reports 0ms
+  // -> Sonos Arc gets 0ms delay, Phantom gets +75ms exact 4-byte-aligned silence prefix so sound waves align!
+  const hwComp = computeNormalizedSpeakerDelayBytes([
+    { zoneId: 'devialet:phantom', syncOffsetMs: 0, deviceRenderMs: 0 },
+    { zoneId: 'sonos:arc', syncOffsetMs: 0, deviceRenderMs: 75 },
+  ]);
+  assert.equal(hwComp['sonos:arc'].appliedDelayMs, 0);
+  assert.equal(hwComp['sonos:arc'].delayBytes, 0);
+  assert.equal(hwComp['devialet:phantom'].appliedDelayMs, 75);
+  assert.equal(hwComp['devialet:phantom'].delayFrames, Math.round(75 * 44.1));
+  assert.equal(hwComp['devialet:phantom'].delayBytes % 4, 0);
+  assert.equal(hwComp['devialet:phantom'].delayBytes, hwComp['devialet:phantom'].delayFrames * 4);
+
+  // 2. User hears Phantom 20ms behind Sonos -> sets Phantom syncOffsetMs = -20ms -> Sonos gets +20ms delay
+  const userComp = computeNormalizedSpeakerDelayBytes([
+    { zoneId: 'devialet:phantom', syncOffsetMs: -20, deviceRenderMs: 0 },
+    { zoneId: 'sonos:kitchen', syncOffsetMs: 0, deviceRenderMs: 0 },
+  ]);
+  assert.equal(userComp['devialet:phantom'].appliedDelayMs, 0);
+  assert.equal(userComp['sonos:kitchen'].appliedDelayMs, 20);
+  assert.equal(userComp['sonos:kitchen'].delayBytes, Math.round(20 * 44.1) * 4);
+
+  // 3. Combined hardware render latency (Arc 75ms) + user tweak (Phantom -30ms) -> Phantom gets 45ms delay
+  const combined = computeNormalizedSpeakerDelayBytes([
+    { zoneId: 'devialet:phantom', syncOffsetMs: -30, deviceRenderMs: 0 },
+    { zoneId: 'sonos:arc', syncOffsetMs: 0, deviceRenderMs: 75 },
+  ]);
+  assert.equal(combined['sonos:arc'].appliedDelayMs, 0);
+  assert.equal(combined['devialet:phantom'].appliedDelayMs, 45);
+  assert.equal(combined['devialet:phantom'].delayBytes % 4, 0);
+
+  // 4. Clamping safety [-250, +250]
+  assert.equal(clampSpeakerSyncOffsetMs(999), 250);
+  assert.equal(clampSpeakerSyncOffsetMs(-999), -250);
+  assert.equal(clampSpeakerSyncOffsetMs(Number.NaN), 0);
+});
+
+test('computeAirPlaySyncStartUnixMs always schedules anchor safely past both PTP clock readiness and buffer lead depth', () => {
+  const now = 1_750_000_000_000;
+
+  // 1. Standard start with 1000ms latency & warm clocks: at least now + 1000 + 450
+  const t1 = computeAirPlaySyncStartUnixMs({
+    nowMs: now,
+    readyAtUnixMsList: [now + 400, now + 650],
+    leadMsList: [1000, 1000],
+    configuredLatencyMs: 1000,
+  });
+  assert.equal(t1, now + 1450);
+
+  // 2. Slow receiver reports ready_at_unix_ms further ahead -> anchor sits 350ms past slowest clock
+  const t2 = computeAirPlaySyncStartUnixMs({
+    nowMs: now,
+    readyAtUnixMsList: [now + 900, now + 1800],
+    leadMsList: [1000, 1100],
+    configuredLatencyMs: 1000,
+  });
+  assert.equal(t2, now + 2150);
+
+  // 3. Resume (unpause) NEVER uses unsafe 350ms lead time -> stays >= now + maxLead + 450
+  const tResume = computeAirPlaySyncStartUnixMs({
+    nowMs: now,
+    readyAtUnixMsList: [],
+    leadMsList: [1000, 1200],
+    configuredLatencyMs: 1000,
+    isResume: true,
+  });
+  assert.equal(tResume, now + 1650);
+});
+
+test('collectSonosSlavesToUngroupForAirPlaySync & expandAirPlaySyncGroupJoinMembers prevent Sonos relay double-buffering', () => {
+  const makeZone = (overrides: Partial<AudioZoneInfo> & { id: string; name: string }): AudioZoneInfo => ({
+    uuid: overrides.id.replace(/^(sonos|devialet):/, ''),
+    kind: overrides.kind || 'sonos',
+    model: 'Sonos',
+    subtitle: 'Sonos',
+    ip: '192.168.2.17',
+    port: 1400,
+    online: true,
+    groupId: 'grp1',
+    coordinatorId: overrides.id,
+    isCoordinator: true,
+    groupMemberIds: [overrides.id],
+    satellites: [],
+    volume: 30,
+    muted: false,
+    transportState: 'PLAYING',
+    elapsedSec: 0,
+    durationSec: 0,
+    maxSampleRateHz: 48000,
+    maxBitDepth: 24,
+    supportsGrouping: true,
+    avTransportPath: '/MediaRenderer/AVTransport/Control',
+    renderingControlPath: '/MediaRenderer/RenderingControl/Control',
+    ...overrides,
+  });
+
+  // Real household topology: Living Room (coord) + Sonos Kitchen (slave), plus Phantom (devialet) & Port (standalone)
+  const phantom = makeZone({ id: 'devialet:phantom', name: 'Phantom Ultimate', kind: 'devialet', ip: '192.168.2.96', port: 80 });
+  const living = makeZone({
+    id: 'sonos:arc',
+    name: 'Living Room',
+    ip: '192.168.2.17',
+    isCoordinator: true,
+    coordinatorId: 'sonos:arc',
+    groupMemberIds: ['sonos:arc', 'sonos:kitchen'],
+  });
+  const kitchen = makeZone({
+    id: 'sonos:kitchen',
+    name: 'Sonos Kitchen',
+    ip: '192.168.2.192',
+    isCoordinator: false,
+    coordinatorId: 'sonos:arc',
+    groupMemberIds: ['sonos:arc', 'sonos:kitchen'],
+  });
+  const port = makeZone({ id: 'sonos:port', name: 'Living Room 2', ip: '192.168.2.19' });
+  const allZones = [phantom, living, kitchen, port];
+
+  // Adding Phantom to active Living Room + Kitchen group MUST absorb Kitchen too so all 3 lock directly to PTP!
+  const expanded = expandAirPlaySyncGroupJoinMembers(allZones, [], {
+    coordinatorId: 'sonos:arc',
+    memberId: 'devialet:phantom',
+  });
+  assert.deepEqual(expanded, ['sonos:arc', 'sonos:kitchen', 'devialet:phantom']);
+
+  // Before AirPlay 2 Sync starts on [arc, kitchen, phantom], Kitchen (slave) MUST be ungrouped first!
+  const slavesAll = collectSonosSlavesToUngroupForAirPlaySync(allZones, expanded);
+  assert.deepEqual(slavesAll.map((z) => z.id), ['sonos:kitchen']);
+
+  // Even if user only targets [arc, phantom], Kitchen is STILL slaved to arc and MUST ungroup so arc won't relay to Kitchen!
+  const slavesPartial = collectSonosSlavesToUngroupForAirPlaySync(allZones, ['sonos:arc', 'devialet:phantom']);
+  assert.deepEqual(slavesPartial.map((z) => z.id), ['sonos:kitchen']);
+});
+
+test('alignPcmFrameChunk enforces strict 4-byte stereo s16le boundaries across odd pipe reads', () => {
+  const c1 = new Uint8Array([1, 2, 3, 4, 5, 6, 7]); // 7 bytes -> 4 aligned + 3 carry
+  const r1 = alignPcmFrameChunk(new Uint8Array(0), c1, 4);
+  assert.deepEqual(Array.from(r1.aligned), [1, 2, 3, 4]);
+  assert.deepEqual(Array.from(r1.nextCarry), [5, 6, 7]);
+
+  const c2 = new Uint8Array([8, 9, 10, 11, 12]); // 3 + 5 = 8 bytes -> 8 aligned + 0 carry
+  const r2 = alignPcmFrameChunk(r1.nextCarry, c2, 4);
+  assert.deepEqual(Array.from(r2.aligned), [5, 6, 7, 8, 9, 10, 11, 12]);
+  assert.equal(r2.nextCarry.length, 0);
+});
+
+test('computeAirPlaySyncSkewSummary detects perfect 0ms PTP lock vs mixed clock or reanchor drift', () => {
+  const perfect = computeAirPlaySyncSkewSummary([
+    { startedAtUnixMs: 1750000005000, timingMode: 'ptp', reanchors: 0 },
+    { startedAtUnixMs: 1750000005001, timingMode: 'ptp', reanchors: 0 },
+  ]);
+  assert.deepEqual(perfect, {
+    maxSkewMs: 1,
+    timingMode: 'ptp',
+    totalReanchors: 0,
+    needsResync: false,
+  });
+
+  const drifted = computeAirPlaySyncSkewSummary([
+    { startedAtUnixMs: 1750000005000, timingMode: 'ptp', reanchors: 0 },
+    { startedAtUnixMs: 1750000005045, timingMode: 'ptp', reanchors: 0 },
+  ]);
+  assert.equal(drifted.maxSkewMs, 45);
+  assert.equal(drifted.needsResync, true);
+
+  const reanchored = computeAirPlaySyncSkewSummary([
+    { startedAtUnixMs: 1750000005000, timingMode: 'ptp', reanchors: 0 },
+    { startedAtUnixMs: 1750000005000, timingMode: 'ptp', reanchors: 1 },
+  ]);
+  assert.equal(reanchored.totalReanchors, 1);
+  assert.equal(reanchored.needsResync, true);
+
+  const mixedClock = computeAirPlaySyncSkewSummary([
+    { startedAtUnixMs: 1750000005000, timingMode: 'ptp', reanchors: 0 },
+    { startedAtUnixMs: 1750000005000, timingMode: 'ntp', reanchors: 0 },
+  ]);
+  assert.equal(mixedClock.timingMode, 'mixed');
+  assert.equal(mixedClock.needsResync, true);
 });

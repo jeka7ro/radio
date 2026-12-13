@@ -20,7 +20,15 @@ import {
   formatRemoteTime,
   type RemoteVodState,
 } from '../../utils/remoteControlProtocol';
-import { resolveSafeVodPosterUrl } from '../../views/smartTvLampaHelpers';
+import {
+  SERIES_EPISODE_SORT_STORAGE_KEY,
+  resolveSafeVodPosterUrl,
+  saveSeriesEpisodeSortDesc,
+} from '../../views/smartTvLampaHelpers';
+import {
+  resolveRemoteAvailableSeasons,
+  resolveRemoteSeriesSortDesc,
+} from '../../utils/vodSeekHelpers';
 import { resolveTmdbExternalImdbId } from '../tv/SmartTvAdult18Section';
 import { fetchIedemItemDetail } from '../../services/iedemVodService';
 import { isEpisodeFutureAirDate } from '../../utils/seriesEpisodeAvailability';
@@ -93,6 +101,7 @@ export interface RemoteDetailItem {
   duration?: number;
   updatedAt?: number;
   watched?: boolean;
+  episodesSortDesc?: boolean;
   episodeProgressMap?: Record<string, RemoteEpisodeProgressEntry>;
 }
 
@@ -130,6 +139,7 @@ interface RemoteVodDetailModalProps {
     currentTime?: number;
     duration?: number;
     watched?: boolean;
+    episodesSortDesc?: boolean;
     episodeProgressMap?: Record<string, RemoteEpisodeProgressEntry>;
   } | null;
   isSaved: boolean;
@@ -140,9 +150,21 @@ interface RemoteVodDetailModalProps {
     opts?: { season?: number; episode?: number; startSec?: number }
   ) => void | Promise<void>;
   onToggleSave?: (item: RemoteDetailItem) => void | Promise<void>;
+  onChangeEpisodesSortDesc?: (item: RemoteDetailItem, desc: boolean) => void;
 }
 
 const metaMemoryCache = new Map<string, EnrichedVodMeta>();
+
+function readLocalSeriesSortMap(): Record<string, string | boolean> {
+  try {
+    const raw = window.localStorage.getItem(SERIES_EPISODE_SORT_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, string | boolean>) : {};
+  } catch {
+    return {};
+  }
+}
 
 export const RemoteVodDetailModal: React.FC<RemoteVodDetailModalProps> = ({
   item,
@@ -153,6 +175,7 @@ export const RemoteVodDetailModal: React.FC<RemoteVodDetailModalProps> = ({
   onClose,
   onPlayOnTv,
   onToggleSave,
+  onChangeEpisodesSortDesc,
 }) => {
   const [meta, setMeta] = useState<EnrichedVodMeta | null>(null);
   const [isLoadingMeta, setIsLoadingMeta] = useState(false);
@@ -224,13 +247,46 @@ export const RemoteVodDetailModal: React.FC<RemoteVodDetailModalProps> = ({
     return 0;
   }, [isCurrentlyPlayingThis, activeVod?.duration, resumeProgress?.duration, item?.duration]);
 
+  const itemIdentityKey = item ? `${item.type}:${item.imdbId || item.id}` : '';
+  const lastSortInitKeyRef = useRef<string>('');
+
+  // Load persisted per-series sort order (synced with TV cloud progress + localStorage)
+  // whenever opening a series — NEVER reset to false on live ticks!
+  useEffect(() => {
+    if (!item) {
+      lastSortInitKeyRef.current = '';
+      return;
+    }
+    const cloudPref =
+      typeof resumeProgress?.episodesSortDesc === 'boolean'
+        ? resumeProgress.episodesSortDesc
+        : typeof item.episodesSortDesc === 'boolean'
+          ? item.episodesSortDesc
+          : undefined;
+    const keys = [
+      item.id,
+      item.imdbId,
+      item.kpId ? `kp_${item.kpId}` : undefined,
+      meta?.resolvedImdbId,
+    ];
+    if (lastSortInitKeyRef.current !== itemIdentityKey) {
+      lastSortInitKeyRef.current = itemIdentityKey;
+      setSortDesc(
+        resolveRemoteSeriesSortDesc({
+          keys,
+          cloudSortDesc: cloudPref,
+          localSortMap: readLocalSeriesSortMap(),
+        })
+      );
+    }
+  }, [itemIdentityKey, item, resumeProgress?.episodesSortDesc, meta?.resolvedImdbId]);
+
   useEffect(() => {
     if (!item) {
       setMeta(null);
       return;
     }
     setSelectedSeason(effectiveSeason || 1);
-    setSortDesc(false);
     setIsLaunching(false);
     setIsAboutExpanded(false);
 
@@ -428,21 +484,32 @@ export const RemoteVodDetailModal: React.FC<RemoteVodDetailModalProps> = ({
     };
   }, [item, effectiveSeason]);
 
-  const availableSeasons = useMemo(() => {
-    const set = new Set<number>();
-    if (isCurrentlyPlayingThis && Array.isArray(activeVod?.availableSeasons)) {
-      for (const s of activeVod.availableSeasons) {
-        if (s > 0) set.add(s);
-      }
+  const availableSeasons = useMemo(
+    () =>
+      resolveRemoteAvailableSeasons({
+        metaSeasons: meta?.seasons,
+        tvAvailableSeasons: activeVod?.availableSeasons,
+        tvCurrentSeason: activeVod?.season,
+        tvEpisodesInCurrentSeasonCount: activeVod?.episodesInSeason?.length || 0,
+        isCurrentlyPlayingThis,
+        isLoadingMeta,
+      }),
+    [
+      meta?.seasons,
+      activeVod?.availableSeasons,
+      activeVod?.season,
+      activeVod?.episodesInSeason?.length,
+      isCurrentlyPlayingThis,
+      isLoadingMeta,
+    ]
+  );
+
+  // Keep selectedSeason valid when phantom seasons are stripped
+  useEffect(() => {
+    if (availableSeasons.length > 0 && !availableSeasons.includes(selectedSeason)) {
+      setSelectedSeason(availableSeasons[0]);
     }
-    if (meta?.seasons) {
-      for (const k of Object.keys(meta.seasons)) {
-        const n = Number(k);
-        if (n > 0 && (meta.seasons[n]?.length || 0) > 0) set.add(n);
-      }
-    }
-    return Array.from(set).sort((a, b) => a - b);
-  }, [isCurrentlyPlayingThis, activeVod?.availableSeasons, meta?.seasons]);
+  }, [availableSeasons, selectedSeason]);
 
   const displayedEpisodes = useMemo(() => {
     if (!item || item.type !== 'series') return [];
@@ -478,7 +545,9 @@ export const RemoteVodDetailModal: React.FC<RemoteVodDetailModalProps> = ({
             thumbnail: ep.thumbnail || fallbackBackdrop || undefined,
           }));
 
-    return sortDesc ? [...merged].reverse() : merged;
+    return sortDesc
+      ? [...merged].sort((a, b) => b.episode - a.episode)
+      : [...merged].sort((a, b) => a.episode - b.episode);
   }, [item, meta, selectedSeason, isCurrentlyPlayingThis, activeVod, sortDesc]);
 
   const effectiveEpisodeProgressMap = useMemo(() => {
@@ -914,11 +983,24 @@ export const RemoteVodDetailModal: React.FC<RemoteVodDetailModalProps> = ({
                   {displayedEpisodes.length > 1 && (
                     <button
                       type="button"
-                      onClick={() => setSortDesc((v) => !v)}
+                      onClick={() => {
+                        const next = !sortDesc;
+                        setSortDesc(next);
+                        const keys = [
+                          item.id,
+                          item.imdbId,
+                          meta?.resolvedImdbId,
+                          item.kpId ? `kp_${item.kpId}` : '',
+                        ].filter((k): k is string => Boolean(k && k.trim()));
+                        for (const k of new Set(keys)) {
+                          saveSeriesEpisodeSortDesc(k, next);
+                        }
+                        onChangeEpisodesSortDesc?.(enrichedLaunchItem, next);
+                      }}
                       className="min-h-[36px] px-3 rounded-full bg-white/[0.07] hover:bg-white/[0.14] text-xs font-semibold text-white/80 inline-flex items-center gap-1.5 cursor-pointer"
                     >
                       <ArrowUpDown className="w-3.5 h-3.5 text-[#E2BE74]" />
-                      <span>{sortDesc ? 'N → 1' : '1 → N'}</span>
+                      <span className="tabular-nums">{sortDesc ? 'N → 1' : '1 → N'}</span>
                     </button>
                   )}
                 </div>

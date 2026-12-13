@@ -95,8 +95,13 @@ export interface RemoteLiveTvState {
   logo?: string;
   group?: string;
   url?: string;
+  countryCode?: string;
+  tvgId?: string;
   epgTitle?: string;
+  epgStart?: number;
+  epgEnd?: number;
   epgNext?: string;
+  epgNextStart?: number;
   paused?: boolean;
   muted?: boolean;
 }
@@ -267,8 +272,23 @@ export function pruneStaleRemoteDevices(
     .sort((a, b) => scoreRemoteDevicePriority(b) - scoreRemoteDevicePriority(a));
 }
 
+export function isRemoteDeviceActivelyPlaying(
+  device: RemoteDeviceState | null | undefined
+): boolean {
+  if (!device || device.mode === 'idle') return false;
+  if (device.mode === 'vod') return Boolean(device.vod && !device.vod.paused);
+  if (device.mode === 'live_tv') return Boolean(device.liveTv && !device.liveTv.paused);
+  if (device.mode === 'radio') return Boolean(device.radio && !device.radio.paused);
+  if (device.mode === 'music') return Boolean(device.music && !device.music.paused);
+  return false;
+}
+
 export function scoreRemoteDevicePriority(device: RemoteDeviceState): number {
   let score = 0;
+  // Actively playing device ALWAYS outranks paused or idle devices regardless of device type
+  if (isRemoteDeviceActivelyPlaying(device)) score += 100_000;
+  else if (device.mode !== 'idle') score += 20_000;
+
   if (device.deviceType === 'tv') score += 10_000;
   else if (device.deviceType === 'desktop') score += 3_000;
   else if (device.deviceType === 'tablet') score += 2_000;
@@ -317,6 +337,72 @@ export function resolveStrictTargetDevice(
     return devices.find((d) => d.deviceId === cleanPinned) || null;
   }
   return pickDefaultTargetDevice(devices, null);
+}
+
+export interface AutoActiveTargetDeviceOptions {
+  pinnedDeviceId?: string | null;
+  /** True only after user manually selects a device in the current page session. */
+  isSessionExplicitPin?: boolean;
+  /** True when connected on Home LAN (lan-sse / bridge-sse); false on cloud-fallback (Office / 4G). */
+  isHomeLan?: boolean;
+}
+
+/**
+ * Smart auto-active target resolver for Filmio Remote:
+ * - Always prioritizes the first actively playing source so the user never has to hunt in the device picker.
+ * - On Home LAN: recovers immediately from stale/offline localStorage pins and auto-switches off an idle
+ *   stale pin when another device is actively playing.
+ * - On Cloud (Office / 4G): preserves the strict safety guard so an offline or idle Office Laptop pin
+ *   NEVER silently hijacks Home LG Smart TV.
+ */
+export function resolveAutoActiveTargetDevice(
+  devices: RemoteDeviceState[],
+  options: AutoActiveTargetDeviceOptions = {}
+): RemoteDeviceState | null {
+  if (!devices || devices.length === 0) return null;
+  const cleanPinned = (options.pinnedDeviceId || '').trim();
+  const isHomeLan = Boolean(options.isHomeLan);
+  const isSessionExplicitPin = Boolean(options.isSessionExplicitPin);
+
+  if (!cleanPinned) {
+    return pickDefaultTargetDevice(devices, null);
+  }
+
+  const pinned = devices.find((d) => d.deviceId === cleanPinned) || null;
+  if (!pinned) {
+    // On Home LAN, a closed tab pin must NOT leave the Remote blank when a real device is active!
+    if (isHomeLan) {
+      return pickDefaultTargetDevice(devices, null);
+    }
+    // On Cloud (Office / 4G), keep strict protection so offline Office Mac never hijacks Home LG TV
+    return null;
+  }
+
+  // If the pinned device is actively playing right now, always stay on it
+  if (isRemoteDeviceActivelyPlaying(pinned)) {
+    return pinned;
+  }
+
+  // If the user explicitly chose this device in the current session, honor their manual choice
+  if (isSessionExplicitPin) {
+    return pinned;
+  }
+
+  // Stale localStorage pin is currently idle/paused: prefer the top actively playing source
+  const firstPlaying =
+    [...devices]
+      .filter((d) => isRemoteDeviceActivelyPlaying(d))
+      .sort((a, b) => scoreRemoteDevicePriority(b) - scoreRemoteDevicePriority(a))[0] || null;
+
+  if (firstPlaying) {
+    // On Cloud (Office / 4G), never auto-jump from a pinned non-TV (Laptop/Phone) to a Home TV
+    if (!isHomeLan && pinned.deviceType !== 'tv' && firstPlaying.deviceType === 'tv') {
+      return pinned;
+    }
+    return firstPlaying;
+  }
+
+  return pinned;
 }
 
 export function shouldAcceptRemoteCommand(

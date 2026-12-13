@@ -52,6 +52,7 @@ export class RemoteControlHub {
   private queuedCommands = new Map<string, RemoteCommand[]>();
   private remoteSubs = new Set<SseRemoteSubscriber>();
   private deviceSubs = new Set<SseDeviceSubscriber>();
+  private pendingDisconnectTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
   private deviceKey(profileId: string, deviceId: string): string {
     return `${sanitizeRemoteId(profileId, 'p1')}::${sanitizeRemoteId(deviceId, 'dev')}`;
@@ -133,6 +134,11 @@ export class RemoteControlHub {
     };
 
     const key = this.deviceKey(profileId, deviceId);
+    const pendingTimer = this.pendingDisconnectTimers.get(key);
+    if (pendingTimer) {
+      clearTimeout(pendingTimer);
+      this.pendingDisconnectTimers.delete(key);
+    }
     const sig = computeRemoteDeviceStateSignature(nextDevice);
     const prevSig = this.deviceSignatures.get(key);
     const changed = prevSig !== sig;
@@ -381,6 +387,12 @@ export class RemoteControlHub {
     };
     if (typeof sub.heartbeat.unref === 'function') sub.heartbeat.unref();
 
+    const dKey = this.deviceKey(profileId, deviceId);
+    const existingGrace = this.pendingDisconnectTimers.get(dKey);
+    if (existingGrace) {
+      clearTimeout(existingGrace);
+      this.pendingDisconnectTimers.delete(dKey);
+    }
     this.deviceSubs.add(sub);
     writeSseEvent(res, 'ready', {
       ok: true,
@@ -413,11 +425,38 @@ export class RemoteControlHub {
 
   private detachDeviceSub(sub: SseDeviceSubscriber): void {
     clearInterval(sub.heartbeat);
-    this.deviceSubs.delete(sub);
+    const wasPresent = this.deviceSubs.delete(sub);
     try {
       if (!sub.res.writableEnded && !sub.res.destroyed) sub.res.end();
     } catch {
       // ignore close errors
+    }
+    if (!wasPresent) return;
+
+    // If no active SSE socket remains for this device, evict it cleanly after a 5s reload grace window
+    // so closed browser tabs never linger as ghost "Redă" duplicates for 95 seconds!
+    let hasOtherSocket = false;
+    for (const other of this.deviceSubs) {
+      if (other.profileId === sub.profileId && other.deviceId === sub.deviceId) {
+        hasOtherSocket = true;
+        break;
+      }
+    }
+    if (!hasOtherSocket) {
+      const key = this.deviceKey(sub.profileId, sub.deviceId);
+      const prevTimer = this.pendingDisconnectTimers.get(key);
+      if (prevTimer) clearTimeout(prevTimer);
+      const timer = setTimeout(() => {
+        this.pendingDisconnectTimers.delete(key);
+        for (const active of this.deviceSubs) {
+          if (active.profileId === sub.profileId && active.deviceId === sub.deviceId) {
+            return;
+          }
+        }
+        this.removeDevice(sub.profileId, sub.deviceId);
+      }, 5_000);
+      if (typeof timer.unref === 'function') timer.unref();
+      this.pendingDisconnectTimers.set(key, timer);
     }
   }
 }

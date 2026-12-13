@@ -3,6 +3,11 @@ import {
 } from "../services/subtitleSearchService";
 import { scoreSmartSearchMatch } from "../utils/smartSearch";
 import {
+  MOVIE_WATCHED_PROGRESS_THRESHOLD,
+  isMovieProgressWatched,
+} from "../utils/vodSeekHelpers";
+export { MOVIE_WATCHED_PROGRESS_THRESHOLD, isMovieProgressWatched };
+import {
   TvPreferredQuality,
   TvSubFontSize,
 } from "../components/tv/VodNativeHlsPlayer";
@@ -1272,8 +1277,8 @@ export function isVodEntryWatched(
   stats?: SeriesEpisodeStats | null
 ): boolean {
   if (!entry) return false;
-  if (typeof entry.isWatched === 'boolean') return entry.isWatched;
   if (entry.item?.type === 'series') {
+    if (typeof entry.isWatched === 'boolean') return entry.isWatched;
     const watchedCount = getSeriesWatchedEpisodesCount(entry);
     if (watchedCount === 0) return false;
     const totalKnown =
@@ -1283,8 +1288,8 @@ export function isVodEntryWatched(
         : 0);
     return totalKnown > 0 && watchedCount >= totalKnown;
   }
-  const movDur = entry.duration && entry.duration > 60 ? entry.duration : 5400;
-  return (entry.currentTime || 0) >= movDur * 0.88;
+  // Movie rule: watched once it reached end credits (isWatched=true) or >= 95% duration
+  return isMovieProgressWatched(entry.currentTime, entry.duration, entry.isWatched);
 }
 
 export const SERIES_EPISODE_SORT_STORAGE_KEY = 'aether_series_episode_sort_v1';

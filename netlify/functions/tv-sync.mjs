@@ -15,6 +15,8 @@ import {
   mergeProfileListsWithTombstones,
   dedupeAndMergeSavedLists,
   dedupeAndMergeProgressMaps,
+  mergeRadioFavoritesPayload,
+  mergeTvChannelFavoritesPayload,
 } from '../../src/shared/continuitySync.mjs';
 
 const globalStore = globalThis.__aetherCloudSyncStore || {
@@ -551,17 +553,20 @@ export default async (req) => {
       });
     }
 
-    // 2b. /api/tv-radio-favorites (Per-profile Radio Favorites with timestamped sync)
+    // 2b. /api/tv-radio-favorites (Per-profile Radio Favorites with anti-wipe & tombstone sync)
     if (path.includes('tv-radio-favorites')) {
-      const { data: blobRadio } = await readBlobState(blobStore, `radio_v1_${profileId}`, isMutation);
+      const forceFreshRadio = isMutation || url.searchParams.get('fresh') === '1';
+      const { data: blobRadio } = await readBlobState(
+        blobStore,
+        `radio_v1_${profileId}`,
+        forceFreshRadio
+      );
       let currentRadioFavs = globalStore.radioFavsByProfile[profileId] || null;
       if (blobRadio && Array.isArray(blobRadio.stations)) {
-        const blobTs = Number(blobRadio.updatedAt) || 0;
-        const curTs = Number(currentRadioFavs?.updatedAt) || 0;
-        if (!currentRadioFavs || blobTs > curTs) {
-          currentRadioFavs = blobRadio;
-          globalStore.radioFavsByProfile[profileId] = currentRadioFavs;
-        }
+        currentRadioFavs = currentRadioFavs
+          ? mergeRadioFavoritesPayload(currentRadioFavs, blobRadio)
+          : blobRadio;
+        globalStore.radioFavsByProfile[profileId] = currentRadioFavs;
       }
       if (req.method === 'POST') {
         const incoming = await req.json().catch(() => null);
@@ -570,14 +575,17 @@ export default async (req) => {
           typeof incoming === 'object' &&
           Array.isArray(incoming.stations)
         ) {
-          const incomingTs = Number(incoming.updatedAt) || Date.now();
-          const currentTs = Number(currentRadioFavs?.updatedAt) || 0;
-          if (!currentRadioFavs || incomingTs >= currentTs) {
-            currentRadioFavs = {
-              updatedAt: incomingTs,
-              stations: incoming.stations.slice(0, 300),
-            };
-            globalStore.radioFavsByProfile[profileId] = currentRadioFavs;
+          const prevJson = JSON.stringify(currentRadioFavs || null);
+          const merged = mergeRadioFavoritesPayload(currentRadioFavs, incoming);
+          currentRadioFavs = {
+            updatedAt: Number(merged.updatedAt) || Date.now(),
+            stations: merged.stations.slice(0, 300),
+            ...(merged.removedMap && Object.keys(merged.removedMap).length > 0
+              ? { removedMap: merged.removedMap }
+              : {}),
+          };
+          globalStore.radioFavsByProfile[profileId] = currentRadioFavs;
+          if (JSON.stringify(currentRadioFavs) !== prevJson) {
             await writeBlobState(blobStore, `radio_v1_${profileId}`, currentRadioFavs);
           }
         }
@@ -596,17 +604,20 @@ export default async (req) => {
       );
     }
 
-    // 2c. /api/tv-channel-favorites (Per-profile TV Channel Favorites with timestamped sync)
+    // 2c. /api/tv-channel-favorites (Per-profile TV Channel Favorites with anti-wipe & tombstone sync)
     if (path.includes('tv-channel-favorites')) {
-      const { data: blobTvCh } = await readBlobState(blobStore, `tvch_v1_${profileId}`, isMutation);
+      const forceFreshTvCh = isMutation || url.searchParams.get('fresh') === '1';
+      const { data: blobTvCh } = await readBlobState(
+        blobStore,
+        `tvch_v1_${profileId}`,
+        forceFreshTvCh
+      );
       let currentTvFavs = globalStore.tvFavChannelsByProfile[profileId] || null;
       if (blobTvCh && Array.isArray(blobTvCh.channels)) {
-        const blobTs = Number(blobTvCh.updatedAt) || 0;
-        const curTs = Number(currentTvFavs?.updatedAt) || 0;
-        if (!currentTvFavs || blobTs > curTs) {
-          currentTvFavs = blobTvCh;
-          globalStore.tvFavChannelsByProfile[profileId] = currentTvFavs;
-        }
+        currentTvFavs = currentTvFavs
+          ? mergeTvChannelFavoritesPayload(currentTvFavs, blobTvCh)
+          : blobTvCh;
+        globalStore.tvFavChannelsByProfile[profileId] = currentTvFavs;
       }
       if (req.method === 'POST') {
         const incoming = await req.json().catch(() => null);
@@ -615,14 +626,17 @@ export default async (req) => {
           typeof incoming === 'object' &&
           Array.isArray(incoming.channels)
         ) {
-          const incomingTs = Number(incoming.updatedAt) || Date.now();
-          const currentTs = Number(currentTvFavs?.updatedAt) || 0;
-          if (!currentTvFavs || incomingTs >= currentTs) {
-            currentTvFavs = {
-              updatedAt: incomingTs,
-              channels: incoming.channels.slice(0, 300),
-            };
-            globalStore.tvFavChannelsByProfile[profileId] = currentTvFavs;
+          const prevJson = JSON.stringify(currentTvFavs || null);
+          const merged = mergeTvChannelFavoritesPayload(currentTvFavs, incoming);
+          currentTvFavs = {
+            updatedAt: Number(merged.updatedAt) || Date.now(),
+            channels: merged.channels.slice(0, 400),
+            ...(merged.removedMap && Object.keys(merged.removedMap).length > 0
+              ? { removedMap: merged.removedMap }
+              : {}),
+          };
+          globalStore.tvFavChannelsByProfile[profileId] = currentTvFavs;
+          if (JSON.stringify(currentTvFavs) !== prevJson) {
             await writeBlobState(blobStore, `tvch_v1_${profileId}`, currentTvFavs);
           }
         }

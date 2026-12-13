@@ -2248,14 +2248,20 @@ export const TvOsdChannelList: React.FC<TvOsdChannelListProps> = ({
       } flex flex-col select-none text-white overflow-hidden relative`}
     >
       {/* Top Integrated Single-Row Header Bar */}
-      <div className="flex items-center justify-between gap-1.5 px-3.5 py-2.5 bg-white/[0.04] border-b border-white/10 shrink-0 overflow-x-auto no-scrollbar">
+      <div
+        className={`flex items-center justify-between gap-1.5 ${
+          isOverlayMode ? 'px-4 py-3' : 'px-3.5 py-2.5'
+        } bg-white/[0.04] border-b border-white/10 shrink-0 overflow-x-auto no-scrollbar`}
+      >
         <div className="flex items-center gap-1.5 min-w-0 shrink-0">
           {enteredFromGroups && (
             <button
               type="button"
               data-osd-action-btn="true"
               onClick={() => setViewMode('groups')}
-              className="h-8 px-2.5 rounded-full bg-blue-500/20 hover:bg-blue-500/35 border border-blue-400/40 text-xs font-extrabold text-blue-200 whitespace-nowrap shrink-0 inline-flex items-center gap-1 transition-all cursor-pointer"
+              className={`${
+                isOverlayMode ? 'h-9 px-3 text-sm' : 'h-8 px-2.5 text-xs'
+              } rounded-full bg-blue-500/20 hover:bg-blue-500/35 border border-blue-400/40 font-extrabold text-blue-200 whitespace-nowrap shrink-0 inline-flex items-center gap-1 transition-all cursor-pointer`}
               title="Înapoi la Grupuri (Back)"
             >
               <span>← Grupuri</span>
@@ -2266,20 +2272,22 @@ export const TvOsdChannelList: React.FC<TvOsdChannelListProps> = ({
             type="button"
             data-osd-action-btn="true"
             onClick={openGroupsView}
-            className="h-8 px-3 rounded-full bg-white/[0.07] hover:bg-white/[0.14] border border-white/15 inline-flex items-center gap-2 text-white whitespace-nowrap shrink-0 focus:bg-blue-600 focus:outline-none transition-all cursor-pointer"
+            className={`${
+              isOverlayMode ? 'h-9 px-3.5' : 'h-8 px-3'
+            } rounded-full bg-white/[0.07] hover:bg-white/[0.14] border border-white/15 inline-flex items-center gap-2 text-white whitespace-nowrap shrink-0 focus:bg-blue-600 focus:outline-none transition-all cursor-pointer`}
             title="Deschide Grupuri & Playlist-uri (Butonul Albastru)"
           >
             {selectedThemeId === 'FAV' ? (
-              <Star className="w-3.5 h-3.5 text-amber-400 fill-amber-400 shrink-0" />
+              <Star className={`${isOverlayMode ? 'w-4 h-4' : 'w-3.5 h-3.5'} text-amber-400 fill-amber-400 shrink-0`} />
             ) : (
-              <Tv className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+              <Tv className={`${isOverlayMode ? 'w-4 h-4' : 'w-3.5 h-3.5'} text-sky-400 shrink-0`} />
             )}
-            <span className="text-xs sm:text-sm font-extrabold tracking-tight whitespace-nowrap">
+            <span className={`${isOverlayMode ? 'text-sm sm:text-base' : 'text-xs sm:text-sm'} font-extrabold tracking-tight whitespace-nowrap`}>
               {selectedThemeId === 'FAV'
                 ? 'Favorite TV'
                 : activeThemeTab.shortLabel.replace(/^\s*/, '')}
             </span>
-            <span className="text-[11px] font-bold text-sky-300/90 whitespace-nowrap">
+            <span className={`${isOverlayMode ? 'text-xs' : 'text-[11px]'} font-bold text-sky-300/90 whitespace-nowrap`}>
               • {flatChannels.length}
             </span>
           </button>
@@ -2291,19 +2299,27 @@ export const TvOsdChannelList: React.FC<TvOsdChannelListProps> = ({
             type="button"
             data-osd-action-btn="true"
             onClick={() => changeGroupPage(-1)}
-            className="hidden sm:inline-flex h-8 px-2.5 rounded-full bg-white/[0.06] hover:bg-white/[0.14] border border-white/10 text-xs font-bold text-zinc-200 whitespace-nowrap shrink-0 items-center justify-center transition-all cursor-pointer"
+            className={`hidden sm:inline-flex ${
+              isOverlayMode ? 'h-9 px-3 text-sm' : 'h-8 px-2.5 text-xs'
+            } rounded-full bg-white/[0.06] hover:bg-white/[0.14] border border-white/10 font-bold text-zinc-200 whitespace-nowrap shrink-0 items-center justify-center transition-all cursor-pointer`}
             title="Pagina anterioară din grup (Săgeată Stânga)"
           >
             ◀ Pag
           </button>
-          <span className="hidden sm:inline-flex h-8 px-2.5 rounded-full bg-white/[0.04] border border-white/10 text-[11px] font-extrabold text-sky-300 tabular-nums whitespace-nowrap shrink-0 items-center justify-center">
+          <span
+            className={`hidden sm:inline-flex ${
+              isOverlayMode ? 'h-9 px-3 text-xs' : 'h-8 px-2.5 text-[11px]'
+            } rounded-full bg-white/[0.04] border border-white/10 font-extrabold text-sky-300 tabular-nums whitespace-nowrap shrink-0 items-center justify-center`}
+          >
             {currentGroupPage}/{totalGroupPages}
           </span>
           <button
             type="button"
             data-osd-action-btn="true"
             onClick={() => changeGroupPage(1)}
-            className="hidden sm:inline-flex h-8 px-2.5 rounded-full bg-white/[0.06] hover:bg-white/[0.14] border border-white/10 text-xs font-bold text-zinc-200 whitespace-nowrap shrink-0 items-center justify-center transition-all cursor-pointer"
+            className={`hidden sm:inline-flex ${
+              isOverlayMode ? 'h-9 px-3 text-sm' : 'h-8 px-2.5 text-xs'
+            } rounded-full bg-white/[0.06] hover:bg-white/[0.14] border border-white/10 font-bold text-zinc-200 whitespace-nowrap shrink-0 items-center justify-center transition-all cursor-pointer`}
             title="Pagina următoare din grup (Săgeată Dreapta)"
           >
             Pag ▶
@@ -2312,13 +2328,15 @@ export const TvOsdChannelList: React.FC<TvOsdChannelListProps> = ({
             type="button"
             data-osd-action-btn="true"
             onClick={() => setIsSearchBarOpen((v) => !v)}
-            className={`h-8 px-3 rounded-full border text-xs font-bold whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 transition-all cursor-pointer ${
+            className={`${
+              isOverlayMode ? 'h-9 px-3.5 text-sm' : 'h-8 px-3 text-xs'
+            } rounded-full border font-bold whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 transition-all cursor-pointer ${
               isSearchBarOpen || searchQuery
                 ? 'bg-gradient-to-r from-blue-600 to-sky-500 border-sky-300/60 text-white shadow-[0_0_14px_rgba(56,189,248,0.35)]'
                 : 'bg-white/[0.06] border-white/10 text-zinc-200 hover:bg-white/[0.14]'
             }`}
           >
-            <Search className="w-3.5 h-3.5 shrink-0" />
+            <Search className={`${isOverlayMode ? 'w-4 h-4' : 'w-3.5 h-3.5'} shrink-0`} />
             <span>Caută</span>
           </button>
           {isOverlayMode && onCloseOverlay && (
@@ -2515,15 +2533,15 @@ export const TvOsdChannelList: React.FC<TvOsdChannelListProps> = ({
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'space-between',
-                    gap: '10px',
+                    gap: isOverlayMode ? '12px' : '10px',
                     width: '100%',
-                    height: '48px',
-                    minHeight: '48px',
-                    maxHeight: '48px',
-                    marginBottom: '3px',
-                    paddingLeft: '10px',
-                    paddingRight: '10px',
-                    borderRadius: '14px',
+                    height: isOverlayMode ? '58px' : '48px',
+                    minHeight: isOverlayMode ? '58px' : '48px',
+                    maxHeight: isOverlayMode ? '58px' : '48px',
+                    marginBottom: isOverlayMode ? '4px' : '3px',
+                    paddingLeft: isOverlayMode ? '14px' : '10px',
+                    paddingRight: isOverlayMode ? '14px' : '10px',
+                    borderRadius: isOverlayMode ? '16px' : '14px',
                     background: isFocused
                       ? 'linear-gradient(90deg, rgba(37, 99, 235, 0.82) 0%, rgba(14, 165, 233, 0.65) 100%)'
                       : isCurrent
@@ -2541,17 +2559,21 @@ export const TvOsdChannelList: React.FC<TvOsdChannelListProps> = ({
                   className="w-full text-left transition-none cursor-pointer outline-none hover:bg-white/[0.06]"
                 >
                   {/* LEFT: Channel Number + Logo with crisp fallback badge */}
-                  <div className="flex items-center gap-2 shrink-0">
+                  <div className={`flex items-center ${isOverlayMode ? 'gap-2.5' : 'gap-2'} shrink-0`}>
                     <span
-                      className={`w-6 text-right text-xs font-extrabold tabular-nums ${
+                      className={`${isOverlayMode ? 'w-7 text-sm' : 'w-6 text-xs'} text-right font-extrabold tabular-nums ${
                         isFocused ? 'text-white' : 'text-slate-400'
                       }`}
                     >
                       {idx + 1}
                     </span>
 
-                    <div className="relative w-8 h-6 rounded-md bg-white/10 border border-white/15 flex items-center justify-center overflow-hidden shrink-0">
-                      <span className="text-[10px] font-extrabold text-sky-300 select-none">
+                    <div
+                      className={`relative ${
+                        isOverlayMode ? 'w-10 h-7 rounded-lg' : 'w-8 h-6 rounded-md'
+                      } bg-white/10 border border-white/15 flex items-center justify-center overflow-hidden shrink-0`}
+                    >
+                      <span className={`${isOverlayMode ? 'text-[11px]' : 'text-[10px]'} font-extrabold text-sky-300 select-none`}>
                         {shortBadge || 'TV'}
                       </span>
                       {effectiveLogo && (
@@ -2575,7 +2597,11 @@ export const TvOsdChannelList: React.FC<TvOsdChannelListProps> = ({
                         <span className="text-amber-400 text-xs leading-none shrink-0">
                           </span>
                       )}
-                      <span className="text-[14px] font-extrabold text-white truncate leading-tight">
+                      <span
+                        className={`${
+                          isOverlayMode ? 'text-[17px]' : 'text-[14px]'
+                        } font-extrabold text-white truncate leading-tight`}
+                      >
                         {ch.name}
                       </span>
                     </div>
@@ -2584,7 +2610,9 @@ export const TvOsdChannelList: React.FC<TvOsdChannelListProps> = ({
                       <div className="flex items-center gap-1.5 min-w-0 mt-0.5">
                         <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />
                         <span
-                          className={`text-[12px] font-semibold truncate leading-tight ${
+                          className={`${
+                            isOverlayMode ? 'text-[14px]' : 'text-[12px]'
+                          } font-semibold truncate leading-tight ${
                             isFocused ? 'text-amber-200' : 'text-slate-300'
                           }`}
                         >
@@ -2596,15 +2624,19 @@ export const TvOsdChannelList: React.FC<TvOsdChannelListProps> = ({
 
                   {/* RIGHT: +Remaining Minutes + Progress Pill */}
                   {nowProg && (
-                    <div className="flex items-center gap-1.5 shrink-0 pl-1">
+                    <div className="flex items-center gap-2 shrink-0 pl-1">
                       <span
-                        className={`text-[11px] font-bold tabular-nums ${
+                        className={`${isOverlayMode ? 'text-[13px]' : 'text-[11px]'} font-bold tabular-nums ${
                           isFocused ? 'text-white' : 'text-slate-400'
                         }`}
                       >
                         +{stats.remainingMin}m
                       </span>
-                      <span className="w-8 h-1.5 rounded-full bg-white/20 overflow-hidden inline-block">
+                      <span
+                        className={`${
+                          isOverlayMode ? 'w-10 h-2' : 'w-8 h-1.5'
+                        } rounded-full bg-white/20 overflow-hidden inline-block`}
+                      >
                         <span
                           className={`block h-full rounded-full ${
                             isFocused ? 'bg-white' : 'bg-sky-400'
@@ -2675,7 +2707,11 @@ export const TvOsdChannelList: React.FC<TvOsdChannelListProps> = ({
       )}
 
       {/* Bottom Integrated 4-Color Remote Legend Bar */}
-      <div className="border-t border-white/10 bg-black/40 px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs font-bold text-zinc-200 shrink-0 overflow-x-auto no-scrollbar">
+      <div
+        className={`border-t border-white/10 bg-black/40 ${
+          isOverlayMode ? 'px-4 py-3 text-sm' : 'px-3.5 py-2.5 text-xs'
+        } flex items-center justify-between gap-2 font-bold text-zinc-200 shrink-0 overflow-x-auto no-scrollbar`}
+      >
         <div className="flex items-center gap-1.5 sm:gap-2 mx-auto sm:mx-0 sm:ml-auto whitespace-nowrap">
           <button
             type="button"

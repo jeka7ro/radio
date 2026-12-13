@@ -419,9 +419,16 @@ export const TvPlayerModal: React.FC<TvPlayerModalProps> = ({
   }, []);
   const tvBackTouchRef = useRef<{ x: number; y: number } | null>(null);
   const tvFullBackBtnAtRef = useRef<number>(0);
-  const [isFullModeExpanded, setIsFullModeExpanded] = useState(
-    () => !isMobilePhone && isSmartTvFullMode
-  );
+  const [isFullModeExpanded, setIsFullModeExpanded] = useState(() => {
+    if (inlineEmbeddedMode && typeof window !== 'undefined') {
+      const win = window as Window & { __filmioLaunchTvFullOnce?: boolean };
+      if (win.__filmioLaunchTvFullOnce) {
+        win.__filmioLaunchTvFullOnce = false;
+        return true;
+      }
+    }
+    return !isMobilePhone && isSmartTvFullMode;
+  });
   const [isSplitFullscreen, setIsSplitFullscreen] = useState(false);
   const effectiveTvFullMode =
     isFullModeExpanded ||
@@ -814,9 +821,18 @@ export const TvPlayerModal: React.FC<TvPlayerModalProps> = ({
         firstRow?.focus({ preventScroll: true });
       }, 50);
     };
+    const onLaunchFullscreenEvent = () => {
+      if (!inlineEmbeddedMode) return;
+      if (typeof window !== 'undefined') {
+        (window as Window & { __filmioLaunchTvFullOnce?: boolean }).__filmioLaunchTvFullOnce = false;
+      }
+      enterTvFullMode();
+    };
     window.addEventListener('aether:tv-enter-full-mode', onEnterFullModeEvent);
+    window.addEventListener('aether:tv-launch-fullscreen', onLaunchFullscreenEvent);
     return () => {
       window.removeEventListener('aether:tv-enter-full-mode', onEnterFullModeEvent);
+      window.removeEventListener('aether:tv-launch-fullscreen', onLaunchFullscreenEvent);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -2002,11 +2018,21 @@ export const TvPlayerModal: React.FC<TvPlayerModalProps> = ({
       }}
       style={
         effectiveTvFullMode
-          ? {
-            height: 'var(--ios-pwa-app-height, 100dvh)',
-            minHeight: 'var(--ios-pwa-app-height, 100dvh)',
-            maxHeight: 'var(--ios-pwa-app-height, 100dvh)',
-          }
+          ? isMobilePhone
+            ? {
+              height: 'var(--ios-pwa-app-height, 100vh)',
+              minHeight: 'var(--ios-pwa-app-height, 100vh)',
+              maxHeight: 'var(--ios-pwa-app-height, 100vh)',
+            }
+            : {
+              position: 'fixed',
+              top: 0,
+              right: 0,
+              bottom: 0,
+              left: 0,
+              width: '100%',
+              height: '100%',
+            }
           : undefined
       }
       data-tv-inline-shell={inlineEmbeddedMode && !effectiveTvFullMode && !isSplitFullscreen ? 'true' : undefined}
@@ -2232,7 +2258,8 @@ export const TvPlayerModal: React.FC<TvPlayerModalProps> = ({
             {/* Video Area (Full height in TV Full Mode, or flex-1 above compact EPG in Split-View so EPG + Upcoming Shows are never pushed off screen) */}
             <div
               ref={videoContainerRef}
-              className={`group/video relative w-full bg-black flex items-center justify-center overflow-hidden ${effectiveTvFullMode && !showSideColumn && !isInfoPanelOpen
+              style={effectiveTvFullMode ? { height: '100%', minHeight: 0 } : undefined}
+              className={`group/video relative w-full bg-black flex items-center justify-center overflow-hidden ${effectiveTvFullMode
                 ? 'h-full flex-1 min-h-0'
                 : 'aspect-video shrink-0 lg:aspect-auto lg:flex-1 lg:min-h-0'
                 }`}
@@ -2364,7 +2391,7 @@ export const TvPlayerModal: React.FC<TvPlayerModalProps> = ({
                     }
                   }}
                   style={{
-                    top: 'max(3.5rem, calc(var(--safe-top, env(safe-area-inset-top, 0px)) + 0.75rem))',
+                    top: isMobilePhone ? 'calc(56px + var(--safe-top, 0px))' : '56px',
                   }}
                   className="absolute top-14 left-1/2 -translate-x-1/2 z-30 px-5 py-2.5 rounded-full bg-amber-500 hover:bg-amber-400 text-zinc-950 text-xs sm:text-sm font-extrabold inline-flex items-center gap-2 shadow-2xl animate-pulse cursor-pointer"
                 >
@@ -2414,17 +2441,20 @@ export const TvPlayerModal: React.FC<TvPlayerModalProps> = ({
                 !isOsdOverlayOpen && (
                   <div
                     style={{
+                      position: 'fixed',
                       top: isMobilePhone
-                        ? 'max(0.75rem, calc(var(--safe-top, env(safe-area-inset-top, 0px)) + 0.35rem))'
-                        : 'max(1.25rem, calc(var(--safe-top, env(safe-area-inset-top, 0px)) + 0.5rem))',
+                        ? 'calc(12px + var(--safe-top, 0px))'
+                        : '28px',
                       right: isMobilePhone
-                        ? 'max(0.75rem, calc(var(--safe-right, env(safe-area-inset-right, 0px)) + 0.35rem))'
-                        : 'max(1.5rem, calc(var(--safe-right, env(safe-area-inset-right, 0px)) + 0.5rem))',
+                        ? 'calc(12px + var(--safe-right, 0px))'
+                        : '24px',
                       left: isMobilePhone
-                        ? 'max(0.75rem, calc(var(--safe-left, env(safe-area-inset-left, 0px)) + 0.35rem))'
+                        ? 'calc(12px + var(--safe-left, 0px))'
                         : 'auto',
+                      bottom: 'auto',
+                      zIndex: 210,
                     }}
-                    className="absolute top-3 sm:top-5 right-3 sm:right-6 z-30 flex items-center justify-end gap-1.5 sm:gap-2"
+                    className="fixed top-3 sm:top-7 right-3 sm:right-6 z-[210] flex items-center justify-end gap-1.5 sm:gap-2"
                   >
                     <button
                       type="button"
@@ -2514,22 +2544,24 @@ export const TvPlayerModal: React.FC<TvPlayerModalProps> = ({
                       setIsOsdOverlayOpen(true);
                     }}
                     style={{
+                      position: 'fixed',
                       top: 'auto',
                       bottom: isMobilePhone
-                        ? 'max(0.75rem, calc(var(--safe-bottom, env(safe-area-inset-bottom, 0px)) + 0.25rem))'
-                        : 'max(1.25rem, calc(var(--safe-bottom, env(safe-area-inset-bottom, 0px)) + 0.25rem))',
+                        ? 'calc(12px + var(--safe-bottom, 0px))'
+                        : '20px',
                       left: isMobilePhone
-                        ? 'max(0.75rem, calc(var(--safe-left, env(safe-area-inset-left, 0px)) + 0.25rem))'
-                        : 'max(1.5rem, calc(var(--safe-left, env(safe-area-inset-left, 0px)) + 0.5rem))',
+                        ? 'calc(12px + var(--safe-left, 0px))'
+                        : '24px',
                       right: isMobilePhone
-                        ? 'max(0.75rem, calc(var(--safe-right, env(safe-area-inset-right, 0px)) + 0.25rem))'
-                        : 'max(1.5rem, calc(var(--safe-right, env(safe-area-inset-right, 0px)) + 0.5rem))',
+                        ? 'calc(12px + var(--safe-right, 0px))'
+                        : '24px',
+                      zIndex: 210,
                       backgroundColor: 'rgba(10, 15, 28, 0.92)',
                       border: '1px solid rgba(148, 163, 184, 0.22)',
                       borderRadius: '24px',
                       boxShadow: '0 24px 64px rgba(0, 0, 0, 0.8)',
                     }}
-                    className="absolute bottom-3 sm:bottom-5 inset-x-3 sm:inset-x-6 z-30 rounded-2xl sm:rounded-3xl backdrop-blur-2xl shadow-2xl overflow-hidden cursor-pointer select-none"
+                    className="fixed bottom-3 sm:bottom-5 inset-x-3 sm:inset-x-6 z-[210] rounded-2xl sm:rounded-3xl backdrop-blur-2xl shadow-2xl overflow-hidden cursor-pointer select-none"
                   >
                     {/* Top Edge Full-Width EPG / Archive Progress Line (clickable to seek when playing from Archive) */}
                     <div
@@ -2541,7 +2573,7 @@ export const TvPlayerModal: React.FC<TvPlayerModalProps> = ({
                           ? 'Click pe bară pentru a derula emisiunea din Arhivă'
                           : undefined
                       }
-                      className={`w-full ${activeArchiveProg ? 'h-2 cursor-pointer' : 'h-1'
+                      className={`w-full ${activeArchiveProg ? 'h-2.5 cursor-pointer' : 'h-1.5'
                         } bg-white/15 overflow-hidden`}
                     >
                       <div
@@ -2559,11 +2591,11 @@ export const TvPlayerModal: React.FC<TvPlayerModalProps> = ({
                     </div>
 
                     {isMobilePhone ? (
-                      <div className="px-3.5 py-2.5 space-y-1">
+                      <div className="px-4 py-3.5 space-y-1.5">
                         {/* Mobile Row 1: # + Fav + Channel Name | Resolution + Clock */}
                         <div className="flex items-center justify-between gap-2 min-w-0">
                           <div className="flex items-center min-w-0">
-                            <span className="text-xs font-extrabold text-zinc-400 mr-1.5 shrink-0 tabular-nums">
+                            <span className="text-sm font-extrabold text-zinc-400 mr-2 shrink-0 tabular-nums">
                               {Math.max(
                                 1,
                                 tvQueue.findIndex(
@@ -2573,23 +2605,23 @@ export const TvPlayerModal: React.FC<TvPlayerModalProps> = ({
                             </span>
                             {isFavorite && (
                               <span
-                                className="text-amber-400 text-xs mr-1 shrink-0"
+                                className="text-amber-400 text-sm mr-1.5 shrink-0"
                                 aria-hidden="true"
                               >
                                 ★
                               </span>
                             )}
-                            <span className="text-sm font-extrabold text-white truncate">
+                            <span className="text-base font-extrabold text-white truncate">
                               {currentTvChannel.name}
                             </span>
                           </div>
                           <div className="flex items-center gap-2 shrink-0">
-                            <span className="text-[11px] font-bold text-sky-400 shrink-0 tabular-nums">
+                            <span className="text-xs font-bold text-sky-400 shrink-0 tabular-nums">
                               {videoResolution ||
                                 currentTvChannel.resolution ||
                                 '1920x1080'}
                             </span>
-                            <span className="text-xs font-bold text-zinc-200 tabular-nums shrink-0">
+                            <span className="text-sm font-bold text-zinc-200 tabular-nums shrink-0">
                               {new Date().toLocaleTimeString('ro-RO', {
                                 hour: '2-digit',
                                 minute: '2-digit',
@@ -2600,7 +2632,7 @@ export const TvPlayerModal: React.FC<TvPlayerModalProps> = ({
 
                         {/* Mobile Row 2: Current EPG/Archive Time & Title | Remaining Time */}
                         {(activeArchiveProg || epg?.now) && (
-                          <div className="flex items-center justify-between gap-2 text-xs text-zinc-300 min-w-0">
+                          <div className="flex items-center justify-between gap-2 text-sm text-zinc-300 min-w-0">
                             <span className="truncate">
                               <span className="tabular-nums text-zinc-400 mr-1.5">
                                 {activeArchiveProg
@@ -2637,7 +2669,7 @@ export const TvPlayerModal: React.FC<TvPlayerModalProps> = ({
                           display: 'table',
                           tableLayout: 'fixed',
                           width: '100%',
-                          padding: '12px 22px',
+                          padding: '18px 28px',
                         }}
                       >
                         {/* Left (26%): Channel Number + Favorite Star + Channel Name */}
@@ -2649,15 +2681,15 @@ export const TvPlayerModal: React.FC<TvPlayerModalProps> = ({
                             whiteSpace: 'nowrap',
                             overflow: 'hidden',
                             textOverflow: 'ellipsis',
-                            paddingRight: '16px',
+                            paddingRight: '20px',
                           }}
                         >
                           <span
                             style={{
-                              fontSize: '22px',
+                              fontSize: '26px',
                               fontWeight: 800,
                               color: '#ffffff',
-                              marginRight: '10px',
+                              marginRight: '12px',
                               verticalAlign: 'middle',
                             }}
                           >
@@ -2672,7 +2704,7 @@ export const TvPlayerModal: React.FC<TvPlayerModalProps> = ({
                             <span
                               style={{
                                 color: '#fbbf24',
-                                fontSize: '18px',
+                                fontSize: '20px',
                                 marginRight: '8px',
                                 verticalAlign: 'middle',
                               }}
@@ -2681,7 +2713,7 @@ export const TvPlayerModal: React.FC<TvPlayerModalProps> = ({
                           )}
                           <span
                             style={{
-                              fontSize: '20px',
+                              fontSize: '24px',
                               fontWeight: 700,
                               color: '#ffffff',
                               verticalAlign: 'middle',
@@ -2697,7 +2729,7 @@ export const TvPlayerModal: React.FC<TvPlayerModalProps> = ({
                             display: 'table-cell',
                             width: '60%',
                             verticalAlign: 'middle',
-                            paddingRight: '16px',
+                            paddingRight: '20px',
                           }}
                         >
                           {/* Row 1: Current Programme */}
@@ -2706,14 +2738,14 @@ export const TvPlayerModal: React.FC<TvPlayerModalProps> = ({
                               display: 'table',
                               tableLayout: 'fixed',
                               width: '100%',
-                              marginBottom: '4px',
+                              marginBottom: '6px',
                             }}
                           >
                             <span
                               style={{
                                 display: 'table-cell',
-                                width: '135px',
-                                fontSize: '16px',
+                                width: '154px',
+                                fontSize: '19px',
                                 color: '#e4e4e7',
                                 whiteSpace: 'nowrap',
                                 verticalAlign: 'middle',
@@ -2728,14 +2760,14 @@ export const TvPlayerModal: React.FC<TvPlayerModalProps> = ({
                             <span
                               style={{
                                 display: 'table-cell',
-                                fontSize: '17px',
+                                fontSize: '21px',
                                 fontWeight: 700,
                                 color: '#ffffff',
                                 whiteSpace: 'nowrap',
                                 overflow: 'hidden',
                                 textOverflow: 'ellipsis',
                                 verticalAlign: 'middle',
-                                paddingRight: '10px',
+                                paddingRight: '12px',
                               }}
                             >
                               {activeArchiveProg
@@ -2745,11 +2777,11 @@ export const TvPlayerModal: React.FC<TvPlayerModalProps> = ({
                             <span
                               style={{
                                 display: 'table-cell',
-                                width: '115px',
+                                width: '132px',
                                 textAlign: 'right',
-                                fontSize: '15px',
+                                fontSize: '18px',
                                 color: activeArchiveProg ? '#fbbf24' : '#e4e4e7',
-                                fontWeight: activeArchiveProg ? 700 : 400,
+                                fontWeight: activeArchiveProg ? 700 : 500,
                                 whiteSpace: 'nowrap',
                                 verticalAlign: 'middle',
                               }}
@@ -2778,8 +2810,8 @@ export const TvPlayerModal: React.FC<TvPlayerModalProps> = ({
                                 <span
                                   style={{
                                     display: 'table-cell',
-                                    width: '135px',
-                                    fontSize: '15px',
+                                    width: '154px',
+                                    fontSize: '17px',
                                     color: '#a1a1aa',
                                     whiteSpace: 'nowrap',
                                     verticalAlign: 'middle',
@@ -2792,14 +2824,14 @@ export const TvPlayerModal: React.FC<TvPlayerModalProps> = ({
                                 <span
                                   style={{
                                     display: 'table-cell',
-                                    fontSize: '15px',
+                                    fontSize: '18px',
                                     fontWeight: 400,
                                     color: '#d4d4d8',
                                     whiteSpace: 'nowrap',
                                     overflow: 'hidden',
                                     textOverflow: 'ellipsis',
                                     verticalAlign: 'middle',
-                                    paddingRight: '10px',
+                                    paddingRight: '12px',
                                   }}
                                 >
                                   {nextProg?.title || ''}
@@ -2807,9 +2839,9 @@ export const TvPlayerModal: React.FC<TvPlayerModalProps> = ({
                                 <span
                                   style={{
                                     display: 'table-cell',
-                                    width: '115px',
+                                    width: '132px',
                                     textAlign: 'right',
-                                    fontSize: '15px',
+                                    fontSize: '17px',
                                     color: '#a1a1aa',
                                     whiteSpace: 'nowrap',
                                     verticalAlign: 'middle',
@@ -2838,7 +2870,7 @@ export const TvPlayerModal: React.FC<TvPlayerModalProps> = ({
                         >
                           <div
                             style={{
-                              fontSize: '17px',
+                              fontSize: '21px',
                               fontWeight: 700,
                               color: '#ffffff',
                               lineHeight: 1.2,
@@ -2850,13 +2882,13 @@ export const TvPlayerModal: React.FC<TvPlayerModalProps> = ({
                             })}
                           </div>
                           {effectiveLogo && (
-                            <div style={{ margin: '3px 0' }}>
+                            <div style={{ margin: '4px 0' }}>
                               <img
                                 src={effectiveLogo}
                                 alt=""
                                 style={{
-                                  height: '22px',
-                                  maxWidth: '80px',
+                                  height: '30px',
+                                  maxWidth: '104px',
                                   objectFit: 'contain',
                                   display: 'inline-block',
                                 }}
@@ -2865,7 +2897,7 @@ export const TvPlayerModal: React.FC<TvPlayerModalProps> = ({
                           )}
                           <div
                             style={{
-                              fontSize: '13px',
+                              fontSize: '15px',
                               fontWeight: 700,
                               color: '#38bdf8',
                               lineHeight: 1.2,
@@ -2906,11 +2938,12 @@ export const TvPlayerModal: React.FC<TvPlayerModalProps> = ({
                   }}
                 >
                   <div
+                    data-tv-osd-overlay-box="true"
                     style={{
-                      width: isMobilePhone ? '94vw' : '86vw',
-                      maxWidth: '880px',
-                      height: isMobilePhone ? '82%' : '78vh',
-                      maxHeight: '600px',
+                      width: isMobilePhone ? '95vw' : '90vw',
+                      maxWidth: '1060px',
+                      height: isMobilePhone ? '85%' : '84vh',
+                      maxHeight: '740px',
                       display: 'flex',
                       flexDirection: 'column',
                       overflow: 'hidden',
@@ -3009,7 +3042,8 @@ export const TvPlayerModal: React.FC<TvPlayerModalProps> = ({
             </div>
 
             {/* Compact EPG / Archive Program Guide & Progress Line Section */}
-            {isInfoPanelOpen &&
+            {!effectiveTvFullMode &&
+              isInfoPanelOpen &&
               (activeArchiveProg ||
                 epg?.now ||
                 (epg?.upcoming && epg.upcoming.length > 0)) && (

@@ -10,6 +10,11 @@ import {
   dedupeAndMergeProgressMaps,
   mergeProfileListsWithTombstones,
   dedupeAndMergeSavedLists,
+  getRadioStationSyncKey,
+  isDefaultOnlyRadioFavoriteList,
+  mergeRadioFavoritesPayload,
+  getTvChannelSyncKey,
+  mergeTvChannelFavoritesPayload,
 } from '../src/shared/continuitySync.mjs';
 
 test('compactProgressItem strips heavy Cinemeta bloat while preserving playback routing fields', () => {
@@ -265,4 +270,71 @@ test('mergeTwoProgressEntries preserves per-episode duration on series switch an
   };
   const healed = mergeTwoProgressEntries(poisonedCloud, poisonedCloud);
   assert.equal(healed.duration, 5859);
+});
+
+test('mergeRadioFavoritesPayload blocks fresh-device default wipes, auto-rescues Office Mac favorites, and honors explicit removals', () => {
+  const defaultStations = [
+    { stationuuid: '96253329-0601-11e8-ae97-52543be04c81', name: 'RMC Hits', url: 'https://icy.unitedradio.it/rmcweb001' },
+    { stationuuid: 'fav-radio-kissfm-ro', name: 'Kiss FM Romania', url: 'https://live.kissfm.ro/kissfm.aacp' },
+    { stationuuid: 'fav-radio-zu-ro', name: 'Radio ZU', url: 'https://live4ro.antenaplay.ro/radiozu/radiozu-48000.m3u8' },
+  ];
+  const customDfm = { stationuuid: 'custom-dfm-ru', name: 'DFM Russian Dance', url: 'https://dfm.hostingradio.ru/dfm96.aacp' };
+  const customVanya = { stationuuid: '63688c44-e90b-11e8-a471-52543be04c81', name: 'РАДИО ВАНЯ', url: 'https://icecast-radiovanya.cdnvideo.ru/radiovanya' };
+  const custom7 = { stationuuid: 'custom-radio7-ru', name: 'Радио 7 на семи холмах', url: 'https://radio7.ru/stream' };
+
+  assert.equal(isDefaultOnlyRadioFavoriteList(defaultStations), true);
+  assert.equal(isDefaultOnlyRadioFavoriteList([customDfm, ...defaultStations]), false);
+
+  // 1. Fresh device pushing defaults (even with newer Date.now()!) MUST NOT wipe user's custom stations!
+  const cloudWithCustom = { updatedAt: 100_000, stations: [customDfm, customVanya, ...defaultStations] };
+  const freshDefaultPush = { updatedAt: 200_000, stations: defaultStations, isDefaultSeed: false };
+  const protectedState = mergeRadioFavoritesPayload(cloudWithCustom, freshDefaultPush);
+  assert.equal(protectedState.stations.some((s) => s.stationuuid === 'custom-dfm-ru'), true);
+  assert.equal(protectedState.stations.some((s) => s.stationuuid === '63688c44-e90b-11e8-a471-52543be04c81'), true);
+
+  // 2. AUTO-RECOVERY: Cloud was accidentally wiped to 11 defaults at 13:31:56 (ts=200_000);
+  //    Office Mac opens later with older localStorage (ts=100_000) containing user's real stations -> MUST RESCUE ALL!
+  const wipedCloud = { updatedAt: 200_000, stations: defaultStations };
+  const officeMacLocal = { updatedAt: 100_000, stations: [customDfm, customVanya, custom7, ...defaultStations] };
+  const rescued = mergeRadioFavoritesPayload(wipedCloud, officeMacLocal);
+  assert.equal(rescued.stations.length, 6);
+  assert.equal(rescued.stations[0].stationuuid, 'custom-dfm-ru');
+  assert.ok(rescued.updatedAt > wipedCloud.updatedAt);
+
+  // 3. Multi-device union: Office Mac added DFM (ts=300_000), Home iPad added Radio 7 (ts=305_000) -> BOTH kept!
+  const devA = { updatedAt: 300_000, stations: [customDfm, ...defaultStations] };
+  const devB = { updatedAt: 305_000, stations: [custom7, ...defaultStations] };
+  const unioned = mergeRadioFavoritesPayload(devA, devB);
+  assert.equal(unioned.stations.some((s) => s.stationuuid === 'custom-dfm-ru'), true);
+  assert.equal(unioned.stations.some((s) => s.stationuuid === 'custom-radio7-ru'), true);
+
+  // 4. Explicit unfavorite removal via removedMap tombstone -> station stays deleted across sync!
+  const delKey = getRadioStationSyncKey(customDfm);
+  const afterRemove = mergeRadioFavoritesPayload(unioned, {
+    updatedAt: 310_000,
+    stations: unioned.stations.filter((s) => s.stationuuid !== 'custom-dfm-ru'),
+    removedMap: { [delKey]: 310_000 },
+  });
+  assert.equal(afterRemove.stations.some((s) => s.stationuuid === 'custom-dfm-ru'), false);
+  assert.equal(afterRemove.stations.some((s) => s.stationuuid === 'custom-radio7-ru'), true);
+});
+
+test('mergeTvChannelFavoritesPayload blocks fresh-device seed overwrites and respects explicit removals', () => {
+  const ch1 = { id: 'ch_1', name: 'Первый канал', url: 'http://example/1.m3u8' };
+  const ch2 = { id: 'ch_2', name: 'Pro TV', url: 'http://example/2.m3u8' };
+  const ch3 = { id: 'ch_3', name: 'Custom Sport', url: 'http://example/3.m3u8' };
+
+  // Seed payload from fresh device never wipes existing TV favorites
+  const cur = { updatedAt: 10_000, channels: [ch3, ch1] };
+  const blocked = mergeTvChannelFavoritesPayload(cur, { updatedAt: 0, channels: [ch1, ch2], isDefaultSeed: true });
+  assert.deepEqual(blocked.channels.map((c) => c.id), ['ch_3', 'ch_1']);
+
+  // Explicit removal works cleanly
+  const delKey = getTvChannelSyncKey(ch3);
+  const removed = mergeTvChannelFavoritesPayload(cur, {
+    updatedAt: 20_000,
+    channels: [ch1],
+    removedMap: { [delKey]: 20_000 },
+  });
+  assert.deepEqual(removed.channels.map((c) => c.id), ['ch_1']);
 });

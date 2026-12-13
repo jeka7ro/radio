@@ -8,6 +8,7 @@ import {
   waitForLocalBridgeProbe,
 } from './deviceContinuityService';
 import {
+  type AirPlaySyncTelemetry,
   type AudioZoneInfo,
   type AudioZoneTrackSnapshot,
   type SignalPathGrade,
@@ -17,7 +18,13 @@ import {
   resolveSonosGroupHost,
 } from '../server/audioZonesProtocol';
 
-export type { AudioZoneInfo, AudioZoneTrackSnapshot, SignalPathGrade, SignalPathSummary };
+export type {
+  AirPlaySyncTelemetry,
+  AudioZoneInfo,
+  AudioZoneTrackSnapshot,
+  SignalPathGrade,
+  SignalPathSummary,
+};
 export { formatDevialetSourceLabel, resolveSonosGroupHost };
 
 export const LOCAL_AUDIO_ZONE_ID = 'local';
@@ -31,6 +38,7 @@ export interface AudioZonesClientState {
   remoteNetwork: boolean;
   airplaySyncAvailable: boolean;
   airplaySyncMemberIds: string[];
+  airplaySyncTelemetry: AirPlaySyncTelemetry | null;
   isLoading: boolean;
   error: string | null;
   zones: AudioZoneInfo[];
@@ -71,6 +79,7 @@ let state: AudioZonesClientState = {
   remoteNetwork: false,
   airplaySyncAvailable: false,
   airplaySyncMemberIds: [],
+  airplaySyncTelemetry: null,
   isLoading: false,
   error: null,
   zones: [],
@@ -185,6 +194,7 @@ export async function refreshAudioZones(force = false): Promise<AudioZoneInfo[]>
         remoteNetwork: true,
         airplaySyncAvailable: false,
         airplaySyncMemberIds: [],
+        airplaySyncTelemetry: null,
         zones: [],
         activeZoneId: LOCAL_AUDIO_ZONE_ID,
         error: null,
@@ -236,6 +246,7 @@ export async function refreshAudioZones(force = false): Promise<AudioZoneInfo[]>
         lanIp?: string;
         airplaySyncAvailable?: boolean;
         airplaySyncMemberIds?: string[];
+        airplaySyncTelemetry?: AirPlaySyncTelemetry | null;
         zones?: AudioZoneInfo[];
         error?: string;
       };
@@ -247,6 +258,7 @@ export async function refreshAudioZones(force = false): Promise<AudioZoneInfo[]>
           lanIp: '',
           airplaySyncAvailable: false,
           airplaySyncMemberIds: [],
+          airplaySyncTelemetry: null,
           zones: [],
           activeZoneId: LOCAL_AUDIO_ZONE_ID,
           isLoading: false,
@@ -286,6 +298,7 @@ export async function refreshAudioZones(force = false): Promise<AudioZoneInfo[]>
         lanIp: data.lanIp || '',
         airplaySyncAvailable: syncAvail,
         airplaySyncMemberIds: derivedSyncMembers,
+        airplaySyncTelemetry: data.airplaySyncTelemetry ?? null,
         zones,
         activeZoneId: nextActiveId,
         isLoading: false,
@@ -333,15 +346,24 @@ export async function pollAudioZoneState(
       zone?: AudioZoneInfo;
       coordinator?: AudioZoneInfo;
       zones?: AudioZoneInfo[];
+      airplaySyncMemberIds?: string[];
+      airplaySyncTelemetry?: AirPlaySyncTelemetry | null;
       queue?: AudioZoneTrackSnapshot[];
     };
     if (!data.ok) return null;
     if (Array.isArray(data.zones)) {
-      setState({
+      const nextPatch: Partial<AudioZonesClientState> = {
         zones: mergeZonesPreservingLocalVolume(data.zones),
         coreAvailable: true,
         lastUpdatedAt: Date.now(),
-      });
+      };
+      if (Array.isArray(data.airplaySyncMemberIds)) {
+        nextPatch.airplaySyncMemberIds = data.airplaySyncMemberIds;
+      }
+      if (data.airplaySyncTelemetry !== undefined) {
+        nextPatch.airplaySyncTelemetry = data.airplaySyncTelemetry;
+      }
+      setState(nextPatch);
     }
     const target = data.coordinator || data.zone || null;
     if (!target) return null;
@@ -599,7 +621,7 @@ export async function setAudioZoneMute(
 }
 
 export async function groupAudioZones(payload: {
-  action: 'join' | 'ungroup' | 'group_all' | 'sync_all' | 'sync_clear';
+  action: 'join' | 'ungroup' | 'group_all' | 'sync_all' | 'sync_clear' | 'resync';
   mode?: 'sonos' | 'airplay';
   coordinatorId?: string;
   memberId?: string;
@@ -607,7 +629,8 @@ export async function groupAudioZones(payload: {
   const res = await postAudioZoneApi<{
     zones?: AudioZoneInfo[];
     airplaySyncMemberIds?: string[];
-  }>('/api/audio-zones/group', payload, 18_000);
+    airplaySyncTelemetry?: AirPlaySyncTelemetry | null;
+  }>('/api/audio-zones/group', payload, 22_000);
   if (Array.isArray(res.zones)) {
     const syncMembers = Array.isArray(res.airplaySyncMemberIds)
       ? res.airplaySyncMemberIds
@@ -615,11 +638,39 @@ export async function groupAudioZones(payload: {
     setState({
       zones: res.zones,
       airplaySyncMemberIds: syncMembers,
+      ...(res.airplaySyncTelemetry !== undefined
+        ? { airplaySyncTelemetry: res.airplaySyncTelemetry }
+        : {}),
       lastUpdatedAt: Date.now(),
     });
     return res.zones;
   }
   return refreshAudioZones(true);
+}
+
+export async function setAudioZoneSyncOffset(
+  zoneId: string,
+  offsetMs: number
+): Promise<AudioZoneInfo[]> {
+  const clamped = Math.max(-250, Math.min(250, Math.round(offsetMs)));
+  setState({
+    zones: state.zones.map((z) => (z.id === zoneId ? { ...z, syncOffsetMs: clamped } : z)),
+  });
+  const res = await postAudioZoneApi<{
+    zones?: AudioZoneInfo[];
+    airplaySyncTelemetry?: AirPlaySyncTelemetry | null;
+  }>('/api/audio-zones/sync-offset', { zoneId, offsetMs: clamped }, 22_000);
+  if (Array.isArray(res.zones)) {
+    setState({
+      zones: res.zones,
+      ...(res.airplaySyncTelemetry !== undefined
+        ? { airplaySyncTelemetry: res.airplaySyncTelemetry }
+        : {}),
+      lastUpdatedAt: Date.now(),
+    });
+    return res.zones;
+  }
+  return state.zones;
 }
 
 export async function setDevialetNightMode(

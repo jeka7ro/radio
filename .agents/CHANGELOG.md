@@ -6,6 +6,342 @@ Acest fișier ține evidența tuturor modificărilor făcute în proiect, indife
 
 ---
 
+### 2026-12-13 12:54 — **Card Now Playing unificat (identic cu Telecomandă) pe `Continuă` / tab-uri restrânse + `Recente` pe 2 coloane** (`FilmioRemoteView.tsx`)
+- **Autor:** Antigravity
+- **Ce:**
+  - [FilmioRemoteView.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/FilmioRemoteView.tsx): cardul persistent Now Playing din modul restrâns (`data-remote-narrow-now-playing="true"`) are acum aceeași structură ca în Telecomandă — rândul de sus cu badge (`TV Live` / `Redă acum` / `Radio` / `Muzică`) + iconițele PiP & AirPlay alăturate, titlu + EPG + `Urmează`, transport complet (`⏮ · ⏸/▶ · ⏭`), bară de progres cu ore live (`ora start · -X min · ora final`) și rândul complet de control (`← · 🏠 · Vol- · Mut · Vol+`).
+  - `Recente` se afișează acum pe **2 coloane** (`grid-cols-2 gap-2`) cu carduri responsive compacte și în modul fereastră restrânsă (în `Continuă` și sub bara de volum), reducând la jumătate înălțimea verticală.
+- **De ce:** Cererile utilizatorului pentru consistență vizuală între Telecomandă și tab-ul `Continuă` + afișare compactă pe 2 coloane a listei `Recente` în modul restrâns.
+- **Fișiere:** `src/views/FilmioRemoteView.tsx`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-13 12:34 — **Eliminat tab-ul duplicat `Surse Audio (4)` din `Live & Muzică` + afișat direct catalogul complet `Filme / Seriale` în `Caută & Catalog` (`/remote`)** (`FilmioRemoteView.tsx`)
+- **Autor:** Antigravity
+- **Ce:**
+  - [FilmioRemoteView.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/FilmioRemoteView.tsx): scos tab-ul duplicat `Surse Audio (4)` din bara `Live & Muzică` (rămân curat doar `TV Live | Radio Live | Muzică`; sursele audio se controlează direct din iconița din header și din sidebar → modal).
+  - În tab-ul `Caută` / `Caută & Catalog`, înlocuit placeholder-ul gol „Emisiuni populare” cu catalogul real complet `<RemoteCatalogBrowser>` (`Acasă`, `Filme`, `Seriale`, `Top IMDb`, `4K UHD`, `Kinozal RU`, `Emisiuni RU`) accesibil instant la 1 click.
+- **De ce:** Cererea utilizatorului — `Surse Audio` era duplicat cu header-ul, iar catalogul de `Filme` și `Seriale` lipsea din fluxul principal pe `/remote`.
+- **Fișiere:** `src/views/FilmioRemoteView.tsx`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-13 12:30 — **Adăugată bară de progres EPG + interval orar pe fiecare canal TV Online din `/remote`** (`FilmioRemoteView.tsx`)
+- **Autor:** Antigravity
+- **Ce:**
+  - [FilmioRemoteView.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/FilmioRemoteView.tsx): adăugată bară de progres aurie live (`getEpgProgressPercent`) + interval orar (`ora start–ora final`) pe fiecare canal din lista `Canale favorite` (sub bara de volum) și din tab-ul `TV Live`, plus încărcare EPG `RU` alături de `RO` pe tab-ul `TV Live`.
+- **De ce:** Cererea utilizatorului pentru bară de progres EPG pe cardurile canalelor TV Online din `/remote`.
+- **Fișiere:** `src/views/FilmioRemoteView.tsx`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-13 12:27 — **Dublu-tap stânga/dreapta pe ecran pentru derulare ±10s (stil YouTube / VLC) pe iPad și iPhone** (`vodSeekHelpers.ts`, `VodNativeHlsPlayer.tsx`, `vodSeekAndEpisodeNav.test.ts`)
+- **Autor:** Antigravity
+- **Ce:**
+  - [vodSeekHelpers.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/utils/vodSeekHelpers.ts): adăugate funcțiile pure `resolveStageTapZone()` (35% stânga / 30% centru / 35% dreapta) și `evaluateDoubleTapSeek()` (dublu-tap `±10s` cu lanț rapid cumulativ `-10s → -20s → -30s` / `+10s → +20s → +30s`, centru 1-tap OSD instant).
+  - [VodNativeHlsPlayer.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/components/tv/VodNativeHlsPlayer.tsx): integrat dublu-tap stânga/dreapta pe iPhone & iPad (cu `touch-action: manipulation`, dezactivarea `onDoubleClick` fullscreen pe ecrane tactile, protecție pinch-to-zoom 2 degete și indicator vizual semitransparent stânga/dreapta `-10s` / `+10s`).
+  - [vodSeekAndEpisodeNav.test.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/tests/vodSeekAndEpisodeNav.test.ts): adăugate teste unitare complete pentru zonele de tap, lanțul cumulativ și schimbarea părții.
+- **De ce:** Cererea utilizatorului pentru derulare rapidă prin atingere stânga/dreapta pe iPad și iPhone ca în YouTube / VLC Player.
+- **Fișiere:** `src/utils/vodSeekHelpers.ts`, `src/components/tv/VodNativeHlsPlayer.tsx`, `tests/vodSeekAndEpisodeNav.test.ts`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-13 12:12 — **Bara Now Playing din modul restrâns (`/remote`) mărită cu butoane de volum & eliminată bara dublă de căutare din header** (`FilmioRemoteView.tsx`)
+- **Autor:** Antigravity
+- **Ce:**
+  - [FilmioRemoteView.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/FilmioRemoteView.tsx): eliminată bara de căutare mobilă permanentă din `<header>` (mutată curat exclusiv în interiorul tab-ului `Caută` din bara de instrumente de jos).
+  - Mărit cardul persistent Now Playing din modul restrâns (`data-remote-narrow-now-playing="true"` — copertă `56×56px`, titlu `15px` bold, bară de progres live inclusiv pentru TV EPG) și adăugat rândul de butoane de volum (`Vol-`, `Mut`, `Vol+`) direct în el (`data-remote-narrow-volume="true"`).
+- **De ce:** Cererea utilizatorului — în modul restrâns bara de conținut trebuia să fie mai generoasă și cu butoane de volum, iar bara de căutare din header dubla butonul `Caută` din bara de instrumente.
+- **Fișiere:** `src/views/FilmioRemoteView.tsx`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-13 12:08 — **Aliniat badge-ul `TV Live` / status și cele 2 iconițe (Mini Player + AirPlay) într-un singur rând orizontal pe cardul Now Playing din `/remote`** (`FilmioRemoteView.tsx`)
+- **Autor:** Antigravity
+- **Ce:**
+  - [FilmioRemoteView.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/FilmioRemoteView.tsx): înlocuit blocul vertical `absolute flex-col` cu un rând unic orizontal (`data-remote-hero-header="true"`, badge stânga + cele 2 iconițe alăturate dreapta), eliberând 100% din lățimea cardului pentru titlu și EPG pe TV Live, Film/Serial, Radio și Muzică.
+- **De ce:** Cererea utilizatorului — cele 2 iconițe suprapuse vertical lângă `TV Live` arătau înghesuit și tăiau din lățimea textului.
+- **Fișiere:** `src/views/FilmioRemoteView.tsx`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-13 12:04 — **Filme văzute la generic/95% ascunse din Continuă vizionarea + EPG cu bară progres live pe TV Remote + listă contextuală Favorite TV/Radio sub volum** (`smartTvLampaHelpers.ts`, `VodNativeHlsPlayer.tsx`, `SmartTvLampaViewCore.tsx`, `remoteControlProtocol.ts`, `FilmioRemoteView.tsx`)
+- **Autor:** Antigravity
+- **Ce:**
+  - [smartTvLampaHelpers.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/smartTvLampaHelpers.ts) + [VodNativeHlsPlayer.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/components/tv/VodNativeHlsPlayer.tsx) + [SmartTvLampaViewCore.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/SmartTvLampaViewCore.tsx) + [FilmioRemoteView.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/FilmioRemoteView.tsx): adăugat `MOVIE_WATCHED_PROGRESS_THRESHOLD = 0.95`, `isMovieProgressWatched()` și callback-ul `onCreditsReached` la atingerea genericului final; filmele care au ajuns la generic sau ≥ 95% sunt marcate automat „Văzut” și eliminate din „Continuă vizionarea” / `Recente` / `Filme` atât pe aplicația principală cât și pe `/remote` (păstrând badge-ul `Văzut` în căutare/detalii).
+  - [remoteControlProtocol.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/utils/remoteControlProtocol.ts) + [SmartTvLampaViewCore.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/SmartTvLampaViewCore.tsx) + [FilmioRemoteView.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/FilmioRemoteView.tsx): `remoteLiveTvState` se actualizează reactiv cu `epgRevision` și transmite `epgStart`/`epgEnd`/`epgNextStart`; `/remote` rezolvă și local EPG-ul canalului TV activ (RO/RU) și afișează titlul emisiunii + **bara de progres live** (`ora start · -X min · ora final`) + emisiunea următoare.
+  - [FilmioRemoteView.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/FilmioRemoteView.tsx): zona de sub bara de volum se adaptează inteligent la ce redă acum — **Canale favorite** când ești pe TV Live (cu EPG live & schimbare instant), **Radio favorite** când ești pe Radio Live, și **Recente** când ești pe Filme/Seriale/Idle.
+- **De ce:** Cererile utilizatorului: ascunderea filmelor terminate (generic/95%) din Continuă vizionarea, afișarea EPG + bară progres pe cardul TV Live din Remote și afișarea favoritelor TV/Radio sub volum în funcție de modul activ.
+- **Fișiere:** `src/views/smartTvLampaHelpers.ts`, `src/components/tv/VodNativeHlsPlayer.tsx`, `src/views/SmartTvLampaViewCore.tsx`, `src/utils/remoteControlProtocol.ts`, `src/views/FilmioRemoteView.tsx`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-13 11:55 — **Mutată secțiunea `Recente` fix sub bara de volum în coloana Telecomandă (`/remote`)** (`FilmioRemoteView.tsx`)
+- **Autor:** Antigravity
+- **Ce:**
+  - [FilmioRemoteView.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/FilmioRemoteView.tsx): adăugată secțiunea `Recente` (`data-remote-deck-recent="true"`, ultimele 4 titluri cu progres + buton rapid Play) fix sub bara de volum `[← · 🏠 · Vol- · Mut · Vol+]` (și deasupra butonului pliabil `Touchpad & Tastatură TV`).
+  - Pe desktop split-view, ascuns duplicatul `Recente` din coloana din dreapta (`Biblioteca mea`) astfel încât cele 4 carduri să nu se dubleze vizual pe ecran; pe mobil / mod detașat rămâne accesibil și în tab-ul `Continuă & Favorite`.
+- **De ce:** Cererea explicită a utilizatorului — spațiul de sub butoanele de volum să afișeze imediat titlurile `Recente`.
+- **Fișiere:** `src/views/FilmioRemoteView.tsx`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-13 11:49 — **Mutată bara de volum (`← 🏠 🔉 🔇 🔊`) fix sub cardul de conținut + Play/Pauză & ascuns implicit Touchpad + Tastatură TV pe `/remote`** (`FilmioRemoteView.tsx`)
+- **Autor:** Antigravity
+- **Ce:**
+  - [FilmioRemoteView.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/FilmioRemoteView.tsx): mutat rândul `← · 🏠 · Vol- · Mut · Vol+` într-o bară compactă permanent vizibilă (`data-remote-volume-strip="true"`) fix sub cardul de conținut și butoanele Play/Pauză.
+  - Secțiunea `Touchpad / Săgeți & Tastatură TV` pornește acum **ascunsă / restrânsă implicit** (`isNavPadOpen = false`) într-un buton pliabil compact (`Touchpad & Tastatură TV ⌄`) și se extinde la atingere.
+- **De ce:** Utilizatorul a cerut acces imediat la volum sub cardul de conținut și butoanele de redare, fără ca Touchpad-ul mare și Tastatura TV să ocupe ecranul permanent.
+- **Fișiere:** `src/views/FilmioRemoteView.tsx`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-13 11:36 — **Auto-selectare automată a primei surse care se redă pe `/remote`** (`remoteControlProtocol.ts`, `FilmioRemoteView.tsx`, `remoteControl.test.ts`)
+- **Autor:** Antigravity
+- **Ce:**
+  - [remoteControlProtocol.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/utils/remoteControlProtocol.ts): adăugat `isRemoteDeviceActivelyPlaying()` și `resolveAutoActiveTargetDevice()`, iar `scoreRemoteDevicePriority()` prioritizează acum orice dispozitiv care **redă activ** (`+100_000`, VOD/Live TV/Radio/Muzică) peste orice dispozitiv `idle` sau în pauză.
+  - [FilmioRemoteView.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/FilmioRemoteView.tsx): pe Home LAN, un pin vechi din `localStorage` (tab închis/offline sau dispozitiv `idle`) nu mai blochează Telecomanda pe ecran gol — afișează imediat prima sursă care se redă activ și o urmărește automat când o altă sursă pornește redarea. Păstrat 100% guard-ul de siguranță pe Cloud (Birou ≠ LG TV acasă). Lista de dispozitive afișează de asemenea sursele active primele.
+  - [remoteControl.test.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/tests/remoteControl.test.ts): adăugate 6 verificări unitare pentru auto-selectarea sursei active + protecția Cloud Birou.
+- **De ce:** Utilizatorul trebuia să deschidă lista și să aleagă manual sursa care reda (ex. LG Smart TV) din cauza unui pin vechi rămas în `localStorage` și a prioritizării TV `idle` peste Laptop activ.
+- **Fișiere:** `src/utils/remoteControlProtocol.ts`, `src/views/FilmioRemoteView.tsx`, `tests/remoteControl.test.ts`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-13 11:32 — **Auto-închidere automată a sidebar-ului `/remote` la micșorarea lățimii ferestrei** (`FilmioRemoteView.tsx`)
+- **Autor:** Antigravity
+- **Ce:**
+  - [FilmioRemoteView.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/FilmioRemoteView.tsx): la încărcarea pe ecrane `< 1180px`, sidebar-ul pornește întotdeauna închis (nu mai preia starea deschisă de pe desktop din `localStorage`).
+  - Adăugat listener `resize` (pasiv, bazat strict pe micșorarea `window.innerWidth`) care ascunde automat sidebar-ul/drawer-ul imediat ce fereastra este micșorată sub `1180px` (inclusiv când fereastra îngustă este redusă spre lățime minimă), și reafișează bara laterală pe desktop când fereastra revine `>= 1180px` (dacă utilizatorul nu a închis-o explicit).
+- **De ce:** La micșorarea ferestrei Chrome pe `/remote`, `isSidebarOpen` rămânea `true` și deschidea automat drawer-ul mobil `Categorii Filmio` peste telecomandă.
+- **Fișiere:** `src/views/FilmioRemoteView.tsx`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-13 11:30 — **Eliminat tab-ul duplicat de surse (`LG Smart TV` / `Mac / Laptop`) de deasupra cardului Now Playing pe `/remote`** (`FilmioRemoteView.tsx`)
+- **Autor:** Antigravity
+- **Ce:**
+  - Eliminat blocul `data-remote-source-switcher` (bara de tab-uri `LG Smart TV` / `Mac / Laptop` de deasupra cardului „Redă acum") din [FilmioRemoteView.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/FilmioRemoteView.tsx), deoarece schimbarea sursei se face deja direct din iconița compactă din bara de sus.
+- **De ce:** Cererea utilizatorului — bara de tab-uri era redundantă și încărca ecranul inutil.
+- **Fișiere:** `src/views/FilmioRemoteView.tsx`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-13 11:29 — **Butoane sursă ecran & sursă audio din bara de sus `/remote` exclusiv iconițe + curățare rapidă 5s tab-uri închise + bară surse lizibilă** (`FilmioRemoteView.tsx`, `remoteControlServer.ts`)
+- **Autor:** Antigravity
+- **Ce:**
+  - Eliminat complet textul de pe ambele butoane din bara de sus (`/remote`) din [FilmioRemoteView.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/FilmioRemoteView.tsx) — atât selectorul de ecran (`TV / Laptop`), cât și selectorul de sursă audio sunt acum butoane circulare identice `44×44px` doar cu iconiță + punct discret de stare.
+  - [remoteControlServer.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/server/remoteControlServer.ts): la închiderea socket-ului SSE al unui tab/dispozitiv, `detachDeviceSub()` îl elimină automat după 5 secunde de grație (suficient pentru `Cmd+R`), astfel încât tab-urile închise nu mai rămân blocate ca surse fantomă timp de 95s.
+  - [FilmioRemoteView.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/FilmioRemoteView.tsx): pastilele din bara rapidă de schimbare sursă nu se mai striveasc la o singură literă (`L...`, `M..`) — păstrează nume complete (`shrink-0 min-w-[138px]`) cu scroll orizontal fin și sufix distinct (`Radio`, `Muzică`, `TV`) când există mai multe tab-uri pe același dispozitiv.
+- **De ce:** Utilizatorul a cerut eliminarea completă a textului de pe butoanele sursă ecran & audio din bara de sus `/remote` și repararea surselor fantomă / strivite din bara de surse.
+- **Fișiere:** `src/views/FilmioRemoteView.tsx`, `src/server/remoteControlServer.ts`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-13 11:26 — **OSD de jos & Lista de Canale OK mai mari pe TV Online + Buton Verde de pe Acasă pornește direct primul canal TV Online** (`TvPlayerModal.tsx`, `TvOsdChannelList.tsx`, `SmartTvLampaViewCore.tsx`)
+- **Autor:** Antigravity
+- **Ce:**
+  - **OSD de jos mărit pe TV Online ([TvPlayerModal.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/components/tv/TvPlayerModal.tsx)):** mărite curat padding-ul (`18px 28px`), numărul și numele canalului (`26px` / `24px`), emisiunea curentă & următoare EPG (`19px`/`21px`/`18px`), ceasul (`21px`), logo-ul canalului (`30px`), rezoluția (`15px`) și bara de progres (`h-1.5`), plus scalare proporțională pe mobil.
+  - **Overlay-ul OK (Lista de Canale) mărit ([TvPlayerModal.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/components/tv/TvPlayerModal.tsx), [TvOsdChannelList.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/components/tv/TvOsdChannelList.tsx)):** container overlay mărit de la `880×600px` la `1060×740px` (`90vw × 84vh`), rânduri de canal în overlay mărite de la `48px` la `58px`, logo `40×28px`, titlu canal `17px`, EPG `14px`, header și bara de legendă mărite proporțional (păstrând split-view-ul compact).
+  - **Butonul Verde pe ecranul Acasă ([SmartTvLampaViewCore.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/SmartTvLampaViewCore.tsx), [TvPlayerModal.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/components/tv/TvPlayerModal.tsx)):** apăsarea butonului Verde de pe telecomandă (`keyCode 404 / 184 / ColorF1Green / Green / VK_GREEN / F2`) pe ecranul `home` oprește Radio dacă rulează, trece direct în `tv` și pornește imediat în ecran complet primul canal din TV Online (`favoriteTvChannels[0]` cu fallback pe `DEFAULT_SMART_FAVORITE_TV_CHANNELS[0]`).
+- **De ce:** Cerință explicită a utilizatorului pentru lizibilitate mai bună pe TV Online și acces rapid cu 1 buton la TV Live din ecranul Acasă.
+- **Fișiere:** `src/components/tv/TvPlayerModal.tsx`, `src/components/tv/TvOsdChannelList.tsx`, `src/views/SmartTvLampaViewCore.tsx`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-13 11:18 — **Fix transfer instant Radio & Muzică pe Devialet Phantom (și Sonos) din `/remote` & Filmio + eliminare iconiță Hi-Fi din bara de sus și cuvântul „boxe” din etichetele Surse Audio** (`remoteAudioZoneRouting.ts`, `FilmioRemoteView.tsx`, `SmartTvLampaViewCore.tsx`, `AudioZonesDrawer.tsx`, `RemoteFullPlayerModal.tsx`, `audioZonesServer.ts`, `remoteAudioZoneRouting.test.ts`)
+- **Autor:** Antigravity
+- **Ce:**
+  - **Cauza rădăcină dovedită (loguri QNAP + `/api/remote/state`):** când Radio (`RMC Hits`) sau Muzică (`Blinding Lights`) rula pe `Mac / Laptop`, `handleSelectAudioZone` din [FilmioRemoteView.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/FilmioRemoteView.tsx) nu transfera niciodată redarea de pe `targetDevice` către `Phantom Ultimate 108 dB` (nu se trimitea niciun `/api/audio-zones/play` spre QNAP), iar `playingHardwareZone` / `baseActiveRadio` / `activeMusic` / `hardwareOnlyZoneId` erau anulate ori de câte ori pe Mac/TV rămânea un Radio sau o piesă în pauză. În plus, `handleSelectAudioZone` din [SmartTvLampaViewCore.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/SmartTvLampaViewCore.tsx) ignora complet Radio (`currentStation`), iar Devialet Phantom (`LibRygelRenderer`) nu primea un UPnP `Stop` înainte de `SetAVTransportURI` atunci când avea un track anterior în `PAUSED`.
+  - **Fix complet & determinist:**
+    - Creat helper pur + teste TDD [remoteAudioZoneRouting.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/utils/remoteAudioZoneRouting.ts) & [remoteAudioZoneRouting.test.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/tests/remoteAudioZoneRouting.test.ts): `resolveRemoteAudioTransferAction()` + `resolveRemoteActivePlaybackOwner()`.
+    - [FilmioRemoteView.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/FilmioRemoteView.tsx): la selectarea `Phantom Ultimate 108 dB` (din modalul `Ieșire audio`, din tabul `Surse Audio` sau din barele `Redă Radio/Muzică pe`), oprește/pauzează instant redarea locală de pe Mac/TV și pornește imediat Radio/Muzica curentă direct pe Phantom; butoanele Play/Pause/Stop/Prev/Next controlează corect Phantom chiar și dacă pe Mac a rămas un media în pauză.
+    - [SmartTvLampaViewCore.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/SmartTvLampaViewCore.tsx): `handleSelectAudioZone` transferă acum și Radio (`currentStation`) pe Phantom/Sonos (pauzând browserul local).
+    - [audioZonesServer.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/server/audioZonesServer.ts): trimite UPnP `Stop` curat pe Devialet Phantom înainte de `SetAVTransportURI` (curăță orice pipeline `PAUSED` anterior) și adaugă headere DLNA `transferMode.dlna.org: Streaming` + `Accept-Ranges: none` pe stream-urile live `radio-proxy`.
+    - **UI bara de sus `/remote`:** eliminată iconița `Hi-Fi` (căști aurii `<Headphones>`) din bara de sus ([FilmioRemoteView.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/FilmioRemoteView.tsx)); eliminat cuvântul `Boxe` / `boxe` din butonul de surse audio (`Boxe (4)` → `Surse (4)`), tooltip-uri, `Grup Sync` și badge-ul AirPlay PTP ([AudioZonesDrawer.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/components/hifi/AudioZonesDrawer.tsx), [RemoteFullPlayerModal.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/components/remote/RemoteFullPlayerModal.tsx)).
+- **De ce:** Utilizatorul nu reușea să transfere redarea pe Devialet Phantom din `/remote`, și a cerut scoaterea iconiței Hi-Fi din bara de sus și eliminarea cuvântului „boxe” din eticheta de sursă audio.
+- **Fișiere:** `src/utils/remoteAudioZoneRouting.ts`, `tests/remoteAudioZoneRouting.test.ts`, `src/views/FilmioRemoteView.tsx`, `src/views/SmartTvLampaViewCore.tsx`, `src/components/hifi/AudioZonesDrawer.tsx`, `src/components/remote/RemoteFullPlayerModal.tsx`, `src/server/audioZonesServer.ts`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-13 11:02 — **Persistență secțiune activă și player Radio Live la Refresh (`Cmd+R` / Reload) + tratare curată Autoplay browser** (`sessionPlaybackPersistence.ts`, `useRadioStore.ts`, `useAudioPlayer.ts`, `SmartTvLampaViewCore.tsx`, `FilmioRemoteView.tsx`, `sessionPlaybackPersistence.test.ts`)
+- **Autor:** Antigravity
+- **Ce:**
+  - **Cauza rădăcină:** la refresh-ul paginii, `section` / `radioCountry` din [SmartTvLampaViewCore.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/SmartTvLampaViewCore.tsx), `activeTab` / `liveSubTab` / `radioRegion` din [FilmioRemoteView.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/FilmioRemoteView.tsx) și starea activă de redare radio (`currentStation`, `stationQueue`, `playerStatus`, `nowPlayingMeta`) din [useRadioStore.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/store/useRadioStore.ts) erau exclusiv în memorie — astfel încât orice refresh arunca utilizatorul înapoi pe Home și ștergea complet playerul Radio. În plus, [useAudioPlayer.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/hooks/useAudioPlayer.ts) trata `NotAllowedError` (blocare autoplay browser după refresh) ca eroare de stream cu retry-uri.
+  - **Fix chirurgical (`sessionStorage`, izolat pe profil + TTL 12h):**
+    - Creat helper pur [sessionPlaybackPersistence.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/utils/sessionPlaybackPersistence.ts) cu `save/load/clearRadioSessionToStorage`, `resolveRestoredTvSessionNav`, `resolveRestoredRemoteSessionNav`, `isAutoplayBlockedError`, `isPlayInterruptedError` și verificări stricte de acces (`isPinLocked`, `isAdminJeka`, `canAccessAdult`, `canAccessIedem`).
+    - [useRadioStore.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/store/useRadioStore.ts): salvează în `sessionStorage` postul activ, coada, piesa curentă și `wasPlaying` la redare/pauză; șterge imediat snapshot-ul la `stopRadio()` și `playTvChannel()`; restaurează sincron la reload fără flicker.
+    - [useAudioPlayer.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/hooks/useAudioPlayer.ts): reia automat stream-ul radio după refresh când browserul permite; dacă browserul blochează autoplay fără click (`NotAllowedError`), păstrează postul și playerul vizibil în stare curată `'paused'` (fără eroare și fără retry-uri); respectă blocarea PIN (`suppressAutoPlay`).
+    - [SmartTvLampaViewCore.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/SmartTvLampaViewCore.tsx) & [FilmioRemoteView.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/FilmioRemoteView.tsx): păstrează secțiunea activă (ex. `radio`, `music`, `tv`, `movies`, `series`, `recommendations`), filtrul `radioCountry` / `tvRegionId`, starea playerului mare Radio și tab-urile `/remote` (`Live & Muzică` → `Radio Live`) la refresh, fără a atinge invarianța de siguranță `LOCAL_AUDIO_ZONE_ID` pe boxele de acasă.
+  - **Teste TDD:** adăugat [sessionPlaybackPersistence.test.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/tests/sessionPlaybackPersistence.test.ts) (5 suite — round-trip radio, izolare profil/TTL, clasificare autoplay `NotAllowedError`/`AbortError`, restaurare secțiune TV + acces PIN/18+, restaurare tab-uri `/remote`).
+- **De ce:** La refresh în timpul ascultării Radio, aplicația arunca utilizatorul pe Home și făcea playerul Radio să dispară complet.
+- **Fișiere:** `src/utils/sessionPlaybackPersistence.ts`, `src/store/useRadioStore.ts`, `src/hooks/useAudioPlayer.ts`, `src/views/SmartTvLampaViewCore.tsx`, `src/views/FilmioRemoteView.tsx`, `tests/sessionPlaybackPersistence.test.ts`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-13 10:45 — **Fix critic anti-wipe & recuperare automată Favorite Radio și Canale TV între dispozitive (Birou Mac ↔ Acasă QNAP ↔ Live `filmio.my`)** (`continuitySync.mjs`, `continuitySync.d.mts`, `useRadioStore.ts`, `tv-sync.mjs`, `FilmioRemoteView.tsx`, `continuitySync.test.ts`)
+- **Autor:** Antigravity
+- **Ce:**
+  - **Cauza rădăcină dovedită (`2026-12-12 13:31:56` pe `https://filmio.my/api/tv-radio-favorites?profileId=p1`):** în [useRadioStore.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/store/useRadioStore.ts), `switchRadioFavoritesProfile('p1')` pe orice dispozitiv/browser/PWA nou cu `localStorage` gol crea cele 11 posturi implicite cu `updatedAt: Date.now()` și apela imediat `pushProfileRadioFavsToRemote()` ÎNAINTE de a descărca lista din cloud — suprascriind în Netlify Blobs toate posturile de radio (și canalele TV) salvate anterior de utilizator. În plus, `netlify/functions/tv-sync.mjs` înlocuia orb toată lista pe bază de `incomingTs >= currentTs`, fără protecție anti-wipe și fără tombstones.
+  - **Protecție izomorfă client + server ([continuitySync.mjs](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/shared/continuitySync.mjs), [continuitySync.d.mts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/shared/continuitySync.d.mts)):**
+    - Adăugate `mergeRadioFavoritesPayload()` și `mergeTvChannelFavoritesPayload()` cu `removedMap` (tombstones pe ștergeri explicite) + union pe adăugări multi-dispozitiv.
+    - Blochează strict orice suprascriere din partea unui dispozitiv nou (`isDefaultSeed: true` / `updatedAt <= 0` / listă pur-implicită de 11 posturi fără ștergeri explicite).
+    - **Auto-recuperare pentru Mac-ul de la birou:** dacă în cloud sunt doar cele 11 posturi implicite iar dispozitivul local (ex. Mac-ul de la birou) are încă posturile reale ale utilizatorului în `localStorage`, sincronizarea le recuperează automat și le urcă în cloud cu timestamp proaspăt chiar dacă timestamp-ul local era anterior suprascrierii de ieri!
+  - **Client ([useRadioStore.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/store/useRadioStore.ts), [FilmioRemoteView.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/FilmioRemoteView.tsx)):**
+    - `switchRadioFavoritesProfile()` și `persist.merge` nu mai pun niciodată `Date.now()` și nu mai fac `POST` la inițializare pe dispozitive goale (`updatedAt: 0, isDefaultSeed: true`); scos și push-ul forțat `RMC_HITS_STATION`.
+    - `toggleFavorite()` / `toggleFavoriteTvChannel()` / `/remote` `handleToggleRemoteRadioFavorite()` salvează `removedMap` și folosesc `?fresh=1` la citire.
+  - **Server ([tv-sync.mjs](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/netlify/functions/tv-sync.mjs)):** `/api/tv-radio-favorites` și `/api/tv-channel-favorites` folosesc merge anti-wipe + `?fresh=1` + write-dedupe în Netlify Blobs.
+  - **Teste TDD ([continuitySync.test.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/tests/continuitySync.test.ts)):** adăugate suite pentru anti-wipe, auto-recuperare Mac birou, union multi-dispozitiv și tombstones (`10/10` PASS).
+- **De ce:** Posturile de radio adăugate ieri la favorite de pe Mac-ul de la birou au fost suprascrise în cloud de un seed implicit venit dintr-o sesiune proaspătă cu `localStorage` gol.
+- **Fișiere:** `src/shared/continuitySync.mjs`, `src/shared/continuitySync.d.mts`, `src/store/useRadioStore.ts`, `netlify/functions/tv-sync.mjs`, `src/views/FilmioRemoteView.tsx`, `tests/continuitySync.test.ts`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-13 02:27 — **Eliminat toate subtitlurile descriptive/instructive inutile din `/remote`** (`FilmioRemoteView.tsx`, `RemoteCatalogBrowser.tsx`)
+- **Autor:** Antigravity
+- **Ce:** Eliminate din [FilmioRemoteView.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/FilmioRemoteView.tsx) și [RemoteCatalogBrowser.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/components/remote/RemoteCatalogBrowser.tsx) subtitlurile descriptive redundante („Pornește instant pe …”, „Catalog separat 18+ · pornește direct pe …”, „Privat · fără istoric · redă direct pe …”, „Scrie aici cu tastatura telefonului …”, „Explorează filme… / vezi detalii înainte de a porni pe TV” etc.), păstrând doar titlurile curate ale secțiunilor.
+- **De ce:** Cerință explicită a utilizatorului.
+- **Fișiere:** `src/views/FilmioRemoteView.tsx`, `src/components/remote/RemoteCatalogBrowser.tsx`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-13 02:26 — **Eliminat textul descriptiv inutil din cardul idle al `/remote`** (`FilmioRemoteView.tsx`)
+- **Autor:** Antigravity
+- **Ce:** Scos paragraful „Alege un film, serial, canal TV sau post Radio și pornește-l direct pe ecran.” (și fallback-ul de text lung) din cardul de stare `Pregătit` al [FilmioRemoteView.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/FilmioRemoteView.tsx), lăsând doar titlul curat (`<Dispozitiv> · Pregătit`) și cele 3 butoane rapide.
+- **De ce:** Cerință explicită a utilizatorului.
+- **Fișiere:** `src/views/FilmioRemoteView.tsx`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-12 17:20 — **Fix `/remote` (Кстати & seriale): episod complet vizibil (`S1 · Ep. 105`), memorare & sincronizare sortare episoade (`1 → N` / `N → 1`) și eliminare sezoane fantomă goale (`2, 3, 4`) pe TV și Remote** (`vodSeekHelpers.ts`, `RemoteVodDetailModal.tsx`, `FilmioRemoteView.tsx`, `RemoteFullPlayerModal.tsx`, `SmartTvLampaViewCore.tsx`, `vodSeekAndEpisodeNav.test.ts`)
+- **Autor:** Antigravity
+- **Ce:**
+  - **Episod trunchiat în cardul „Redă acum” ([FilmioRemoteView.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/FilmioRemoteView.tsx), [RemoteFullPlayerModal.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/components/remote/RemoteFullPlayerModal.tsx), [vodSeekHelpers.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/utils/vodSeekHelpers.ts)):** `Sezonul 1 · Episodul 105` era tăiat la `Sezonul 1 · Episodul 1...` din cauza lățimii + `truncate`. Introdus `formatRemoteVodEpisodeLabel()` (`S1 · Ep. 105`) fără `truncate` pe numărul episodului, vizibil complet pe orice ecran.
+  - **Memorare sortare episoade per serial în `/remote` ([RemoteVodDetailModal.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/components/remote/RemoteVodDetailModal.tsx), [FilmioRemoteView.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/FilmioRemoteView.tsx)):** `RemoteVodDetailModal` făcea `setSortDesc(false)` la fiecare deschidere/tick și ignora `episodesSortDesc` salvat în `/api/tv-progress` și `localStorage` (`aether_series_episode_sort_v1`). Acum păstrează `episodesSortDesc` la încărcarea `/api/tv-progress`, îl citește prin `resolveRemoteSeriesSortDesc()` la deschidere (inclusiv preferința `N → 1` deja salvată de TV pentru *Кстати*), și salvează imediat orice schimbare atât în `localStorage` cât și în `/api/tv-progress` (sincronizat TV ↔ iPhone ↔ iPad ↔ Mac).
+  - **Eliminare sezoane fantomă goale (`Sezonul 2, 3, 4`) la *Кстати* și emisiuni cu un singur sezon continuu ([SmartTvLampaViewCore.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/SmartTvLampaViewCore.tsx), [RemoteVodDetailModal.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/components/remote/RemoteVodDetailModal.tsx), [FilmioRemoteView.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/FilmioRemoteView.tsx)):**
+    - Pe TV (`SmartTvLampaViewCore.tsx`), pentru `isSyntheticVkShow` cu episoade reale deja încărcate din VK Video, blocat padding-ul din `activeVodItem.seasonsCount` și din vechiul `savedProg.totalSeasons` / `progSeasons` (care fabrica sezoane goale `2, 3, 4`).
+    - Pe `/remote`, adăugat `resolveRemoteAvailableSeasons()` care elimină automat sezoanele goale fantomă `> 1` pe show-uri continue cu un singur sezon (ex. *Кстати* 120 episoade în S1), păstrând intacte toate sezoanele serialelor multi-sezon reale (ex. *Полярный* S1–S4).
+  - **Teste TDD ([vodSeekAndEpisodeNav.test.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/tests/vodSeekAndEpisodeNav.test.ts)):** adăugate 3 suite noi (`15/15` PASS).
+- **De ce:** Utilizatorul a arătat pe *Кстати* în `/remote` că nu se vedea numărul episodului (`Episodul 1...`), sortarea episoadelor se reseta mereu la `1 → N` și apăreau 4 sezoane din care 2, 3 și 4 erau goale.
+- **Fișiere:** `src/utils/vodSeekHelpers.ts`, `src/components/remote/RemoteVodDetailModal.tsx`, `src/components/remote/RemoteFullPlayerModal.tsx`, `src/views/FilmioRemoteView.tsx`, `src/views/SmartTvLampaViewCore.tsx`, `tests/vodSeekAndEpisodeNav.test.ts`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-12 15:25 — **Sincronizare multi-room de precizie sub-milisecundă pe boxe (Devialet Phantom + Sonos Arc/Port/One): handoff curat Sonos, compensare automată DSP/acustică la nivel de eșantion, barieră PTP completă, telemetrie live și calibrare persistentă ms** (`audioZonesProtocol.ts`, `airplaySyncEngine.ts`, `audioZonesServer.ts`, `audioZonesClient.ts`, `AudioZonesDrawer.tsx`, `audioZonesProtocol.test.ts`)
+- **Autor:** Antigravity
+- **Ce:**
+  - **Audit hardware live pe QNAP (read-only `/info` port 7000 + `cliairplay v0.5.24`):** confirmat că toate cele 4 boxe (`Phantom Ultimate 108 dB`, `Living Room` Sonos Arc, `Living Room 2` Sonos Port, `Sonos Kitchen` Sonos One) suportă nativ `AirPlay 2`, `SupportsPTP=1` (IEEE 1588) și `SupportsBufferedAudio=1` (Type 103 TCP + ancoră PTP), iar QNAP rulează ca `uid=0` cu UDP `319/320` libere. Identificate și reparate 6 cauze reale de desincronizare/ecou:
+    1. **Coliziune cu grupul nativ Sonos ([audioZonesServer.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/server/audioZonesServer.ts), [audioZonesProtocol.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/server/audioZonesProtocol.ts)):** când `Living Room` și `Sonos Kitchen` erau grupate nativ prin `x-rincon:` și se adăuga `Phantom Ultimate`, `Sonos Kitchen` rămânea slave și primea semnal re-transmis prin Sonos (+75–120 ms ecou) sau intra în coliziune cu AirPlay 2 direct. Adăugate `expandAirPlaySyncGroupJoinMembers()` (absoarbe automat toate camerele active ale grupului Sonos în grupul PTP) și `collectSonosSlavesToUngroupForAirPlaySync()` (apelează `BecomeCoordinatorOfStandaloneGroup` pe fiecare slave Sonos înainte de pornirea AirPlay 2 direct, apoi 350 ms settle).
+    2. **Compensare automată a latenței hardware `device_render_ms` + calibrare acustică la nivel de eșantion ([airplaySyncEngine.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/server/airplaySyncEngine.ts)):** `cliairplay` raportează `[STATUS] latency ... device_render_ms=...` dar nu îl aplică automat. Pornirea se face acum în 2 faze (conectare + citire `device_render_ms` → calcul `computeNormalizedSpeakerDelayBytes()` → prefix de liniște digitală exact aliniat la 4 bytes stereo s16le → FFmpeg decoder unic cu `-af aresample=async=1:first_pts=0`).
+    3. **Barieră strictă PTP + buffer anti-starvation `--latency 1000` + resume sincronizat (`computeAirPlaySyncStartUnixMs`):** crescut bufferul de recepție de la `600 ms` la `1000 ms` (previne `PCM starvation` / `REANCHOR` pe Wi-Fi și pe Sonos Arc 5.1 cu sateliți wireless), extinsă bariera `clockReady && audioBuffered` la `9s`, și reparat `START_UNIX_MS` atât la pornire cât și la `ACTION=PLAY` după pauză (`>= now + maxLeadMs + 450 ms` în loc de `+350 ms`).
+    4. **Aliniere strictă PCM 4 bytes + backpressure fără pierdere tăcută de pachete (`alignPcmFrameChunk`):** eliminat riscul de desincronizare permanentă / inversare canale L↔R pe citiri parțiale din pipe sau bypass prematur de backpressure în timpul handshake-ului; un speaker blocat >10s după pornire este evacuat curat fără a decala restul boxelor.
+    5. **Telemetrie live PTP + auto-resincronizare cu protecție anti-loop + calibrare fină persistentă (`POST /api/audio-zones/sync-offset` și `action: 'resync'`):** persistare per boxă în `audio-zones-sync-offsets.json` (`-250 … +250 ms`), auto-resync limitat la max 1/30s dacă apare `maxSkewMs > 25 ms` sau `REANCHOR > 15 ms`, plus păstrarea poziției `elapsedSec` la gruparea în mijlocul unei piese.
+    6. **UI discret Apple HIG ([AudioZonesDrawer.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/components/hifi/AudioZonesDrawer.tsx), [audioZonesClient.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/services/audioZonesClient.ts)):** afișează `PTP Sync · X ms`, buton rapid `Resincronizează` și panou pliabil `Calibrare ms` (`-5 ms / +5 ms / reset 0 ms`) doar când grupul AirPlay 2 Multi-Room este activ.
+  - **Teste TDD ([audioZonesProtocol.test.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/tests/audioZonesProtocol.test.ts)):** adăugate 5 suite unitare noi (`19/19` PASS).
+- **De ce:** Utilizatorul a cerut să ne asigurăm că atunci când grupează mai multe surse/boxe audio există sincronizare perfectă între boxe (fără ecou, fără derivă la pauză/reluare și fără coliziuni între gruparea nativă Sonos și Devialet Phantom AirPlay 2).
+- **Fișiere:** `src/server/audioZonesProtocol.ts`, `src/server/airplaySyncEngine.ts`, `src/server/audioZonesServer.ts`, `src/services/audioZonesClient.ts`, `src/components/hifi/AudioZonesDrawer.tsx`, `tests/audioZonesProtocol.test.ts`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-12 14:26 — **Fix durată episoade pe `/remote` (fără 30/45/60 min false + fără skew de ceas) + fix bară OSD superioară blocată și ceas înghețat în playerul TV** (`vodSeekHelpers.ts`, `SmartTvLampaViewCore.tsx`, `VodNativeHlsPlayer.tsx`, `FilmioRemoteView.tsx`, `filelistServer.ts`, `vodSeekAndEpisodeNav.test.ts`)
+- **Autor:** Antigravity
+- **Ce:**
+  - **Ceas înghețat în playerul TV ([SmartTvLampaViewCore.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/SmartTvLampaViewCore.tsx)):** `setInterval`-ul pentru `clockNow` avea `if (isPlayingVodRef.current) return;`, ceea ce îngheța ora pe minutul pornirii filmului/episodului pe toată durata redării. Înlocuit cu componenta izolată `<VodTopBarClock />` (care își actualizează propria oră la fiecare 10s, fără re-randarea `SmartTvLampaViewCore`), plus resincronizare `clockNow` la ieșirea din player.
+  - **Bară OSD superioară blocată pe ecran (`Înapoi`, `Temperatura`, `Ora`):** în [SmartTvLampaViewCore.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/SmartTvLampaViewCore.tsx), `isDirectStreamLoading || isFileListStreamLoading` forța `[data-vod-top-bar="true"]` vizibil chiar și când serverul activ (`filelist_torrent`) deja reda video și OSD-ul se ascunsese. Adăugat helper pur `shouldShowVodTopBar()` în [vodSeekHelpers.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/utils/vodSeekHelpers.ts) (verifică doar serverul activ), `opacity`/`visibility` inline explicite pentru LG webOS, auto-armare `wakeVodOsd()` dacă OSD-ul rămâne deschis la pornire și `hideVodOsd()` la schimbarea episodului din `/remote`.
+  - **Durată reală episoade pe `/remote` (ex. *Полярный* ~23 min în loc de 30/45 min):**
+    - Adăugat `resolveSeriesEpisodeDurationHintSec()` în [vodSeekHelpers.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/utils/vodSeekHelpers.ts): prioritizează durata reală probată FFmpeg → durata salvată a episodului curent → mediana episoadelor reale vizionate din serial (~23 min) ÎNAINTEA `detailedMeta.runtime` generic (`30 min`) și elimină fallback-urile false de `45/60 min`.
+    - În [VodNativeHlsPlayer.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/components/tv/VodNativeHlsPlayer.tsx): inclus `detail.duration` în `metaKey` pentru sincronizare instant pe `/remote`, eliminat trimiterea estimărilor false `3600s`/`7200s` către `/remote`, adăugat poll rapid la `1.5s` pentru `/api/filelist/stats`.
+    - În [filelistServer.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/server/filelistServer.ts): `/api/filelist/stats` cu `fileIdx` explicit nu mai scurge durata probată a altui episod din `probeCache`.
+    - În [FilmioRemoteView.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/FilmioRemoteView.tsx): ancorat tick-ul local de 1s la ceasul local al dispozitivului (elimină skew-ul între ceasul TV/QNAP și iPhone/Mac) cu plafon de derivă `+15s`.
+  - **Teste TDD ([vodSeekAndEpisodeNav.test.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/tests/vodSeekAndEpisodeNav.test.ts)):** adăugate teste unitare pentru `resolveSeriesEpisodeDurationHintSec` și `shouldShowVodTopBar`.
+- **De ce:** Utilizatorul a semnalat pe *Полярный* că `/remote` afișa durate ireale (~30 min la episoade de ~20 min), iar pe TV bara superioară de OSD (`Înapoi`, temperatură, oră) rămânea blocată pe ecran cu ceasul înghețat.
+- **Fișiere:** `src/utils/vodSeekHelpers.ts`, `src/views/SmartTvLampaViewCore.tsx`, `src/components/tv/VodNativeHlsPlayer.tsx`, `src/views/FilmioRemoteView.tsx`, `src/server/filelistServer.ts`, `tests/vodSeekAndEpisodeNav.test.ts`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-12 14:05 — **Optimizare majoră streaming Cinema 18+ (și filme cu seeders puțini): selecție inteligentă 1080p compact cu seeders mari, pre-buffer automat pe SSD QNAP, eliminare discuri BDMV/3D și watchdog adaptiv pe seek** (`vodSourceResolver.ts`, `filelistServer.ts`, `vodSourceResolver.test.ts`)
+- **Autor:** Antigravity
+- **Ce:**
+  - **Cauza rădăcină dovedită din logurile și cache-ul live QNAP (`filmio.log`, `torrent-cache/`):**
+    1. Pentru filmele din **Cinema 18+** (ex. *Pleasure 2021*, *Wetlands 2013*, *Lie With Me 2005*, *Love 2015*), FileList avea doar release-uri enorme (`12–14 GB` cu bucăți de `8 MB` și doar `2–6` seeders, sau `720p` cu `4` seeders la `0.7 MB/s`) și discuri **raw Blu-Ray BDMV** (`44–92 GB`), care blocau automat fallback-ul Torrentio unde există release-uri `1080p H.264/MP4` de `1.7–2.6 GB` cu `15–108` seeders.
+    2. Discurile raw Blu-Ray (`Movies Blu-Ray` / `Blu-ray.AVC` / `Blu-ray.MPEG-2`) și release-urile `3D` (`Full UO` / `HSBS`) nu erau eliminate din lista de failover, astfel failover-ul sărea într-un disc BDMV de 44 GB (`0x00 at pos 0 EBML header parsing failed` din cauza `Content-Type: video/x-matroska` hardcodat pe `.m2ts`).
+    3. Watchdog-ul fix de `12s` (`startupStallTimer`) omora FFmpeg chiar când torrentul descărca activ `8–10 MB` dintr-o piesă de `8 MB` sau în timpul unui seek (`startSec > 1`), declanșând un cerc vicios de failover; în plus, `restrictTorrentSelectionToFile()` descărca `14 MB` de la începutul filmului și pornea full-file select în timp ce utilizatorul făcea seek.
+    4. Pe torrente YTS/TPB unde `files[0]` era `.jpg`/`.srt`/`.txt`, `fileIdx=0` trimitea imaginea în FFmpeg.
+  - **Modificări implementate:**
+    - **[vodSourceResolver.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/services/vodSourceResolver.ts):**
+      - `isRawBluRayDiscTorrent()` detectează acum și `Blu-ray.AVC`/`MPEG-2`/`VC-1` (fără `x264`/`REMUX`) și release-urile stereoscopice `3D`/`HSBS`/`Full UO`; excluse complet și din `planTorrentStreamFailover()`.
+      - `hasHealthyPlayableFileListTorrent()` verifică raportul real bitrate/seeders (`1080p/4K` cu `>=12` seeders pentru `>10 GB`, `>=8` pentru `<=6 GB`, `>=10` altfel), activând automat Torrentio pentru filmele lente/720p-only; `selectBestTorrentCandidatePool()` clasează pe locul #1 release-urile compacte `1080p H.264` (`<=6.5 GB`) cu seeders mulți.
+      - Exportat helper pur `evaluateStreamStartupWatchdog()` (oprire rapidă la `12s` pentru torrente moarte cu `0` peers / `0 KB/s`, dar protecție activă până la `32s` la pornire / `38s` la seek cât timp curg date reale).
+    - **[filelistServer.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/server/filelistServer.ts):**
+      - Cache 10 min pe `fetchTorrentioStreams` + pre-warm instant în fundal pe QNAP SSD imediat ce deschizi pagina de detalii a filmului (conectare peers + metadata + primele 14 MB + `moov`/`Cues` înainte să apeși Play).
+      - Eliminat discurile raw BDMV / 3D din `matchingTorrents`, adăugat `resolveSafeVideoFileIndex()` în `/api/filelist/stream`, `/api/filelist/hls.m3u8` și `/api/filelist/stats`, reparat `Content-Type` în `ensureInternalRangeServer()` (`.m2ts`/`.ts` → `video/mp2t`, `.avi` → `video/x-msvideo`).
+      - Optimizat `restrictTorrentSelectionToFile(..., { isSeek })`: la seek nu mai fură lățime de bandă cu `prewarmVideoHead(14 MB)` și amână 10s descărcarea full-file pentru a dedica 100% din viteza peer-ilor exact pieselor de la poziția de seek.
+      - Conectat watchdog-ul adaptiv `evaluateStreamStartupWatchdog()` în `/api/filelist/stream`.
+    - **[vodSourceResolver.test.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/tests/vodSourceResolver.test.ts):** adăugate teste TDD pentru *Pleasure 2021*, *Wetlands 2013*, *Love 3D*, failover fără BDMV/3D și watchdog-ul adaptiv pe seek.
+- **De ce:** Utilizatorul a raportat că filmele din Cinema 18+ se încarcă foarte greu, se derulează extrem de greu și se blochează mereu.
+- **Fișiere:** `src/services/vodSourceResolver.ts`, `src/server/filelistServer.ts`, `tests/vodSourceResolver.test.ts`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-12 13:52 — **Fix player VOD: tastele Stânga/Dreapta (`ArrowLeft` / `ArrowRight`) derulează direct înapoi/înainte implicit, și se plimbă prin OSD doar când ești explicit în navigarea OSD** (`vodSeekHelpers.ts`, `VodNativeHlsPlayer.tsx`, `SmartTvLampaViewCore.tsx`, `vodSeekAndEpisodeNav.test.ts`)
+- **Autor:** Antigravity
+- **Ce:**
+  - **Cauza rădăcină:** la pornirea unui film/episod sau la orice mișcare de mouse / Magic Remote, `VodNativeHlsPlayer.tsx` forța automat focus pe `[data-vod-play-btn="true"]` la 30ms după ce OSD-ul devenea vizibil; astfel `SmartTvLampaViewCore` trata `ArrowLeft`/`ArrowRight` ca plimbare prin butoanele OSD în loc de derulare; în plus, dacă utilizatorul dădea click cu mouse-ul pe Play/Mute, `ArrowLeft`/`ArrowRight` pe tastatură se plimbau prin OSD, iar invers, când utilizatorul chiar naviga prin OSD, `isSeekBtn` din `VodNativeHlsPlayer` fura săgețile și ascundea OSD-ul la `-15s`/`+15s`.
+  - **Logică deterministă unificată (`resolveVodArrowKeyBehavior` în [vodSeekHelpers.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/utils/vodSeekHelpers.ts)):**
+    - Implicit în timpul vizionării (la pornire video, OSD ascuns, OSD apărut pasiv la hover/mouse/Magic Remote sau după click cu mouse-ul pe OSD): `ArrowLeft` / `ArrowRight` **derulează întotdeauna înapoi / înainte** (inclusiv hold pentru accelerare).
+    - Doar când utilizatorul intră explicit în navigarea OSD din telecomandă/tastatură (`OK`/`Enter`, `ArrowDown` pe film sau la revenirea din meniurile Subtitrări/Audio/Episoade/Info → `data-vod-osd-nav="true"`), `ArrowLeft` / `ArrowRight` mută focusul curat între butoanele OSD (inclusiv peste `-15s`/`+15s` fără furt de eveniment, cu `stopImmediatePropagation()`).
+    - Pe bara de timeline (`[data-vod-timeline-slider="true"]`), `ArrowLeft` / `ArrowRight` derulează cu un singur pas fără dublu-seek și păstrând bara vizibilă.
+    - Eliminat auto-focusul abuziv pe `[data-vod-play-btn="true"]` din [VodNativeHlsPlayer.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/components/tv/VodNativeHlsPlayer.tsx) și adăugat blur curat al butoanelor reziduale la intrarea în player și la `hideVodOsd` / auto-hide în [SmartTvLampaViewCore.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/SmartTvLampaViewCore.tsx).
+  - **Teste unitare TDD ([vodSeekAndEpisodeNav.test.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/tests/vodSeekAndEpisodeNav.test.ts)):** adăugată suita de regresie `resolveVodArrowKeyBehavior` pentru toate cele 7 scenarii (vizionare, OSD pasiv, click mouse pe OSD, intrare explicită OSD, timeline slider, ascundere OSD, overlay deschis).
+- **De ce:** Utilizatorul a semnalat că săgețile Stânga/Dreapta de pe telecomandă și tastatură se plimbau prin butoanele OSD în loc să deruleze înapoi/înainte.
+- **Fișiere:** `src/utils/vodSeekHelpers.ts`, `src/components/tv/VodNativeHlsPlayer.tsx`, `src/views/SmartTvLampaViewCore.tsx`, `tests/vodSeekAndEpisodeNav.test.ts`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-12 13:45 — **Fix critic AudioZones: eliminare completă pornire spontană (ghost playback) pe Sonos / Devialet după pauză externă, timeout sau stop mid-track** (`audioZonesProtocol.ts`, `audioZonesServer.ts`, `airplaySyncEngine.ts`, `audioZonesProtocol.test.ts`)
+- **Autor:** Antigravity
+- **Ce:**
+  - **Cauza rădăcină identificată în logurile live QNAP (`filmio.log`):** o piesă pusă în pauză extern (din aplicația Sonos / butonul fizic al boxei) nu marca `active.pausedByUser = true`; ore mai târziu, la expirarea buffer-ului de pauză Sonos S2 (`PAUSED_PLAYBACK → STOPPED`), `shouldAutoAdvanceZone()` declanșa auto-advance pe orice `STOPPED` dacă `sawPlaying === true` — pornind singură piesa următoare pe Sonos Kitchen.
+  - **Protecție triplă în [audioZonesProtocol.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/server/audioZonesProtocol.ts):**
+    - `shouldAutoAdvanceZone()` cere acum OBLIGATORIU: tranziție directă `PLAYING → STOPPED` (`previousNonStoppedState === 'PLAYING'`, niciodată din `PAUSED`/`UNKNOWN`), redare activă recentă (`nowMs - lastPlayingAtMs <= 20s`, niciodată de acum ore), gardă realistă de EOF (`lastElapsedSec >= lastDurationSec - min(25, max(8, 12%))` sau `>= 20s` când durata e necunoscută) și zero preluare de sursă externă.
+    - Adăugat helper pur `isExternalTrackUriTakeover()` care detectează preluarea boxei de surse externe (Spotify Connect, AirPlay, Sonos Radio, TV HDMI) prin `<TrackURI>`.
+  - **Dezarmare imediată în [audioZonesServer.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/server/audioZonesServer.ts) și [airplaySyncEngine.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/server/airplaySyncEngine.ts):**
+    - Orice `PAUSED` detectat de pe boxă (Sonos sau Devialet) setează imediat `pausedByUser = true`, `lastNonStoppedState = 'PAUSED'` și oprește timer-ul `autoAdvanceTimer` (`stopAutoAdvanceTimerIfIdle()`).
+    - Orice preluare externă (`<TrackURI>` diferit sau `devialetSourceType !== 'upnp'`) șterge imediat sesiunea Filmio din `activeTrackByCoordinatorId`.
+    - Orice `STOPPED` non-EOF (oprire manuală mid-track, cădere stream) dezarmează imediat `pausedByUser = true`; erorile de auto-advance nu mai falsifică `sawPlaying = true`; sesiunile AirPlay Sync (`managedByAirPlaySync: true`) nu mai sunt dublu-polate prin UPnP; `action === 'stop'` și `pause` opresc imediat timer-ul și curăță metadatele curente ale zonei.
+    - Adăugat guard `!session.paused` pe `onNaturalEnd` în `airplaySyncEngine.ts`.
+  - **Teste de regresie TDD ([audioZonesProtocol.test.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/tests/audioZonesProtocol.test.ts)):** adăugate teste dedicate pentru pauză externă → timeout → `STOPPED`, sesiuni expirate (> 20s / ore), oprire mid-track, preluare Spotify/AirPlay/HDMI și EOF real (inclusiv FLAC mai lung decât durata estimată).
+- **De ce:** Utilizatorul a raportat că boxa Sonos Kitchen a început să cânte singură muzică din senin.
+- **Fișiere:** `src/server/audioZonesProtocol.ts`, `src/server/audioZonesServer.ts`, `src/server/airplaySyncEngine.ts`, `tests/audioZonesProtocol.test.ts`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-12 13:26 — **Fix TV Online OSD pe mijlocul ecranului + Fix Klubnichka OSD sus / blocaj Back & navigare pe LG Smart TV** (`TvPlayerModal.tsx`, `SmartTvLampaViewCore.tsx`, `VodNativeHlsPlayer.tsx`, `index.css`)
+- **Autor:** Antigravity
+- **Ce:**
+  - **TV Online ([TvPlayerModal.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/components/tv/TvPlayerModal.tsx), [index.css](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/index.css)):**
+    - Eliminat `height: var(--ios-pwa-app-height, 100dvh)` de pe containerul fullscreen non-iOS și `max(..., calc(var(--safe-bottom, env(...))))` de pe `[data-tv-fullscreen-osd-bar="true"]` (care declanșau CSS IACVT pe LG webOS Chromium < 108 / < 79, resetând `bottom: auto` în interiorul flexbox-ului centrat și așezând bara OSD pe mijlocul ecranului).
+    - Ancorat bara OSD de jos TV Online cu `position: fixed; top: auto; bottom: 20px; left: 24px; right: 24px` (cu `calc(12px + var(--safe-bottom, 0px))` pe mobil) și garantat containerul video `h-full flex-1` + ascunderea panoului EPG inline în fullscreen.
+  - **Klubnichka & Player VOD ([SmartTvLampaViewCore.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/SmartTvLampaViewCore.tsx), [VodNativeHlsPlayer.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/components/tv/VodNativeHlsPlayer.tsx), [index.css](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/index.css)):**
+    - Eliminat blocajul fantomă `isKlubSuggestionsOpen` (care la `ArrowDown` intercepta și bloca toate tastele `ArrowLeft` / `ArrowRight` / `ArrowDown` / `Enter` și înghițea primul `Back` deși nu exista drawer în DOM).
+    - Eliminat `max(...)` IACVT de pe `[data-vod-bottom-dock="true"]` (care împingea bara OSD de jos la `top: 0` peste butonul `← Înapoi` pe LG webOS) și fixat global `top: auto !important` + `bottom: 24px` în `html.smart-tv-mode`.
+    - Reparat blocajul `Back` cu Magic Remote pe LG TV: în Klubnichka sau când un stream se încarcă/eșuează, `Back` iese imediat din player; pe VOD normal al doilea `Back` în < 3.5s iese garantat chiar dacă cursorul Magic Remote tremură (prag mișcare `>= 12px` și grație `1800ms` după ascunderea OSD).
+    - Adăugat `prevKlubCard` (`◀ Anterior`) alături de `nextKlubCard` (`Următorul`) în playerul Klubnichka și butoane `← Înapoi la Klubnichka` + `Clip Următor ▶` și în bara fallback.
+- **De ce:** Utilizatorul a raportat că pe TV Online bara OSD de jos apărea pe mijlocul ecranului, iar în Klubnichka bara OSD apărea sus și nu putea da Back sau schimba clipul.
+- **Fișiere:** `src/components/tv/TvPlayerModal.tsx`, `src/views/SmartTvLampaViewCore.tsx`, `src/components/tv/VodNativeHlsPlayer.tsx`, `src/index.css`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-12 13:18 — **`/remote`: adăugat tab dedicat „Muzică” lângă „Radio Live” (cu auto-selectare când asculți muzică, Favorite/Recente sincronizate, Top Hituri, căutare live și selecție boxe)** (`FilmioRemoteView.tsx`)
+- **Autor:** Antigravity
+- **Ce:**
+  - Extins panoul `TV, Radio & Muzică` (`liveSubTab`) din [FilmioRemoteView.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/FilmioRemoteView.tsx) cu tab-ul dedicat **`Muzică`** (alături de `TV Live`, `Radio Live` și `Surse Audio`) și adăugat **`Muzică`** și în sidebar-ul `Live & Audio` + scurtăturile rapide.
+  - Adăugat auto-sincronizare inteligentă `liveSubTab`: când dispozitivul țintă (`iPhone`, `Mac`, `LG TV` sau boxă Home LAN) redă **Muzică**, tab-ul se poziționează automat pe **`Muzică`** (și respectiv pe `Radio Live` / `TV Live` în modurile lor), fără a suprascrie click-urile manuale ulterioare.
+  - Implementat în panoul `Muzică`: selector ieșire **`Redă Muzică pe`** (dispozitiv țintă sau boxe Home LAN Sonos/Devialet/Grup Sync), liste **`Favorite`** și **`Recente`** sincronizate per profil (`/api/tv-music-sync`), **`Top Hituri`** (Deezer live + curatate), căutare live online (Deezer + fallback iTunes), marcaj **`Acum`** pe piesa activă și redare directă prin `play_music_track` / `playTrackOnAudioZone`.
+- **De ce:** Utilizatorul a cerut (cu screenshot din `/remote` în timp ce asculta muzică pe iPhone) ca în panoul din dreapta să apară și `Muzică` alături de `Radio Live`, mai ales când ascultă muzică.
+- **Fișiere:** `src/views/FilmioRemoteView.tsx`, `.agents/CHANGELOG.md`
+
+---
+
 ### 2026-12-11 22:28 — **Klubnichka 18+: conținut proaspăt zilnic din toate sursele + reîmprospătare „Conținut nou” + expirare automată cache** (`klubnichkaService.ts`, `SmartTvKlubnichkaSection.tsx`, `FilmioRemoteView.tsx`, `klubnichkaService.test.ts`)
 - **Autor:** Antigravity
 - **Ce:**

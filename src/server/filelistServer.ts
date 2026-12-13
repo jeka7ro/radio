@@ -19,8 +19,10 @@ import {
 } from '../utils/seriesEpisodeAvailability.ts';
 import { isRomanianVodTitleOrImdb } from '../shared/vodOriginPolicy.mjs';
 import {
+  isRawBluRayDiscTorrent,
   hasHealthyPlayableFileListTorrent,
   selectBestTorrentCandidatePool,
+  evaluateStreamStartupWatchdog,
 } from '../services/vodSourceResolver.ts';
 
 const EXPLICIT_FFMPEG_PATH = (process.env.FILMIO_FFMPEG_PATH || '').trim();
@@ -1509,6 +1511,11 @@ function hashToSyntheticId(infoHash: string): number {
   return -abs;
 }
 
+const torrentioStreamsCache = new Map<
+  string,
+  { ts: number; items: FileListTorrentCard[] }
+>();
+
 async function fetchTorrentioStreams(
   imdbId: string,
   type: 'movie' | 'series',
@@ -1520,10 +1527,14 @@ async function fetchTorrentioStreams(
     type === 'series' && season && episode
       ? `series/${imdbId}:${season}:${episode}.json`
       : `movie/${imdbId}.json`;
+  const cached = torrentioStreamsCache.get(pathPart);
+  if (cached && Date.now() - cached.ts < 10 * 60_000) {
+    return cached.items;
+  }
   const url = `https://torrentio.strem.fun/stream/${pathPart}`;
   try {
     const controller = new AbortController();
-    const t = setTimeout(() => controller.abort(), 5500);
+    const t = setTimeout(() => controller.abort(), 4500);
     let data: {
       streams?: Array<{
         name?: string;
@@ -1638,7 +1649,15 @@ async function fetchTorrentioStreams(
         audioInfo: cleanAudioInfo,
       });
     }
-    return results.slice(0, 18);
+    const sliced = results.slice(0, 18);
+    if (sliced.length > 0) {
+      torrentioStreamsCache.set(pathPart, { ts: Date.now(), items: sliced });
+      if (torrentioStreamsCache.size > 120) {
+        const firstKey = torrentioStreamsCache.keys().next().value;
+        if (firstKey) torrentioStreamsCache.delete(firstKey);
+      }
+    }
+    return sliced;
   } catch {
     return [];
   }
@@ -3305,11 +3324,31 @@ function ensureTorrentSwarmAlive(
   }
 }
 
+function resolveSafeVideoFileIndex(
+  files: Array<{ index: number; name: string; length: number }>,
+  requestedIdx: number
+): number {
+  if (!Array.isArray(files) || files.length === 0) return 0;
+  const req = files[requestedIdx];
+  if (
+    req &&
+    /\.(mkv|mp4|avi|m4v|ts|m2ts|webm|mov)$/i.test(req.name || '') &&
+    !/\bsample\b/i.test(req.name || '') &&
+    Number(req.length || 0) >= 10 * 1024 * 1024
+  ) {
+    return requestedIdx;
+  }
+  const best = selectBestVideoFileIndex(files);
+  return best >= 0 ? best : Math.max(0, Math.min(files.length - 1, requestedIdx));
+}
+
 function restrictTorrentSelectionToFile(
   entry: ActiveTorrentEngine,
-  targetFileIdx: number
+  targetFileIdx: number,
+  options?: { isSeek?: boolean }
 ): void {
   try {
+    const isSeek = Boolean(options?.isSeek);
     const files = entry.engine?.files;
     if (!Array.isArray(files) || files.length === 0) return;
     files.forEach((f: any, idx: number) => {
@@ -3324,6 +3363,7 @@ function restrictTorrentSelectionToFile(
     // On QNAP NAS SSD (FILMIO_FULL_EPISODE_CACHE=1):
     // Step 1: Laser-focus 100% peer bandwidth on the first 14 MB (pieces 0..5) for instant <3s playback start!
     // Step 2: ONLY AFTER the first 8 MB are on SSD (or 6s max), kick off tail cues + full episode SSD download!
+    // During an uncached seek (isSeek=true), NEVER let 0..14MB head prewarm or full-file select steal seek bandwidth!
     const startDeferredBackgroundCaching = () => {
       try {
         if (!activeEngines.has(entry.id)) return;
@@ -3354,6 +3394,16 @@ function restrictTorrentSelectionToFile(
 
     if (getVerifiedCompleteDiskFilePath(entry, targetFileIdx)) {
       startDeferredBackgroundCaching();
+    } else if (isSeek) {
+      // Keep seek index warm (Cues/moov) and defer full-file background download by 10s so 100% of peer speed goes to the seek target!
+      prewarmVideoTailCues(entry, targetFileIdx);
+      const prevSeekTimer = (entry as any).__seekDeferCacheTimer as
+        | ReturnType<typeof setTimeout>
+        | undefined;
+      if (prevSeekTimer) clearTimeout(prevSeekTimer);
+      const t = setTimeout(startDeferredBackgroundCaching, 10_000);
+      if (typeof (t as any).unref === 'function') (t as any).unref();
+      (entry as any).__seekDeferCacheTimer = t;
     } else {
       prewarmVideoHead(entry, targetFileIdx, startDeferredBackgroundCaching);
     }
@@ -3550,7 +3600,11 @@ function ensureInternalRangeServer(): Promise<number> {
 
         const contentType = /\.(mp4|m4v|mov)$/i.test(videoFile.name || '')
           ? 'video/mp4'
-          : 'video/x-matroska';
+          : /\.(m2ts|ts)$/i.test(videoFile.name || '')
+            ? 'video/mp2t'
+            : /\.avi$/i.test(videoFile.name || '')
+              ? 'video/x-msvideo'
+              : 'video/x-matroska';
         if (range) {
           res.writeHead(206, {
             'Content-Range': `bytes ${start}-${end}/${total}`,
@@ -3599,7 +3653,9 @@ function ensureInternalRangeServer(): Promise<number> {
           return;
         }
 
-        restrictTorrentSelectionToFile(entry, fileIdx);
+        restrictTorrentSelectionToFile(entry, fileIdx, {
+          isSeek: start > 512 * 1024,
+        });
         const s = videoFile.createReadStream({ start, end });
         attachRollingPieceReadahead(
           entry,
@@ -3823,7 +3879,10 @@ export async function handleFileListRequest(
     let probedDurationSec = 0;
     if (targetEntry) {
       if (fileIdxParam !== null && fileIdxParam !== '') {
-        const fIdx = parseInt(fileIdxParam, 10) || 0;
+        const fIdx = resolveSafeVideoFileIndex(
+          targetEntry.files,
+          parseInt(fileIdxParam, 10) || 0
+        );
         const p = targetEntry.probeCache.get(fIdx);
         if (p && p.durationSec > 0) {
           probedDurationSec = Math.round(p.durationSec);
@@ -3831,7 +3890,7 @@ export async function handleFileListRequest(
           probeTorrentVideoFile(targetEntry, fIdx).catch(() => {});
         }
       }
-      if (!probedDurationSec && targetEntry.probeCache.size > 0) {
+      if (!probedDurationSec && (fileIdxParam === null || fileIdxParam === '') && targetEntry.probeCache.size > 0) {
         for (const p of targetEntry.probeCache.values()) {
           if (p && p.durationSec > 0) {
             probedDurationSec = Math.round(p.durationSec);
@@ -4446,6 +4505,13 @@ export async function handleFileListRequest(
       }
 
       // Strictly enforce quality hierarchy: 4K UHD -> 1080p Full HD -> 720p HD (exclude < 720p whenever HD exists)
+      // and strip unplayable raw Blu-Ray BDMV / DVD / 3D discs whenever normal streamable rips exist!
+      const streamableMatching = matchingTorrents.filter(
+        (t) => !isRawBluRayDiscTorrent(t)
+      );
+      if (streamableMatching.length > 0) {
+        matchingTorrents = streamableMatching;
+      }
       const hdMatching = matchingTorrents.filter(
         (t) => getQualityScore(t.quality) >= 2
       );
@@ -4513,49 +4579,55 @@ export async function handleFileListRequest(
 
       if (!targetTorrentId && matchingTorrents.length > 0) {
         const pool = selectBestTorrentCandidatePool(matchingTorrents);
-        const best4kNonDoVi = pool.find(
-          (t) =>
-            t.quality === '4K UHD' &&
-            t.seeders >= 1 &&
-            !/\bdovi\b/i.test(t.releaseTitle)
-        );
-        const best4kAny = pool.find(
-          (t) => t.quality === '4K UHD' && t.seeders >= 1
-        );
-        const fastH264 = pool.find(
-          (t) =>
-            t.quality === '1080p Full HD' &&
-            t.seeders >= 1 &&
-            !/\b(hevc|x265|h\.?265|dovi)\b/i.test(t.releaseTitle)
-        );
-        const best1080pAny = pool.find(
-          (t) => t.quality === '1080p Full HD' && t.seeders >= 1
-        );
-        const best720pAny = pool.find(
-          (t) => t.quality === '720p HD' && t.seeders >= 1
-        );
-        const nonDoVi = pool.find(
-          (t) => t.seeders >= 1 && !/\bdovi\b/i.test(t.releaseTitle)
-        );
-        targetTorrentId = (
-          preferMax1080
-            ? fastH264 ||
-              best1080pAny ||
-              best720pAny ||
-              best4kNonDoVi ||
-              best4kAny ||
-              nonDoVi ||
-              pool[0] ||
-              matchingTorrents[0]
-            : best4kNonDoVi ||
-              best4kAny ||
-              fastH264 ||
-              best1080pAny ||
-              best720pAny ||
-              nonDoVi ||
-              pool[0] ||
-              matchingTorrents[0]
-        ).id;
+        // When Torrentio won the pool (e.g. Cinema 18+ / older films where FileList only had low-seeder
+        // bloated BluRay or 720p), trust pool[0] which is already ranked for fast compact high-seeder 1080p H.264!
+        if (pool[0]?.provider === 'torrentio') {
+          targetTorrentId = pool[0].id;
+        } else {
+          const best4kNonDoVi = pool.find(
+            (t) =>
+              t.quality === '4K UHD' &&
+              t.seeders >= 1 &&
+              !/\bdovi\b/i.test(t.releaseTitle)
+          );
+          const best4kAny = pool.find(
+            (t) => t.quality === '4K UHD' && t.seeders >= 1
+          );
+          const fastH264 = pool.find(
+            (t) =>
+              t.quality === '1080p Full HD' &&
+              t.seeders >= 1 &&
+              !/\b(hevc|x265|h\.?265|dovi)\b/i.test(t.releaseTitle)
+          );
+          const best1080pAny = pool.find(
+            (t) => t.quality === '1080p Full HD' && t.seeders >= 1
+          );
+          const best720pAny = pool.find(
+            (t) => t.quality === '720p HD' && t.seeders >= 1
+          );
+          const nonDoVi = pool.find(
+            (t) => t.seeders >= 1 && !/\bdovi\b/i.test(t.releaseTitle)
+          );
+          targetTorrentId = (
+            preferMax1080
+              ? fastH264 ||
+                best1080pAny ||
+                best720pAny ||
+                best4kNonDoVi ||
+                best4kAny ||
+                nonDoVi ||
+                pool[0] ||
+                matchingTorrents[0]
+              : best4kNonDoVi ||
+                best4kAny ||
+                fastH264 ||
+                best1080pAny ||
+                best720pAny ||
+                nonDoVi ||
+                pool[0] ||
+                matchingTorrents[0]
+          ).id;
+        }
       }
 
       if (!targetTorrentId) {
@@ -4599,6 +4671,15 @@ export async function handleFileListRequest(
         !isMultiEpisodeMagnetWithoutFileIdx
       ) {
         const magnetPresetIdx = magnetMetaById.get(targetTorrentId)?.fileIdx ?? 0;
+        // Fire-and-forget QNAP SSD pre-warm while the user views the Details page:
+        // connects to 40+ peers, fetches metadata, and caches the first 14 MB + tail moov/Cues before Play is pressed!
+        const prewarmTorrentId = targetTorrentId;
+        void getOrStartTorrentEngine(prewarmTorrentId)
+          .then((preEntry) => {
+            const safeIdx = resolveSafeVideoFileIndex(preEntry.files, magnetPresetIdx);
+            restrictTorrentSelectionToFile(preEntry, safeIdx);
+          })
+          .catch(() => {});
         res.writeHead(200, {
           'Content-Type': 'application/json; charset=utf-8',
           'Access-Control-Allow-Origin': '*',
@@ -4816,7 +4897,7 @@ export async function handleFileListRequest(
   if (pathname === '/api/filelist/stream' && req.method === 'GET') {
     try {
       const id = parseInt(parsedUrl.searchParams.get('id') || '0', 10);
-      const fileIdx = parseInt(parsedUrl.searchParams.get('fileIdx') || '0', 10);
+      let fileIdx = parseInt(parsedUrl.searchParams.get('fileIdx') || '0', 10);
       const startSec = Math.max(
         0,
         parseFloat(parsedUrl.searchParams.get('start') || '0') || 0
@@ -4901,6 +4982,7 @@ export async function handleFileListRequest(
       ) {
         return true;
       }
+      fileIdx = resolveSafeVideoFileIndex(entry.files, fileIdx);
       const verifiedDiskPath = getVerifiedCompleteDiskFilePath(entry, fileIdx);
       if (!verifiedDiskPath) {
         const curWires = Array.isArray(entry.engine?.swarm?.wires)
@@ -4948,7 +5030,7 @@ export async function handleFileListRequest(
         res.end('Video file not found in torrent');
         return true;
       }
-      restrictTorrentSelectionToFile(entry, fileIdx);
+      restrictTorrentSelectionToFile(entry, fileIdx, { isSeek: startSec > 1 });
 
       let cachedProbe = entry.probeCache.get(fileIdx);
       if (cachedProbe && (!cachedProbe.durationSec || !Array.isArray(cachedProbe.subtitleTracks))) {
@@ -5157,17 +5239,45 @@ export async function handleFileListRequest(
       let bytesEmitted = 0;
       let lastTouchMs = Date.now();
       let ffStderrTail = '';
-      // Startup stall watchdog: if a dead/22 KB/s torrent emits 0 bytes for 12s during live playback,
-      // abort ffmpeg and close res cleanly so the client immediately fails over to the next release.
+      // Adaptive progress-aware startup/seek watchdog: aborts dead 0-peer torrents in 12s for fast failover,
+      // while protecting active 4-8 MB piece downloads and uncached seeks up to 32s / 38s!
+      const streamStartMs = Date.now();
+      const initialSwarmDownloaded = Number(entry.engine?.swarm?.downloaded || 0);
+      let prevWatchdogDownloaded = initialSwarmDownloaded;
       const startupStallTimer = !isOfflineDownload
-        ? setTimeout(() => {
-            if (bytesEmitted === 0 && !cleanedUp) {
+        ? setInterval(() => {
+            if (bytesEmitted > 0 || cleanedUp) {
+              clearInterval(startupStallTimer);
+              return;
+            }
+            const curDownloaded = Number(entry.engine?.swarm?.downloaded || 0);
+            const deltaDownloadedBytes = Math.max(0, curDownloaded - initialSwarmDownloaded);
+            const recentDeltaBytes = Math.max(0, curDownloaded - prevWatchdogDownloaded);
+            prevWatchdogDownloaded = curDownloaded;
+            const wiresCount = Array.isArray(entry.engine?.swarm?.wires)
+              ? entry.engine.swarm.wires.length
+              : 0;
+            const downloadSpeedBps = Number(
+              entry.engine?.swarm?.downloadSpeed?.() || 0
+            );
+            const elapsedMs = Date.now() - streamStartMs;
+            const verdict = evaluateStreamStartupWatchdog({
+              elapsedMs,
+              bytesEmitted,
+              isSeek: startSec > 1,
+              wiresCount,
+              deltaDownloadedBytes,
+              recentDeltaBytes,
+              downloadSpeedBps,
+            });
+            if (verdict === 'abort') {
+              clearInterval(startupStallTimer);
               console.warn(
-                `[FileList-Stream-StartupStall] id=${id} fileIdx=${fileIdx} emitted 0 bytes in 12s -> aborting for failover`
+                `[FileList-Stream-StartupStall] id=${id} fileIdx=${fileIdx} start=${startSec}s emitted 0 bytes in ${Math.round(elapsedMs / 1000)}s (wires=${wiresCount}, dl=${Math.round(deltaDownloadedBytes / 1024)}KB, spd=${Math.round(downloadSpeedBps / 1024)}KB/s) -> aborting for failover`
               );
               cleanup();
             }
-          }, 12_000)
+          }, 6000)
         : null;
       ff.stderr?.on('data', (d: Buffer) => {
         if (ffStderrTail.length < 800) {
@@ -5176,7 +5286,7 @@ export async function handleFileListRequest(
       });
       ff.stdout.on('data', (chunk: Buffer) => {
         if (bytesEmitted === 0 && startupStallTimer) {
-          clearTimeout(startupStallTimer);
+          clearInterval(startupStallTimer);
         }
         bytesEmitted += chunk.length;
         const nowTouch = Date.now();
@@ -5227,7 +5337,7 @@ export async function handleFileListRequest(
         if (cleanedUp) return;
         cleanedUp = true;
         if (startupStallTimer) {
-          clearTimeout(startupStallTimer);
+          clearInterval(startupStallTimer);
         }
         if (isOfflineDownload) {
           entry.activeDownloads = Math.max(0, (entry.activeDownloads || 1) - 1);
@@ -5291,7 +5401,7 @@ export async function handleFileListRequest(
   if (pathname === '/api/filelist/hls.m3u8' && req.method === 'GET') {
     try {
       const id = parseInt(parsedUrl.searchParams.get('id') || '0', 10);
-      const fileIdx = parseInt(parsedUrl.searchParams.get('fileIdx') || '0', 10);
+      let fileIdx = parseInt(parsedUrl.searchParams.get('fileIdx') || '0', 10);
       const startSec = Math.max(
         0,
         Math.floor(parseFloat(parsedUrl.searchParams.get('start') || '0') || 0)
@@ -5390,13 +5500,14 @@ export async function handleFileListRequest(
           }
           entry.activeStreams.clear();
         }
+        fileIdx = resolveSafeVideoFileIndex(entry.files, fileIdx);
         const rawFile = entry.engine.files[fileIdx] || entry.engine.files[0];
         if (!rawFile) {
           res.writeHead(404);
           res.end('Video file not found in torrent');
           return true;
         }
-        restrictTorrentSelectionToFile(entry, fileIdx);
+        restrictTorrentSelectionToFile(entry, fileIdx, { isSeek: startSec > 1 });
 
         let cachedProbe = entry.probeCache.get(fileIdx);
         if (cachedProbe && (!cachedProbe.durationSec || !Array.isArray(cachedProbe.subtitleTracks))) {

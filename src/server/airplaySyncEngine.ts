@@ -2,10 +2,17 @@ import { type ChildProcess, execFileSync, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type {
-  AudioZoneInfo,
-  AudioZoneTrackSnapshot,
-  SignalPathSummary,
+import {
+  type AirPlaySyncMemberTelemetry,
+  type AirPlaySyncTelemetry,
+  type AudioZoneInfo,
+  type AudioZoneTrackSnapshot,
+  type SignalPathSummary,
+  alignPcmFrameChunk,
+  clampSpeakerSyncOffsetMs,
+  computeAirPlaySyncSkewSummary,
+  computeAirPlaySyncStartUnixMs,
+  computeNormalizedSpeakerDelayBytes,
 } from './audioZonesProtocol.ts';
 
 export interface AirPlaySyncTarget {
@@ -15,7 +22,12 @@ export interface AirPlaySyncTarget {
   port?: number;
   volume: number;
   muted: boolean;
+  syncOffsetMs?: number;
 }
+
+const AIRPLAY_SYNC_LATENCY_MS = 1000;
+const PCM_SAMPLE_RATE_HZ = 44100;
+const PCM_BYTES_PER_FRAME = 4; // 16-bit * 2 channels
 
 interface AirPlayMemberWorker {
   target: AirPlaySyncTarget;
@@ -25,8 +37,15 @@ interface AirPlayMemberWorker {
   connected: boolean;
   clockReady: boolean;
   audioBuffered: boolean;
+  timingMode: 'ptp' | 'ntp' | 'unknown';
+  bufferedMode: boolean;
+  leadMs: number;
+  warmLeadMs: number;
+  deviceRenderMs: number;
+  appliedDelayMs: number;
   readyAtUnixMs: number;
   startedAtUnixMs: number;
+  reanchors: number;
   exited: boolean;
   backpressured: boolean;
   backpressureSinceMs: number;
@@ -41,6 +60,7 @@ export interface AirPlaySyncPlaybackState {
   signalPath: SignalPathSummary | null;
   startedAtMs: number;
   elapsedOffsetSec: number;
+  telemetry: AirPlaySyncTelemetry;
 }
 
 const DEFAULT_QPKG_WRAPPER = '/share/CACHEDEV6_DATA/filmio-native/bin/cliairplay-run';
@@ -61,7 +81,10 @@ let activeSession: {
   stoppedByUser: boolean;
   startedAtMs: number;
   elapsedOffsetSec: number;
+  desyncReported: boolean;
+  skewLogged: boolean;
   onNaturalEnd?: () => void;
+  onDesyncDetected?: (reason: string) => void;
 } | null = null;
 
 let shutdownHookRegistered = false;
@@ -253,7 +276,64 @@ function sanitizeMetaValue(raw?: string): string {
     .slice(0, 120);
 }
 
+export function getAirPlaySyncTelemetry(): AirPlaySyncTelemetry {
+  if (!activeSession) {
+    return {
+      active: false,
+      timingMode: 'unknown',
+      buffered: false,
+      latencyMs: AIRPLAY_SYNC_LATENCY_MS,
+      startUnixMs: 0,
+      maxSkewMs: 0,
+      reanchorCount: 0,
+      members: [],
+    };
+  }
+  const alive = Array.from(activeSession.workers.values()).filter((w) => !w.exited);
+  const startedValues = alive
+    .map((w) => w.startedAtUnixMs)
+    .filter((v) => Number.isFinite(v) && v > 0);
+  const minStarted = startedValues.length > 0 ? Math.min(...startedValues) : 0;
+
+  const summary = computeAirPlaySyncSkewSummary(
+    alive.map((w) => ({
+      startedAtUnixMs: w.startedAtUnixMs,
+      timingMode: w.timingMode,
+      reanchors: w.reanchors,
+    }))
+  );
+
+  const members: AirPlaySyncMemberTelemetry[] = alive.map((w) => ({
+    zoneId: w.target.zoneId,
+    name: w.target.name,
+    timingMode: w.timingMode,
+    buffered: w.bufferedMode,
+    clockReady: w.clockReady,
+    deviceRenderMs: w.deviceRenderMs,
+    appliedDelayMs: w.appliedDelayMs,
+    syncOffsetMs: clampSpeakerSyncOffsetMs(w.target.syncOffsetMs),
+    startedAtUnixMs: w.startedAtUnixMs,
+    skewMs:
+      minStarted > 0 && w.startedAtUnixMs > 0
+        ? Math.max(0, w.startedAtUnixMs - minStarted)
+        : 0,
+    reanchors: w.reanchors,
+  }));
+
+  return {
+    active: true,
+    timingMode: summary.timingMode,
+    buffered: alive.length > 0 && alive.every((w) => w.bufferedMode),
+    latencyMs: AIRPLAY_SYNC_LATENCY_MS,
+    startUnixMs: activeSession.startedAtMs,
+    maxSkewMs: summary.maxSkewMs,
+    reanchorCount: summary.totalReanchors,
+    members,
+  };
+}
+
 export function getAirPlaySyncPlaybackState(): AirPlaySyncPlaybackState {
+  const telemetry = getAirPlaySyncTelemetry();
   if (!activeSession) {
     return {
       active: false,
@@ -263,6 +343,7 @@ export function getAirPlaySyncPlaybackState(): AirPlaySyncPlaybackState {
       signalPath: null,
       startedAtMs: 0,
       elapsedOffsetSec: 0,
+      telemetry,
     };
   }
   return {
@@ -273,6 +354,7 @@ export function getAirPlaySyncPlaybackState(): AirPlaySyncPlaybackState {
     signalPath: activeSession.signalPath,
     startedAtMs: activeSession.startedAtMs,
     elapsedOffsetSec: activeSession.elapsedOffsetSec,
+    telemetry,
   };
 }
 
@@ -359,13 +441,22 @@ export function setAirPlaySyncPaused(paused: boolean): boolean {
     }
   } else {
     activeSession.paused = false;
-    activeSession.startedAtMs = Date.now();
+    const leadMsList = Array.from(activeSession.workers.values())
+      .filter((w) => !w.exited)
+      .map((w) => Math.max(w.leadMs, w.warmLeadMs));
+    const startUnixMs = computeAirPlaySyncStartUnixMs({
+      nowMs: Date.now(),
+      readyAtUnixMsList: [],
+      leadMsList,
+      configuredLatencyMs: AIRPLAY_SYNC_LATENCY_MS,
+      isResume: true,
+    });
+    activeSession.startedAtMs = startUnixMs;
     try {
       activeSession.ffmpegProc?.stdout?.resume();
     } catch {
       // ignore
     }
-    const startUnixMs = Date.now() + 350;
     for (const worker of activeSession.workers.values()) {
       sendWorkerCmd(worker, `START_UNIX_MS=${startUnixMs}\nACTION=PLAY`);
     }
@@ -383,6 +474,7 @@ export async function startAirPlaySyncPlayback(params: {
   track: AudioZoneTrackSnapshot;
   signalPath: SignalPathSummary;
   onNaturalEnd?: () => void;
+  onDesyncDetected?: (reason: string) => void;
 }): Promise<{ startedAtUnixMs: number; activeMemberIds: string[] }> {
   const binaryPath = resolveCliairplayBinary();
   if (!binaryPath) {
@@ -411,9 +503,50 @@ export async function startAirPlaySyncPlayback(params: {
     stoppedByUser: false,
     startedAtMs: 0,
     elapsedOffsetSec: Math.max(0, Math.floor(params.startSec || 0)),
+    desyncReported: false,
+    skewLogged: false,
     onNaturalEnd: params.onNaturalEnd,
+    onDesyncDetected: params.onDesyncDetected,
   };
   activeSession = session;
+
+  const inspectPostStartSkew = () => {
+    if (activeSession !== session || session.stoppedByUser || session.paused) return;
+    const alive = Array.from(session.workers.values()).filter((w) => !w.exited);
+    if (alive.length < 2) return;
+    const allStarted = alive.every((w) => w.startedAtUnixMs > 0);
+    if (!allStarted) return;
+
+    const summary = computeAirPlaySyncSkewSummary(
+      alive.map((w) => ({
+        startedAtUnixMs: w.startedAtUnixMs,
+        timingMode: w.timingMode,
+        reanchors: w.reanchors,
+      }))
+    );
+
+    if (!session.skewLogged) {
+      session.skewLogged = true;
+      const details = alive
+        .map(
+          (w) =>
+            `${w.target.name}(${w.timingMode}${w.bufferedMode ? '/buf' : '/rt'},render=${w.deviceRenderMs}ms,off=${clampSpeakerSyncOffsetMs(w.target.syncOffsetMs)}ms,delay=${w.appliedDelayMs}ms,at=${w.startedAtUnixMs})`
+        )
+        .join(' + ');
+      console.log(
+        `[AirPlaySync] Sync verified: timing=${summary.timingMode} maxSkewMs=${summary.maxSkewMs}ms reanchors=${summary.totalReanchors} -> ${details}`
+      );
+    }
+
+    if (
+      !session.desyncReported &&
+      summary.maxSkewMs > 25 &&
+      typeof session.onDesyncDetected === 'function'
+    ) {
+      session.desyncReported = true;
+      session.onDesyncDetected(`skew=${summary.maxSkewMs}ms`);
+    }
+  };
 
   // 1. Spawn one cliairplay worker per target speaker sharing the QNAP PTP grandmaster clock
   params.targets.forEach((target, idx) => {
@@ -427,10 +560,12 @@ export async function startAirPlaySyncPlayback(params: {
       '--ap2-native',
       '--port',
       String(target.port || 7000),
+      '--latency',
+      String(AIRPLAY_SYNC_LATENCY_MS),
       '--ptp',
       '--ptp-shared',
       '--samplerate',
-      '44100',
+      String(PCM_SAMPLE_RATE_HZ),
       '--bitdepth',
       '16',
       '--channels',
@@ -454,15 +589,25 @@ export async function startAirPlaySyncPlayback(params: {
     });
 
     const worker: AirPlayMemberWorker = {
-      target: { ...target },
+      target: {
+        ...target,
+        syncOffsetMs: clampSpeakerSyncOffsetMs(target.syncOffsetMs),
+      },
       pipePath,
       pipeFd: null,
       proc,
       connected: false,
       clockReady: false,
       audioBuffered: false,
+      timingMode: 'unknown',
+      bufferedMode: false,
+      leadMs: AIRPLAY_SYNC_LATENCY_MS,
+      warmLeadMs: AIRPLAY_SYNC_LATENCY_MS,
+      deviceRenderMs: 0,
+      appliedDelayMs: 0,
       readyAtUnixMs: 0,
       startedAtUnixMs: 0,
+      reanchors: 0,
       exited: false,
       backpressured: false,
       backpressureSinceMs: 0,
@@ -482,6 +627,24 @@ export async function startAirPlaySyncPlayback(params: {
       const lines = chunk.toString('utf8').split(/\r?\n/);
       for (const line of lines) {
         if (!line) continue;
+        if (line.includes('[STATUS] route')) {
+          const timingMatch = /\btiming=(ptp|ntp)\b/i.exec(line);
+          if (timingMatch) {
+            worker.timingMode = timingMatch[1].toLowerCase() === 'ptp' ? 'ptp' : 'ntp';
+          }
+          const bufMatch = /\bbuffered=(\d+)/i.exec(line);
+          if (bufMatch) {
+            worker.bufferedMode = bufMatch[1] === '1';
+          }
+        }
+        if (line.includes('[STATUS] latency')) {
+          const leadMatch = /\blead_ms=(\d+)/i.exec(line);
+          const renderMatch = /\bdevice_render_ms=(\d+)/i.exec(line);
+          const warmMatch = /\bwarm_lead_ms=(\d+)/i.exec(line);
+          if (leadMatch) worker.leadMs = Number(leadMatch[1]) || worker.leadMs;
+          if (renderMatch) worker.deviceRenderMs = Number(renderMatch[1]) || 0;
+          if (warmMatch) worker.warmLeadMs = Number(warmMatch[1]) || worker.warmLeadMs;
+        }
         if (line.includes('[STATUS] connected')) {
           worker.connected = true;
         }
@@ -489,21 +652,55 @@ export async function startAirPlaySyncPlayback(params: {
           worker.audioBuffered = true;
         }
         if (line.includes('[STATUS] clock_ready')) {
+          const modeMatch = /\bmode=(ptp|ntp)\b/i.exec(line);
+          if (modeMatch) {
+            worker.timingMode = modeMatch[1].toLowerCase() === 'ptp' ? 'ptp' : 'ntp';
+          }
           const stateMatch = /\bstate=([a-z]+)/i.exec(line);
           const readyAtMatch = /\bready_at_unix_ms=(\d+)/i.exec(line);
           if (readyAtMatch) {
             const val = Number(readyAtMatch[1]);
             if (Number.isFinite(val) && val > 0) worker.readyAtUnixMs = val;
           }
-          if (stateMatch && (stateMatch[1] === 'ready' || line.includes('mode=ntp'))) {
+          if (stateMatch && (stateMatch[1] === 'ready' || modeMatch?.[1].toLowerCase() === 'ntp')) {
             worker.clockReady = true;
           }
         }
         if (line.includes('[STATUS] started')) {
           const atMatch = /\bat_unix_ms=(\d+)/i.exec(line);
-          if (atMatch) worker.startedAtUnixMs = Number(atMatch[1]) || 0;
+          if (atMatch) {
+            worker.startedAtUnixMs = Number(atMatch[1]) || 0;
+            inspectPostStartSkew();
+          }
         }
-        if (/\b(error|failed|refused|stalled)\b/i.test(line) && !line.includes('metadata SET_PARAMETER -> status 500')) {
+        if (line.includes('[STATUS] anchor_corrected')) {
+          const atMatch = /\bat_unix_ms=(\d+)/i.exec(line);
+          if (atMatch) {
+            worker.startedAtUnixMs = Number(atMatch[1]) || worker.startedAtUnixMs;
+          }
+          console.warn(`[AirPlaySync] ${worker.target.name} ${line.trim()}`);
+          inspectPostStartSkew();
+        }
+        if (line.includes('[STATUS] REANCHOR')) {
+          worker.reanchors += 1;
+          const shiftedMatch = /\bshifted_frames=(\d+)/i.exec(line);
+          const shiftedFrames = shiftedMatch ? Number(shiftedMatch[1]) || 0 : 0;
+          console.warn(
+            `[AirPlaySync] ${worker.target.name} REANCHOR shifted_frames=${shiftedFrames} (count=${worker.reanchors})`
+          );
+          if (
+            !session.desyncReported &&
+            shiftedFrames > 661 && // > 15ms acoustic shift
+            typeof session.onDesyncDetected === 'function'
+          ) {
+            session.desyncReported = true;
+            session.onDesyncDetected(`reanchor=${worker.target.name}:${shiftedFrames}f`);
+          }
+        }
+        if (
+          /\b(error|failed|refused|stalled)\b/i.test(line) &&
+          !line.includes('metadata SET_PARAMETER -> status 500')
+        ) {
           worker.lastError = line.slice(0, 180);
         }
       }
@@ -527,54 +724,42 @@ export async function startAirPlaySyncPlayback(params: {
     workers.set(target.zoneId, worker);
   });
 
-  // 2. Spawn single FFmpeg PCM decoder and fan out identical 44.1kHz s16le stereo PCM to all members
-  const ffArgs: string[] = ['-loglevel', 'error'];
-  if (/^https?:\/\//i.test(params.inputSource)) {
-    ffArgs.push(
-      '-reconnect',
-      '1',
-      '-reconnect_streamed',
-      '1',
-      '-reconnect_delay_max',
-      '5',
-      '-user_agent',
-      'Filmio-HiFi-Core/1.0'
-    );
+  // 2. Phase A: Wait briefly for RTSP SETUP + [STATUS] latency (device_render_ms) + [STATUS] connected
+  // BEFORE piping audio so we can prepend exact sample-aligned acoustic delay compensation!
+  const connectDeadline = Date.now() + 4500;
+  while (Date.now() < connectDeadline) {
+    if (activeSession !== session || session.stoppedByUser) {
+      throw new Error('Redarea sincronizată a fost oprită.');
+    }
+    const alive = Array.from(workers.values()).filter((w) => !w.exited);
+    if (alive.length === 0) {
+      const reasons = Array.from(workers.values())
+        .map((w) => `${w.target.name}: ${w.lastError || 'conexiune închisă'}`)
+        .join('; ');
+      stopAirPlaySyncPlayback(true);
+      throw new Error(`Boxele AirPlay 2 nu au putut fi conectate (${reasons}).`);
+    }
+    if (alive.every((w) => w.connected)) break;
+    await new Promise((r) => setTimeout(r, 80));
   }
-  const seekSec = !params.isRadio ? Math.max(0, Math.floor(params.startSec || 0)) : 0;
-  if (seekSec > 1) {
-    ffArgs.push('-ss', String(seekSec));
-  }
-  ffArgs.push(
-    '-i',
-    params.inputSource,
-    '-vn',
-    '-f',
-    's16le',
-    '-acodec',
-    'pcm_s16le',
-    '-ar',
-    '44100',
-    '-ac',
-    '2',
-    'pipe:1'
-  );
 
-  const ff = spawn(params.ffmpegBin, ffArgs, {
-    stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  session.ffmpegProc = ff;
-
+  // 3. Register backpressure drain listeners BEFORE writing any PCM / acoustic delay prefix
   const checkResumeFfmpeg = () => {
     if (!session.ffmpegProc || session.paused || session.stoppedByUser) return;
     const now = Date.now();
+    const playbackRunning = session.startedAtMs > 0 && now > session.startedAtMs + 8000;
     let stillBackpressured = false;
     for (const w of session.workers.values()) {
       if (w.exited) continue;
       if (w.backpressured) {
-        // Safety guard: never allow one dead speaker to freeze the entire multi-room group > 6s
-        if (now - w.backpressureSinceMs > 6000) {
-          w.backpressured = false;
+        // During initial handshake/pre-buffer, NEVER bypass backpressure (cliairplay intentionally
+        // holds stdin until ACTION=START). Once playing, evict a truly stalled speaker (>10s)
+        // cleanly instead of dropping chunks and desyncing the remaining speakers!
+        if (playbackRunning && now - w.backpressureSinceMs > 10_000) {
+          console.warn(
+            `[AirPlaySync] Evicting stalled speaker ${w.target.name} (stdin backpressured > 10s) to preserve group sync`
+          );
+          closeWorker(w, false);
         } else {
           stillBackpressured = true;
         }
@@ -596,14 +781,90 @@ export async function startAirPlaySyncPlayback(params: {
     });
   }
 
+  // Apply sample-exact acoustic delay compensation (hardware deviceRenderMs + user syncOffsetMs)
+  const aliveForDelay = Array.from(workers.values()).filter((w) => !w.exited);
+  const delayPlan = computeNormalizedSpeakerDelayBytes(
+    aliveForDelay.map((w) => ({
+      zoneId: w.target.zoneId,
+      syncOffsetMs: w.target.syncOffsetMs,
+      deviceRenderMs: w.deviceRenderMs,
+    })),
+    PCM_SAMPLE_RATE_HZ,
+    PCM_BYTES_PER_FRAME
+  );
+  for (const w of aliveForDelay) {
+    const plan = delayPlan[w.target.zoneId];
+    w.appliedDelayMs = plan?.appliedDelayMs || 0;
+    if (plan && plan.delayBytes > 0 && w.proc.stdin && !w.proc.stdin.destroyed) {
+      try {
+        const ok = w.proc.stdin.write(Buffer.alloc(plan.delayBytes));
+        if (!ok) {
+          w.backpressured = true;
+          w.backpressureSinceMs = Date.now();
+        }
+      } catch {
+        closeWorker(w, false);
+      }
+    }
+  }
+
+  // 4. Spawn single FFmpeg PCM decoder and fan out strictly 4-byte-aligned 44.1kHz s16le stereo PCM
+  const ffArgs: string[] = ['-loglevel', 'error'];
+  if (/^https?:\/\//i.test(params.inputSource)) {
+    ffArgs.push(
+      '-reconnect',
+      '1',
+      '-reconnect_streamed',
+      '1',
+      '-reconnect_delay_max',
+      '5',
+      '-user_agent',
+      'Filmio-HiFi-Core/1.0'
+    );
+  }
+  const seekSec = !params.isRadio ? Math.max(0, Math.floor(params.startSec || 0)) : 0;
+  if (seekSec > 1) {
+    ffArgs.push('-ss', String(seekSec));
+  }
+  ffArgs.push(
+    '-i',
+    params.inputSource,
+    '-vn',
+    '-af',
+    'aresample=async=1:first_pts=0',
+    '-f',
+    's16le',
+    '-acodec',
+    'pcm_s16le',
+    '-ar',
+    String(PCM_SAMPLE_RATE_HZ),
+    '-ac',
+    '2',
+    'pipe:1'
+  );
+
+  const ff = spawn(params.ffmpegBin, ffArgs, {
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  session.ffmpegProc = ff;
+
+  let pcmCarry: Uint8Array = new Uint8Array(0);
   ff.stdout?.on('data', (chunk: Buffer) => {
     if (activeSession !== session || session.stoppedByUser) return;
+    const { aligned, nextCarry } = alignPcmFrameChunk(pcmCarry, chunk, PCM_BYTES_PER_FRAME);
+    pcmCarry = nextCarry;
+    if (aligned.length === 0) return;
+
+    const frameBuf = Buffer.isBuffer(aligned)
+      ? aligned
+      : Buffer.from(aligned.buffer, aligned.byteOffset, aligned.byteLength);
+
     let needsPause = false;
     const now = Date.now();
     for (const w of session.workers.values()) {
       if (w.exited || !w.proc.stdin || w.proc.stdin.destroyed) continue;
       try {
-        const ok = w.proc.stdin.write(chunk);
+        const ok = w.proc.stdin.write(frameBuf);
         if (!ok) {
           if (!w.backpressured) {
             w.backpressured = true;
@@ -612,7 +873,8 @@ export async function startAirPlaySyncPlayback(params: {
           needsPause = true;
         }
       } catch {
-        // ignore broken pipe
+        // NEVER silently drop a PCM chunk for one speaker while continuing — evict broken worker cleanly
+        closeWorker(w, false);
       }
     }
     if (needsPause) {
@@ -634,18 +896,18 @@ export async function startAirPlaySyncPlayback(params: {
         // ignore
       }
     }
-    if (code === 0 && !session.isRadio && typeof session.onNaturalEnd === 'function') {
+    if (code === 0 && !session.isRadio && !session.paused && typeof session.onNaturalEnd === 'function') {
       const cb = session.onNaturalEnd;
       setTimeout(() => {
-        if (activeSession === session && !session.stoppedByUser) {
+        if (activeSession === session && !session.stoppedByUser && !session.paused) {
           cb();
         }
       }, 1500).unref();
     }
   });
 
-  // 3. Wait for all healthy members to connect + settle PTP clock + buffer first PCM frames
-  const readyDeadline = Date.now() + 6500;
+  // 5. Phase B: Wait for ALL healthy members to settle PTP clock + buffer first PCM frames
+  const readyDeadline = Date.now() + 9000;
   while (Date.now() < readyDeadline) {
     if (activeSession !== session || session.stoppedByUser) {
       throw new Error('Redarea sincronizată a fost oprită.');
@@ -662,10 +924,18 @@ export async function startAirPlaySyncPlayback(params: {
     const allClocksReady = alive.every((w) => w.clockReady);
     const allBuffered = alive.every((w) => w.audioBuffered);
     if (allConnected && allClocksReady && allBuffered) break;
-    await new Promise((r) => setTimeout(r, 120));
+    await new Promise((r) => setTimeout(r, 100));
   }
 
-  const readyMembers = Array.from(workers.values()).filter((w) => !w.exited && w.connected);
+  const fullyReadyMembers = Array.from(workers.values()).filter(
+    (w) => !w.exited && w.connected && w.clockReady && w.audioBuffered
+  );
+  const connectedMembers = Array.from(workers.values()).filter((w) => !w.exited && w.connected);
+  const readyMembers =
+    fullyReadyMembers.length >= 2 || fullyReadyMembers.length === connectedMembers.length
+      ? fullyReadyMembers
+      : connectedMembers;
+
   if (readyMembers.length === 0) {
     const reasons = Array.from(workers.values())
       .map((w) => `${w.target.name}: ${w.lastError || 'timeout AirPlay 2'}`)
@@ -674,9 +944,24 @@ export async function startAirPlaySyncPlayback(params: {
     throw new Error(`Nu am putut sincroniza boxele prin AirPlay 2 (${reasons}).`);
   }
 
-  // 4. Broadcast identical wall-clock START_UNIX_MS to every speaker simultaneously!
-  const maxReadyAt = readyMembers.reduce((acc, w) => Math.max(acc, w.readyAtUnixMs || 0), 0);
-  const startUnixMs = Math.max(Date.now() + 850, maxReadyAt > 0 ? maxReadyAt + 250 : 0);
+  const hasColdClockMember = readyMembers.some((w) => !w.clockReady || !w.audioBuffered);
+  if (hasColdClockMember) {
+    console.warn(
+      `[AirPlaySync] Launching with cold-clock safety margin (+700ms): ${readyMembers
+        .map((w) => `${w.target.name}(clk=${w.clockReady},buf=${w.audioBuffered})`)
+        .join(', ')}`
+    );
+  }
+
+  // 6. Broadcast identical wall-clock START_UNIX_MS safely past slowest PTP clock AND buffer lead depth
+  const startUnixMs = computeAirPlaySyncStartUnixMs({
+    nowMs: Date.now(),
+    readyAtUnixMsList: readyMembers.map((w) => w.readyAtUnixMs),
+    leadMsList: readyMembers.map((w) => Math.max(w.leadMs, w.warmLeadMs)),
+    configuredLatencyMs: AIRPLAY_SYNC_LATENCY_MS,
+    isResume: false,
+    extraColdClockMarginMs: hasColdClockMember ? 700 : 0,
+  });
 
   const metaLines = [
     `TITLE=${sanitizeMetaValue(params.track.title)}`,
@@ -694,8 +979,11 @@ export async function startAirPlaySyncPlayback(params: {
   session.startedAtMs = startUnixMs;
 
   console.log(
-    `[AirPlaySync] Synchronized AirPlay 2 PTP playback started at ${startUnixMs} for "${params.track.title}" -> ${readyMembers
-      .map((w) => `${w.target.name} (${w.target.ip})`)
+    `[AirPlaySync] Synchronized AirPlay 2 PTP playback anchored at ${startUnixMs} (latency=${AIRPLAY_SYNC_LATENCY_MS}ms) for "${params.track.title}" -> ${readyMembers
+      .map(
+        (w) =>
+          `${w.target.name} (${w.target.ip}, ${w.timingMode}${w.bufferedMode ? '/buf' : ''}, render=${w.deviceRenderMs}ms, delay=${w.appliedDelayMs}ms)`
+      )
       .join(' + ')}`
   );
 
@@ -705,7 +993,10 @@ export async function startAirPlaySyncPlayback(params: {
   };
 }
 
-export function buildAirPlayTargetsFromZones(zones: readonly AudioZoneInfo[]): AirPlaySyncTarget[] {
+export function buildAirPlayTargetsFromZones(
+  zones: readonly AudioZoneInfo[],
+  syncOffsetsByZoneId?: Readonly<Record<string, number>>
+): AirPlaySyncTarget[] {
   return zones
     .filter((z) => z.online && (z.kind === 'devialet' || z.kind === 'sonos'))
     .map((z) => ({
@@ -715,5 +1006,8 @@ export function buildAirPlayTargetsFromZones(zones: readonly AudioZoneInfo[]): A
       port: 7000,
       volume: z.volume,
       muted: z.muted,
+      syncOffsetMs: clampSpeakerSyncOffsetMs(
+        syncOffsetsByZoneId ? syncOffsetsByZoneId[z.id] : z.syncOffsetMs
+      ),
     }));
 }

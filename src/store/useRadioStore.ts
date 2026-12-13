@@ -23,6 +23,19 @@ import {
   isSameRadioStation,
   dedupeRadioFavoriteStations,
 } from '../utils/radioStationMatch';
+import {
+  getRadioStationSyncKey,
+  getTvChannelSyncKey,
+  isDefaultOnlyRadioFavoriteList,
+  mergeRadioFavoritesPayload,
+  mergeTvChannelFavoritesPayload,
+} from '../shared/continuitySync.mjs';
+import {
+  clearRadioSessionFromStorage,
+  loadRadioSessionFromStorage,
+  saveRadioSessionToStorage,
+  type StorageLike,
+} from '../utils/sessionPlaybackPersistence';
 
 export { normalizeRadioStreamKey, isSameRadioStation, dedupeRadioFavoriteStations };
 
@@ -273,11 +286,15 @@ function migrateRadioStationEntry(st: Station): Station {
 interface StoredProfileRadioFavs {
   updatedAt: number;
   stations: Station[];
+  removedMap?: Record<string, number>;
+  isDefaultSeed?: boolean;
 }
 
 interface StoredProfileTvFavs {
   updatedAt: number;
   channels: TvChannel[];
+  removedMap?: Record<string, number>;
+  isDefaultSeed?: boolean;
 }
 
 function getProfileRadioFavsStorageKey(profileId: string): string {
@@ -326,6 +343,10 @@ function readProfileRadioFavsFromLocalStorage(
         stations: dedupeRadioFavoriteStations(
           parsed.stations.map(migrateRadioStationEntry)
         ),
+        ...(parsed.removedMap && typeof parsed.removedMap === 'object'
+          ? { removedMap: parsed.removedMap as Record<string, number> }
+          : {}),
+        ...(parsed.isDefaultSeed ? { isDefaultSeed: true } : {}),
       };
     }
   } catch {
@@ -342,6 +363,10 @@ function writeProfileRadioFavsToLocalStorage(
   const serialized = JSON.stringify({
     updatedAt: payload.updatedAt,
     stations: payload.stations.map(migrateRadioStationEntry),
+    ...(payload.removedMap && Object.keys(payload.removedMap).length > 0
+      ? { removedMap: payload.removedMap }
+      : {}),
+    ...(payload.isDefaultSeed ? { isDefaultSeed: true } : {}),
   });
   try {
     localStorage.setItem(key, serialized);
@@ -360,6 +385,8 @@ function pushProfileRadioFavsToRemote(
   payload: StoredProfileRadioFavs
 ): void {
   if (typeof window === 'undefined') return;
+  // STRICT ANTI-WIPE GUARD: NEVER push uninitialized fresh-device default seeds to cloud!
+  if (payload.isDefaultSeed || payload.updatedAt <= 0) return;
   const cleanProf = encodeURIComponent(
     (profileId || 'p1').replace(/[^a-zA-Z0-9_-]/g, '') || 'p1'
   );
@@ -393,6 +420,10 @@ function readProfileTvFavsFromLocalStorage(
       return {
         updatedAt: Number(parsed.updatedAt) || 0,
         channels: parsed.channels,
+        ...(parsed.removedMap && typeof parsed.removedMap === 'object'
+          ? { removedMap: parsed.removedMap as Record<string, number> }
+          : {}),
+        ...(parsed.isDefaultSeed ? { isDefaultSeed: true } : {}),
       };
     }
   } catch {
@@ -409,6 +440,10 @@ function writeProfileTvFavsToLocalStorage(
   const serialized = JSON.stringify({
     updatedAt: payload.updatedAt,
     channels: payload.channels,
+    ...(payload.removedMap && Object.keys(payload.removedMap).length > 0
+      ? { removedMap: payload.removedMap }
+      : {}),
+    ...(payload.isDefaultSeed ? { isDefaultSeed: true } : {}),
   });
   try {
     localStorage.setItem(key, serialized);
@@ -427,6 +462,8 @@ function pushProfileTvFavsToRemote(
   payload: StoredProfileTvFavs
 ): void {
   if (typeof window === 'undefined') return;
+  // STRICT ANTI-WIPE GUARD: NEVER push uninitialized fresh-device default seeds to cloud!
+  if (payload.isDefaultSeed || payload.updatedAt <= 0) return;
   const cleanProf = encodeURIComponent(
     (profileId || 'p1').replace(/[^a-zA-Z0-9_-]/g, '') || 'p1'
   );
@@ -554,6 +591,50 @@ interface RadioState {
   setAdultContentEnabled: (enabled: boolean) => void;
 }
 
+function getBrowserSessionStorage(): StorageLike | null {
+  try {
+    return typeof window !== 'undefined' && window.sessionStorage
+      ? window.sessionStorage
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function loadInitialRadioSession() {
+  const storage = getBrowserSessionStorage();
+  if (!storage) return null;
+  const activeProfileId = loadSharedActiveProfileId() || 'p1';
+  return loadRadioSessionFromStorage(storage, activeProfileId);
+}
+
+const initialRestoredRadioSession = loadInitialRadioSession();
+
+function syncRadioSessionSnapshot(state: {
+  currentStation: Station | null;
+  stationQueue: Station[];
+  playerStatus: PlayerStatus;
+  nowPlayingTitle: string | null;
+  nowPlayingMeta: NowPlayingTrackMeta | null;
+}): void {
+  const storage = getBrowserSessionStorage();
+  if (!storage) return;
+  if (!state.currentStation || state.playerStatus === 'idle') {
+    clearRadioSessionFromStorage(storage);
+    return;
+  }
+  saveRadioSessionToStorage(storage, {
+    profileId: loadSharedActiveProfileId() || 'p1',
+    station: state.currentStation,
+    stationQueue: state.stationQueue,
+    wasPlaying:
+      state.playerStatus === 'playing' || state.playerStatus === 'loading',
+    nowPlayingTitle: state.nowPlayingTitle,
+    nowPlayingMeta: state.nowPlayingMeta,
+    savedAt: Date.now(),
+  });
+}
+
 export const useRadioStore = create<RadioState>()(
   persist(
     (set, get) => ({
@@ -580,14 +661,22 @@ export const useRadioStore = create<RadioState>()(
       isRadioPipOpen: false,
       isCountryModalOpen: false,
 
-      currentStation: null,
-      stationQueue: [],
-      playerStatus: 'idle',
+      currentStation: initialRestoredRadioSession
+        ? migrateRadioStationEntry(initialRestoredRadioSession.station)
+        : null,
+      stationQueue: initialRestoredRadioSession
+        ? initialRestoredRadioSession.stationQueue.map(migrateRadioStationEntry)
+        : [],
+      playerStatus: initialRestoredRadioSession
+        ? initialRestoredRadioSession.wasPlaying
+          ? 'loading'
+          : 'paused'
+        : 'idle',
       retryAttempt: 0,
-      nowPlayingTitle: null,
-      nowPlayingMeta: null,
+      nowPlayingTitle: initialRestoredRadioSession?.nowPlayingTitle ?? null,
+      nowPlayingMeta: initialRestoredRadioSession?.nowPlayingMeta ?? null,
       usingHttpsUpgrade: false,
-      streamReloadToken: 0,
+      streamReloadToken: initialRestoredRadioSession?.wasPlaying ? 1 : 0,
 
       currentTvChannel: null,
       tvQueue: [],
@@ -632,6 +721,7 @@ export const useRadioStore = create<RadioState>()(
         if (current && current.stationuuid === station.stationuuid) {
           if (currentStatus === 'playing' || currentStatus === 'loading') {
             set({ playerStatus: 'paused' });
+            syncRadioSessionSnapshot(get());
             return;
           }
           set((state) => ({
@@ -641,6 +731,7 @@ export const useRadioStore = create<RadioState>()(
             streamReloadToken: state.streamReloadToken + 1,
           }));
           get().addRecentlyPlayed(station);
+          syncRadioSessionSnapshot(get());
           return;
         }
 
@@ -656,37 +747,60 @@ export const useRadioStore = create<RadioState>()(
         }));
 
         get().addRecentlyPlayed(station);
+        syncRadioSessionSnapshot(get());
       },
 
-      stopRadio: () =>
+      stopRadio: () => {
         set({
           currentStation: null,
           playerStatus: 'idle',
           nowPlayingTitle: null,
           nowPlayingMeta: null,
           isExpandedPlayerOpen: false,
-        }),
+        });
+        clearRadioSessionFromStorage(getBrowserSessionStorage());
+      },
 
-      setStationQueue: (queue) => set({ stationQueue: queue }),
+      setStationQueue: (queue) => {
+        set({ stationQueue: queue });
+        if (get().currentStation) {
+          syncRadioSessionSnapshot(get());
+        }
+      },
 
-      setPlayerStatus: (status) => set({ playerStatus: status }),
+      setPlayerStatus: (status) => {
+        set({ playerStatus: status });
+        syncRadioSessionSnapshot(get());
+      },
 
       setRetryAttempt: (attempt) => set({ retryAttempt: attempt }),
 
-      setNowPlayingTitle: (title) => set({ nowPlayingTitle: title }),
+      setNowPlayingTitle: (title) => {
+        set({ nowPlayingTitle: title });
+        if (get().currentStation) {
+          syncRadioSessionSnapshot(get());
+        }
+      },
 
-      setNowPlayingMeta: (meta) => set({ nowPlayingMeta: meta }),
+      setNowPlayingMeta: (meta) => {
+        set({ nowPlayingMeta: meta });
+        if (get().currentStation) {
+          syncRadioSessionSnapshot(get());
+        }
+      },
 
       setUsingHttpsUpgrade: (useHttps) => set({ usingHttpsUpgrade: useHttps }),
 
-      triggerStreamReload: (forceHttps) =>
+      triggerStreamReload: (forceHttps) => {
         set((state) => ({
           currentTvChannel: null,
           playerStatus: 'loading',
           retryAttempt: 0,
           usingHttpsUpgrade: forceHttps ?? state.usingHttpsUpgrade,
           streamReloadToken: state.streamReloadToken + 1,
-        })),
+        }));
+        syncRadioSessionSnapshot(get());
+      },
 
       playNextAvailableStation: () => {
         const { currentStation, stationQueue, favorites, recentlyPlayed } = get();
@@ -721,6 +835,7 @@ export const useRadioStore = create<RadioState>()(
             streamReloadToken: state.streamReloadToken + 1,
           }));
           get().addRecentlyPlayed(nextStation);
+          syncRadioSessionSnapshot(get());
         }
       },
 
@@ -758,6 +873,7 @@ export const useRadioStore = create<RadioState>()(
             streamReloadToken: state.streamReloadToken + 1,
           }));
           get().addRecentlyPlayed(prevStation);
+          syncRadioSessionSnapshot(get());
         }
       },
 
@@ -769,6 +885,7 @@ export const useRadioStore = create<RadioState>()(
         if (queue && queue.length > 0) {
           set({ tvQueue: queue });
         }
+        clearRadioSessionFromStorage(getBrowserSessionStorage());
         set((state) => {
           const filteredRecent = state.recentTvChannels.filter(
             (c) => c.id !== channel.id
@@ -848,9 +965,21 @@ export const useRadioStore = create<RadioState>()(
               /[^a-zA-Z0-9_-]/g,
               ''
             ) || 'p1';
+          const now = Date.now();
+          const prevStored = readProfileTvFavsFromLocalStorage(activeId);
+          const nextRemoved: Record<string, number> = {
+            ...(prevStored?.removedMap || {}),
+          };
+          const chKey = getTvChannelSyncKey(channel as unknown as Record<string, unknown>);
+          if (chKey) {
+            if (exists) nextRemoved[chKey] = now;
+            else delete nextRemoved[chKey];
+          }
           const payload: StoredProfileTvFavs = {
-            updatedAt: Date.now(),
+            updatedAt: now,
             channels: next,
+            removedMap: nextRemoved,
+            isDefaultSeed: false,
           };
           writeProfileTvFavsToLocalStorage(activeId, payload);
           pushProfileTvFavsToRemote(activeId, payload);
@@ -1032,16 +1161,37 @@ export const useRadioStore = create<RadioState>()(
             ...station,
             url_resolved: station.url_resolved || station.url,
           });
-          const exists = state.favorites.some((s) =>
+          const matchedExisting = state.favorites.filter((s) =>
             isSameRadioStation(s, cleanIncoming)
           );
+          const exists = matchedExisting.length > 0;
           const next = exists
             ? state.favorites.filter((s) => !isSameRadioStation(s, cleanIncoming))
             : dedupeRadioFavoriteStations([cleanIncoming, ...state.favorites]);
           const activeId = loadSharedActiveProfileId() || 'p1';
+          const now = Date.now();
+          const prevStored = readProfileRadioFavsFromLocalStorage(activeId);
+          const nextRemoved: Record<string, number> = {
+            ...(prevStored?.removedMap || {}),
+          };
+          const keysToUpdate = new Set<string>();
+          const incKey = getRadioStationSyncKey(
+            cleanIncoming as unknown as Record<string, unknown>
+          );
+          if (incKey) keysToUpdate.add(incKey);
+          for (const m of matchedExisting) {
+            const mk = getRadioStationSyncKey(m as unknown as Record<string, unknown>);
+            if (mk) keysToUpdate.add(mk);
+          }
+          for (const k of keysToUpdate) {
+            if (exists) nextRemoved[k] = now;
+            else delete nextRemoved[k];
+          }
           const payload: StoredProfileRadioFavs = {
-            updatedAt: Date.now(),
+            updatedAt: now,
             stations: next,
+            removedMap: nextRemoved,
+            isDefaultSeed: false,
           };
           writeProfileRadioFavsToLocalStorage(activeId, payload);
           pushProfileRadioFavsToRemote(activeId, payload);
@@ -1124,58 +1274,43 @@ export const useRadioStore = create<RadioState>()(
         const cleanId =
           (profileId || 'p1').replace(/[^a-zA-Z0-9_-]/g, '') || 'p1';
 
-        // 1. Radio Favorites
+        // 1. Radio Favorites — NEVER push default seed to cloud from a fresh/uninitialized device!
         const stored = readProfileRadioFavsFromLocalStorage(cleanId);
         if (stored) {
-          let list = stored.stations;
-          if (
-            cleanId === 'p1' &&
-            !list.some((s) => isSameRadioStation(s, RMC_HITS_STATION))
-          ) {
-            list = [RMC_HITS_STATION, ...list];
-            const updated: StoredProfileRadioFavs = {
-              updatedAt: Date.now(),
-              stations: list,
-            };
-            writeProfileRadioFavsToLocalStorage('p1', updated);
-            pushProfileRadioFavsToRemote('p1', updated);
-          }
-          set({ favorites: list });
+          set({ favorites: stored.stations });
         } else {
-          let initialStations =
+          const initialStations =
             cleanId === 'p1'
-              ? [
+              ? dedupeRadioFavoriteStations([
                   RMC_HITS_STATION,
-                  ...DEFAULT_SMART_FAVORITE_RADIO_STATIONS.filter(
-                    (s) => !isSameRadioStation(s, RMC_HITS_STATION)
-                  ),
-                ]
+                  ...DEFAULT_SMART_FAVORITE_RADIO_STATIONS,
+                ])
               : [];
           const initPayload: StoredProfileRadioFavs = {
-            updatedAt: Date.now(),
+            updatedAt: 0,
             stations: initialStations,
+            isDefaultSeed: true,
           };
           writeProfileRadioFavsToLocalStorage(cleanId, initPayload);
-          pushProfileRadioFavsToRemote(cleanId, initPayload);
           set({ favorites: initialStations });
         }
         void get().syncRadioFavoritesWithServer(cleanId);
 
-        // 2. TV Channel Favorites
+        // 2. TV Channel Favorites — NEVER push default seed to cloud from a fresh/uninitialized device!
         const storedTv = readProfileTvFavsFromLocalStorage(cleanId);
         if (storedTv) {
           set({ favoriteTvChannels: storedTv.channels });
         } else {
-          let initialTv =
+          const initialTv =
             cleanId === 'p1'
               ? [...DEFAULT_SMART_FAVORITE_TV_CHANNELS]
               : [];
           const initTvPayload: StoredProfileTvFavs = {
-            updatedAt: Date.now(),
+            updatedAt: 0,
             channels: initialTv,
+            isDefaultSeed: true,
           };
           writeProfileTvFavsToLocalStorage(cleanId, initTvPayload);
-          pushProfileTvFavsToRemote(cleanId, initTvPayload);
           set({ favoriteTvChannels: initialTv });
         }
         void get().syncTvChannelFavoritesWithServer(cleanId);
@@ -1188,43 +1323,87 @@ export const useRadioStore = create<RadioState>()(
             /[^a-zA-Z0-9_-]/g,
             ''
           ) || 'p1';
-        const localPayload = readProfileRadioFavsFromLocalStorage(cleanId) || {
-          updatedAt: 1000,
-          stations: get().favorites.map(migrateRadioStationEntry),
+        const storedLocal = readProfileRadioFavsFromLocalStorage(cleanId);
+        const fallbackStations = get().favorites.map(migrateRadioStationEntry);
+        const localPayload: StoredProfileRadioFavs = storedLocal || {
+          updatedAt: 0,
+          stations: fallbackStations,
+          isDefaultSeed: isDefaultOnlyRadioFavoriteList(
+            fallbackStations as unknown as Array<Record<string, unknown>>
+          ),
         };
         try {
           const res = await fetch(
-            `/api/tv-radio-favorites?profileId=${encodeURIComponent(cleanId)}`
+            `/api/tv-radio-favorites?profileId=${encodeURIComponent(cleanId)}&fresh=1`,
+            { cache: 'no-store' }
           );
           if (!res.ok) return;
           const remote = (await res.json()) as {
             updatedAt?: number;
             stations?: Station[];
+            removedMap?: Record<string, number>;
+            isDefaultSeed?: boolean;
           } | null;
           const remoteTs = Number(remote?.updatedAt) || 0;
           const remoteStations = Array.isArray(remote?.stations)
             ? dedupeRadioFavoriteStations(remote!.stations.map(migrateRadioStationEntry))
             : [];
+          const remotePayload: StoredProfileRadioFavs = {
+            updatedAt: remoteTs,
+            stations: remoteStations,
+            removedMap: remote?.removedMap,
+            isDefaultSeed: remote?.isDefaultSeed,
+          };
 
-          if (remoteTs > localPayload.updatedAt && Array.isArray(remote?.stations)) {
-            const nextPayload: StoredProfileRadioFavs = {
-              updatedAt: remoteTs,
-              stations: remoteStations,
-            };
-            writeProfileRadioFavsToLocalStorage(cleanId, nextPayload);
+          const mergedRaw = mergeRadioFavoritesPayload(
+            remotePayload as unknown as {
+              updatedAt: number;
+              stations: Array<Record<string, unknown>>;
+              removedMap?: Record<string, number>;
+              isDefaultSeed?: boolean;
+            },
+            localPayload as unknown as {
+              updatedAt: number;
+              stations: Array<Record<string, unknown>>;
+              removedMap?: Record<string, number>;
+              isDefaultSeed?: boolean;
+            }
+          );
+          const mergedStations = dedupeRadioFavoriteStations(
+            (mergedRaw.stations as unknown as Station[]).map(migrateRadioStationEntry)
+          );
+          const mergedPayload: StoredProfileRadioFavs = {
+            updatedAt: mergedRaw.updatedAt,
+            stations: mergedStations,
+            removedMap: mergedRaw.removedMap,
+            isDefaultSeed: mergedRaw.isDefaultSeed,
+          };
+
+          if (mergedStations.length > 0 || remoteTs > 0 || localPayload.updatedAt > 0) {
+            writeProfileRadioFavsToLocalStorage(cleanId, mergedPayload);
             const currentActive =
               (loadSharedActiveProfileId() || 'p1').replace(
                 /[^a-zA-Z0-9_-]/g,
                 ''
               ) || 'p1';
             if (currentActive === cleanId) {
-              set({ favorites: remoteStations });
+              set({ favorites: mergedStations });
             }
-          } else if (
-            localPayload.updatedAt > remoteTs &&
-            localPayload.stations.length > 0
+          }
+
+          // Push back ONLY when we have real non-seed changes/rescued stations that cloud lacks
+          const remoteKeySig = remoteStations
+            .map((s) => getRadioStationSyncKey(s as unknown as Record<string, unknown>))
+            .join('|');
+          const mergedKeySig = mergedStations
+            .map((s) => getRadioStationSyncKey(s as unknown as Record<string, unknown>))
+            .join('|');
+          if (
+            !mergedPayload.isDefaultSeed &&
+            mergedPayload.updatedAt > 0 &&
+            (mergedKeySig !== remoteKeySig || mergedPayload.updatedAt > remoteTs)
           ) {
-            pushProfileRadioFavsToRemote(cleanId, localPayload);
+            pushProfileRadioFavsToRemote(cleanId, mergedPayload);
           }
         } catch {
           // ignore network errors
@@ -1238,43 +1417,82 @@ export const useRadioStore = create<RadioState>()(
             /[^a-zA-Z0-9_-]/g,
             ''
           ) || 'p1';
-        const localPayload = readProfileTvFavsFromLocalStorage(cleanId) || {
-          updatedAt: 1000,
+        const localPayload: StoredProfileTvFavs = readProfileTvFavsFromLocalStorage(
+          cleanId
+        ) || {
+          updatedAt: 0,
           channels: get().favoriteTvChannels,
+          isDefaultSeed: true,
         };
         try {
           const res = await fetch(
-            `/api/tv-channel-favorites?profileId=${encodeURIComponent(cleanId)}`
+            `/api/tv-channel-favorites?profileId=${encodeURIComponent(cleanId)}&fresh=1`,
+            { cache: 'no-store' }
           );
           if (!res.ok) return;
           const remote = (await res.json()) as {
             updatedAt?: number;
             channels?: TvChannel[];
+            removedMap?: Record<string, number>;
+            isDefaultSeed?: boolean;
           } | null;
           const remoteTs = Number(remote?.updatedAt) || 0;
           const remoteChannels = Array.isArray(remote?.channels)
             ? remote!.channels
             : [];
+          const remotePayload: StoredProfileTvFavs = {
+            updatedAt: remoteTs,
+            channels: remoteChannels,
+            removedMap: remote?.removedMap,
+            isDefaultSeed: remote?.isDefaultSeed,
+          };
 
-          if (remoteTs > localPayload.updatedAt && Array.isArray(remote?.channels)) {
-            const nextPayload: StoredProfileTvFavs = {
-              updatedAt: remoteTs,
-              channels: remoteChannels,
-            };
-            writeProfileTvFavsToLocalStorage(cleanId, nextPayload);
+          const mergedRaw = mergeTvChannelFavoritesPayload(
+            remotePayload as unknown as {
+              updatedAt: number;
+              channels: Array<Record<string, unknown>>;
+              removedMap?: Record<string, number>;
+              isDefaultSeed?: boolean;
+            },
+            localPayload as unknown as {
+              updatedAt: number;
+              channels: Array<Record<string, unknown>>;
+              removedMap?: Record<string, number>;
+              isDefaultSeed?: boolean;
+            }
+          );
+          const mergedChannels = mergedRaw.channels as unknown as TvChannel[];
+          const mergedPayload: StoredProfileTvFavs = {
+            updatedAt: mergedRaw.updatedAt,
+            channels: mergedChannels,
+            removedMap: mergedRaw.removedMap,
+            isDefaultSeed: mergedRaw.isDefaultSeed,
+          };
+
+          if (mergedChannels.length > 0 || remoteTs > 0 || localPayload.updatedAt > 0) {
+            writeProfileTvFavsToLocalStorage(cleanId, mergedPayload);
             const currentActive =
               (loadSharedActiveProfileId() || 'p1').replace(
                 /[^a-zA-Z0-9_-]/g,
                 ''
               ) || 'p1';
             if (currentActive === cleanId) {
-              set({ favoriteTvChannels: remoteChannels });
+              set({ favoriteTvChannels: mergedChannels });
             }
-          } else if (
-            localPayload.updatedAt > remoteTs &&
-            localPayload.channels.length > 0
+          }
+
+          const remoteKeySig = remoteChannels
+            .map((c) => getTvChannelSyncKey(c as unknown as Record<string, unknown>))
+            .join('|');
+          const mergedKeySig = mergedChannels
+            .map((c) => getTvChannelSyncKey(c as unknown as Record<string, unknown>))
+            .join('|');
+          if (
+            !mergedPayload.isDefaultSeed &&
+            mergedPayload.updatedAt > 0 &&
+            (mergedKeySig !== remoteKeySig || mergedPayload.updatedAt > remoteTs)
           ) {
-            pushProfileTvFavsToRemote(cleanId, localPayload);
+            pushProfileTvFavsToRemote(cleanId, mergedPayload);
           }
         } catch {
           // ignore network errors
@@ -1400,6 +1618,12 @@ export const useRadioStore = create<RadioState>()(
         const merged = {
           ...currentState,
           ...persisted,
+          currentStation: currentState.currentStation,
+          stationQueue: currentState.stationQueue,
+          playerStatus: currentState.playerStatus,
+          nowPlayingTitle: currentState.nowPlayingTitle,
+          nowPlayingMeta: currentState.nowPlayingMeta,
+          streamReloadToken: currentState.streamReloadToken,
           adultContentEnabled: detectInitialAdultAccess(),
         };
         const existingFavs = (
@@ -1445,55 +1669,53 @@ export const useRadioStore = create<RadioState>()(
               : [...DEFAULT_SMART_FAVORITE_TV_CHANNELS];
             merged.favoriteTvChannels = jekaTvFavs;
             writeProfileTvFavsToLocalStorage('p1', {
-              updatedAt: 1000,
+              updatedAt: hasPaidSmartFavs ? 1000 : 0,
               channels: jekaTvFavs,
+              isDefaultSeed: !hasPaidSmartFavs,
             });
           } else {
             merged.favoriteTvChannels = [];
             writeProfileTvFavsToLocalStorage(activeProfileId, {
-              updatedAt: 1000,
+              updatedAt: 0,
               channels: [],
+              isDefaultSeed: true,
             });
           }
         }
 
-        // 2. Radio Favorites per profile
+        // 2. Radio Favorites per profile — NEVER auto-push from hydrate!
         const perProfileFavs = readProfileRadioFavsFromLocalStorage(activeProfileId);
         if (perProfileFavs) {
-          let favs = perProfileFavs.stations;
-          if (
-            activeProfileId === 'p1' &&
-            !favs.some((s) => isSameRadioStation(s, RMC_HITS_STATION))
-          ) {
-            favs = [RMC_HITS_STATION, ...favs];
-            const updated: StoredProfileRadioFavs = {
-              updatedAt: Date.now(),
-              stations: favs,
-            };
-            writeProfileRadioFavsToLocalStorage('p1', updated);
-            pushProfileRadioFavsToRemote('p1', updated);
-          }
-          merged.favorites = favs;
+          merged.favorites = perProfileFavs.stations;
         } else {
           if (activeProfileId === 'p1') {
-            let migratedFavs =
+            const persistedFavs =
               Array.isArray(persisted.favorites) && persisted.favorites.length > 0
-                ? persisted.favorites.map(migrateRadioStationEntry)
-                : [...DEFAULT_SMART_FAVORITE_RADIO_STATIONS];
-            // Ensure JEKA (p1) has RMC Hits restored on first migration if previous quota drops lost it
-            if (!migratedFavs.some((s) => isSameRadioStation(s, RMC_HITS_STATION))) {
-              migratedFavs = [RMC_HITS_STATION, ...migratedFavs];
-            }
+                ? dedupeRadioFavoriteStations(
+                    persisted.favorites.map(migrateRadioStationEntry)
+                  )
+                : [];
+            const hasCustomPersisted =
+              persistedFavs.length > 0 &&
+              !isDefaultOnlyRadioFavoriteList(
+                persistedFavs as unknown as Array<Record<string, unknown>>
+              );
+            const migratedFavs =
+              persistedFavs.length > 0
+                ? persistedFavs
+                : dedupeRadioFavoriteStations([...DEFAULT_SMART_FAVORITE_RADIO_STATIONS]);
             writeProfileRadioFavsToLocalStorage('p1', {
-              updatedAt: 1000,
+              updatedAt: hasCustomPersisted ? 1000 : 0,
               stations: migratedFavs,
+              isDefaultSeed: !hasCustomPersisted,
             });
             merged.favorites = migratedFavs;
           } else {
             merged.favorites = [];
             writeProfileRadioFavsToLocalStorage(activeProfileId, {
-              updatedAt: 1000,
+              updatedAt: 0,
               stations: [],
+              isDefaultSeed: true,
             });
           }
         }

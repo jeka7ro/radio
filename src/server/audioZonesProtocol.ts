@@ -107,6 +107,7 @@ export interface AudioZoneInfo {
   supportsAirPlaySync?: boolean;
   airplaySyncGrouped?: boolean;
   airplaySyncMemberIds?: string[];
+  syncOffsetMs?: number;
   supportsNightMode?: boolean;
   nightMode?: boolean;
   devialetSourceType?: string;
@@ -402,42 +403,82 @@ export function buildSignalPath(
 
 export interface AutoAdvanceCheckInput {
   liveTransportState: AudioZoneInfo['transportState'];
+  previousNonStoppedState?: AudioZoneInfo['transportState'];
   isRadio?: boolean;
   pausedByUser: boolean;
   advancing: boolean;
   sawPlaying: boolean;
   startedAt: number;
+  lastPlayingAtMs?: number;
   nowMs: number;
   lastElapsedSec: number;
   lastDurationSec: number;
   queueLength: number;
   consecutiveErrors: number;
+  externalSourceTakeover?: boolean;
+}
+
+/**
+ * Detects whether a hardware speaker (Sonos / Devialet UPnP) is now loaded with an external
+ * source (Spotify Connect, AirPlay, Sonos Radio, TV HDMI, another track) instead of our active
+ * Filmio stream URI. Empty / NOT_IMPLEMENTED URIs return false because speakers often clear
+ * TrackURI when stopped.
+ */
+export function isExternalTrackUriTakeover(
+  liveTrackUri: string | undefined,
+  expectedStreamPath: string | undefined
+): boolean {
+  const raw = String(liveTrackUri || '').trim();
+  if (!raw || raw.toUpperCase() === 'NOT_IMPLEMENTED') return false;
+  const expected = String(expectedStreamPath || '').trim();
+  if (!expected) return false;
+  return !raw.includes(expected);
 }
 
 /**
  * Determines whether QNAP Roon Core should automatically advance a hardware zone (Sonos / Devialet)
- * to the next track in its queue. Prevents premature advances during startup buffering or user pauses.
+ * to the next track in its queue. Strictly requires a fresh PLAYING -> STOPPED natural EOF
+ * transition so external pauses, Sonos pause buffer timeouts, mid-track stops, stale sessions,
+ * or external source takeovers can NEVER trigger spontaneous ghost playback.
  */
 export function shouldAutoAdvanceZone(input: AutoAdvanceCheckInput): boolean {
   if (input.isRadio) return false;
   if (input.pausedByUser) return false;
   if (input.advancing) return false;
+  if (input.externalSourceTakeover) return false;
   if (input.queueLength <= 0) return false;
   if (input.consecutiveErrors >= 3) return false;
   if (input.liveTransportState !== 'STOPPED') return false;
 
+  // Must transition directly from PLAYING (never from PAUSED / UNKNOWN / STOPPED)
+  if (input.previousNonStoppedState && input.previousNonStoppedState !== 'PLAYING') {
+    return false;
+  }
+
   const sinceStartMs = input.nowMs - input.startedAt;
   if (sinceStartMs < 6000) return false;
 
-  // Natural EOF on Sonos S2: speaker was actively PLAYING and transitioned cleanly to STOPPED
-  if (input.sawPlaying) return true;
-
-  // Fallback: track duration already elapsed and speaker is now STOPPED
-  if (input.lastDurationSec > 10 && input.lastElapsedSec >= input.lastDurationSec - 8) {
-    return true;
+  // Must have been observed actively PLAYING within the last 20s — never hours/minutes later
+  if (typeof input.lastPlayingAtMs === 'number') {
+    if (input.lastPlayingAtMs <= 0) return false;
+    if (input.nowMs - input.lastPlayingAtMs > 20_000) return false;
   }
 
-  return false;
+  if (!input.sawPlaying) return false;
+
+  // Realistic EOF guard: prevents mid-track external stop / stream drop from jumping to next track
+  if (input.lastDurationSec > 10) {
+    const eofMarginSec = Math.min(25, Math.max(8, Math.round(input.lastDurationSec * 0.12)));
+    return input.lastElapsedSec >= input.lastDurationSec - eofMarginSec;
+  }
+
+  // Unknown duration fallback: require >= 20s of real playback AND recent active PLAYING
+  return (
+    input.lastElapsedSec >= 20 &&
+    typeof input.lastPlayingAtMs === 'number' &&
+    input.lastPlayingAtMs > 0 &&
+    input.nowMs - input.lastPlayingAtMs <= 20_000
+  );
 }
 
 /**
@@ -730,4 +771,257 @@ export function isClientOnHomeAudioLan(params: {
   }
 
   return false;
+}
+
+export interface AirPlaySyncMemberTelemetry {
+  zoneId: string;
+  name: string;
+  timingMode: 'ptp' | 'ntp' | 'unknown';
+  buffered: boolean;
+  clockReady: boolean;
+  deviceRenderMs: number;
+  appliedDelayMs: number;
+  syncOffsetMs: number;
+  startedAtUnixMs: number;
+  skewMs: number;
+  reanchors: number;
+}
+
+export interface AirPlaySyncTelemetry {
+  active: boolean;
+  timingMode: 'ptp' | 'mixed' | 'ntp' | 'unknown';
+  buffered: boolean;
+  latencyMs: number;
+  startUnixMs: number;
+  maxSkewMs: number;
+  reanchorCount: number;
+  members: AirPlaySyncMemberTelemetry[];
+}
+
+/**
+ * Clamps a user acoustic sync calibration offset to [-250, +250] ms (integer milliseconds).
+ */
+export function clampSpeakerSyncOffsetMs(raw: unknown): number {
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return 0;
+  return Math.max(-250, Math.min(250, Math.round(n)));
+}
+
+function clampDeviceRenderLatencyMs(raw: unknown): number {
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return Math.min(500, Math.round(n));
+}
+
+/**
+ * Computes sample-exact, 4-byte stereo s16le frame-aligned digital silence prefix delays
+ * for each speaker in a synchronized multi-room group.
+ *
+ * Automatically compensates for both hardware-reported `arrivalToRenderLatencyMs` (`deviceRenderMs`,
+ * which cliairplay logs as informational without applying) AND user-calibrated `syncOffsetMs`:
+ *   effectivePositionMs(i) = userSyncOffsetMs(i) - deviceRenderMs(i)
+ *   appliedDelayMs(i)      = effectivePositionMs(i) - min(effectivePositionMs)
+ *
+ * Example: if Sonos Arc reports 75ms hardware render latency and Devialet Phantom reports 0ms,
+ * Phantom receives a 75ms (3308 frames = 13232 bytes) exact silence prefix at sample 0 so acoustic
+ * wavefronts from both speakers arrive in the room at the exact same millisecond.
+ */
+export function computeNormalizedSpeakerDelayBytes(
+  members: ReadonlyArray<{
+    zoneId: string;
+    syncOffsetMs?: number;
+    deviceRenderMs?: number;
+  }>,
+  sampleRateHz = 44100,
+  bytesPerFrame = 4
+): Record<string, { appliedDelayMs: number; delayFrames: number; delayBytes: number }> {
+  const result: Record<string, { appliedDelayMs: number; delayFrames: number; delayBytes: number }> = {};
+  if (members.length === 0) return result;
+
+  const positions = members.map((m) => ({
+    zoneId: m.zoneId,
+    posMs: clampSpeakerSyncOffsetMs(m.syncOffsetMs) - clampDeviceRenderLatencyMs(m.deviceRenderMs),
+  }));
+  const minPosMs = positions.reduce((acc, p) => Math.min(acc, p.posMs), Infinity);
+
+  const safeRate = sampleRateHz > 0 ? sampleRateHz : 44100;
+  const safeBytesPerFrame = bytesPerFrame > 0 ? bytesPerFrame : 4;
+
+  for (const p of positions) {
+    const appliedDelayMs = Math.max(0, Math.min(750, Math.round(p.posMs - minPosMs)));
+    const delayFrames = Math.round((appliedDelayMs * safeRate) / 1000);
+    const delayBytes = delayFrames * safeBytesPerFrame;
+    result[p.zoneId] = {
+      appliedDelayMs,
+      delayFrames,
+      delayBytes,
+    };
+  }
+  return result;
+}
+
+/**
+ * Computes a safe unified wall-clock START_UNIX_MS anchor guaranteed to sit cleanly past BOTH:
+ *   1. Every receiver's PTP clock readiness timestamp (`ready_at_unix_ms + 350ms`), AND
+ *   2. Every receiver's active buffer/render lead depth (`now + max(configuredLatencyMs, leadMs) + 450ms`).
+ * Prevents AirPlay 2 receivers from rejecting or shifting an anchor forward independently
+ * ("buffered anchor accepted late" / "expect a late seat").
+ */
+export function computeAirPlaySyncStartUnixMs(params: {
+  nowMs: number;
+  readyAtUnixMsList: readonly number[];
+  leadMsList: readonly number[];
+  configuredLatencyMs: number;
+  isResume?: boolean;
+  extraColdClockMarginMs?: number;
+}): number {
+  const validReadyAt = params.readyAtUnixMsList.filter((v) => Number.isFinite(v) && v > 0);
+  const maxReadyAt = validReadyAt.length > 0 ? Math.max(...validReadyAt) : 0;
+
+  const validLeads = params.leadMsList.filter((v) => Number.isFinite(v) && v > 0);
+  const maxLeadMs = Math.max(
+    Math.max(400, Math.round(params.configuredLatencyMs || 1000)),
+    validLeads.length > 0 ? Math.max(...validLeads) : 0
+  );
+
+  const extraMargin = Math.max(0, Math.round(params.extraColdClockMarginMs || 0));
+  const leadSafetyMs = params.isResume ? 450 : 450 + extraMargin;
+  const minFromNow = params.nowMs + maxLeadMs + leadSafetyMs;
+  const minFromClock = maxReadyAt > 0 ? maxReadyAt + 350 : 0;
+  return Math.ceil(Math.max(minFromNow, minFromClock));
+}
+
+/**
+ * Finds all online Sonos slave speakers that MUST run `BecomeCoordinatorOfStandaloneGroup`
+ * before starting cross-brand AirPlay 2 PTP Sync so Sonos's internal group relay neither
+ * collides with direct AirPlay 2 connections nor double-buffers a slaved room.
+ */
+export function collectSonosSlavesToUngroupForAirPlaySync(
+  allZones: readonly AudioZoneInfo[],
+  targetMemberIds: readonly string[]
+): AudioZoneInfo[] {
+  const targetSet = new Set(targetMemberIds.filter(Boolean));
+  if (targetSet.size < 2) return [];
+
+  const slaves: AudioZoneInfo[] = [];
+  const seen = new Set<string>();
+  for (const z of allZones) {
+    if (z.kind !== 'sonos' || !z.online || z.isCoordinator) continue;
+    if (targetSet.has(z.id) || targetSet.has(z.coordinatorId)) {
+      if (!seen.has(z.id)) {
+        seen.add(z.id);
+        slaves.push(z);
+      }
+    }
+  }
+  return slaves;
+}
+
+/**
+ * When adding a Devialet speaker into an existing Sonos native group (e.g. Living Room + Kitchen),
+ * expands the AirPlay 2 PTP join target to absorb all online members of that Sonos group so every
+ * active room joins the unified PTP clock directly instead of riding a delayed Sonos relay hop.
+ */
+export function expandAirPlaySyncGroupJoinMembers(
+  allZones: readonly AudioZoneInfo[],
+  currentMemberIds: readonly string[],
+  params: { coordinatorId?: string; memberId?: string }
+): string[] {
+  const onlineAirPlayIds = new Set(
+    allZones
+      .filter((z) => z.online && (z.kind === 'devialet' || z.kind === 'sonos'))
+      .map((z) => z.id)
+  );
+  const next: string[] = [];
+  const pushUnique = (id?: string) => {
+    if (id && onlineAirPlayIds.has(id) && !next.includes(id)) {
+      next.push(id);
+    }
+  };
+
+  for (const id of currentMemberIds) pushUnique(id);
+
+  const coordZone = params.coordinatorId
+    ? allZones.find((z) => z.id === params.coordinatorId)
+    : undefined;
+  const memberZone = params.memberId
+    ? allZones.find((z) => z.id === params.memberId)
+    : undefined;
+
+  if (coordZone) {
+    pushUnique(coordZone.id);
+    if (coordZone.kind === 'sonos' && coordZone.groupMemberIds.length > 1) {
+      for (const gmId of coordZone.groupMemberIds) {
+        pushUnique(gmId);
+      }
+    }
+  }
+  if (memberZone) {
+    pushUnique(memberZone.id);
+    if (memberZone.kind === 'sonos' && memberZone.groupMemberIds.length > 1) {
+      for (const gmId of memberZone.groupMemberIds) {
+        pushUnique(gmId);
+      }
+    }
+  }
+
+  return next.length >= 2 ? next : [];
+}
+
+/**
+ * Guarantees every PCM buffer fanned out to AirPlay 2 workers stays strictly aligned to
+ * `bytesPerFrame` (4 bytes for 16-bit stereo s16le) by carrying 0..3 trailing bytes across chunks.
+ */
+export function alignPcmFrameChunk(
+  carry: Uint8Array,
+  incoming: Uint8Array,
+  bytesPerFrame = 4
+): { aligned: Uint8Array; nextCarry: Uint8Array } {
+  const step = bytesPerFrame > 0 ? bytesPerFrame : 4;
+  if (carry.length === 0 && incoming.length % step === 0) {
+    return { aligned: incoming, nextCarry: new Uint8Array(0) };
+  }
+  const combined = new Uint8Array(carry.length + incoming.length);
+  if (carry.length > 0) combined.set(carry, 0);
+  if (incoming.length > 0) combined.set(incoming, carry.length);
+
+  const alignedLen = combined.length - (combined.length % step);
+  return {
+    aligned: alignedLen > 0 ? combined.subarray(0, alignedLen) : new Uint8Array(0),
+    nextCarry: alignedLen < combined.length ? combined.slice(alignedLen) : new Uint8Array(0),
+  };
+}
+
+/**
+ * Summarizes live synchronization accuracy across all active AirPlay 2 multi-room workers.
+ */
+export function computeAirPlaySyncSkewSummary(
+  members: ReadonlyArray<{
+    startedAtUnixMs: number;
+    timingMode: 'ptp' | 'ntp' | 'unknown';
+    reanchors: number;
+  }>
+): {
+  maxSkewMs: number;
+  timingMode: 'ptp' | 'mixed' | 'ntp' | 'unknown';
+  totalReanchors: number;
+  needsResync: boolean;
+} {
+  const started = members
+    .map((m) => m.startedAtUnixMs)
+    .filter((v) => Number.isFinite(v) && v > 0);
+  const maxSkewMs =
+    started.length >= 2 ? Math.max(0, Math.max(...started) - Math.min(...started)) : 0;
+
+  const modes = new Set(members.map((m) => m.timingMode).filter((m) => m !== 'unknown'));
+  let timingMode: 'ptp' | 'mixed' | 'ntp' | 'unknown' = 'unknown';
+  if (modes.size === 1) {
+    timingMode = modes.has('ptp') ? 'ptp' : 'ntp';
+  } else if (modes.size > 1) {
+    timingMode = 'mixed';
+  }
+
+  const totalReanchors = members.reduce((sum, m) => sum + Math.max(0, m.reanchors || 0), 0);
+  const needsResync = maxSkewMs > 20 || totalReanchors > 0 || timingMode === 'mixed';
+  return { maxSkewMs, timingMode, totalReanchors, needsResync };
 }

@@ -25,12 +25,17 @@ import {
   releaseMediaSession,
   updateMediaSessionPlaybackState,
 } from '../utils/mediaSessionManager';
+import {
+  isAutoplayBlockedError,
+  isPlayInterruptedError,
+} from '../utils/sessionPlaybackPersistence';
 
 export const MAX_AUTO_RETRIES = 2;
 const MAX_SESSION_RECOVERIES = 3;
 const STABLE_PLAYBACK_RESET_MS = 20_000;
 
-export function useAudioPlayer() {
+export function useAudioPlayer(options?: { suppressAutoPlay?: boolean }) {
+  const suppressAutoPlay = Boolean(options?.suppressAutoPlay);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const hlsRef = useRef<Hls | null>(null);
   const retryTimerRef = useRef<number | null>(null);
@@ -131,6 +136,11 @@ export function useAudioPlayer() {
 
     const currentStatusSnapshot = useRadioStore.getState().playerStatus;
     if (currentStatusSnapshot === 'paused' || currentStatusSnapshot === 'idle') {
+      return;
+    }
+    if (suppressAutoPlay) {
+      setRetryAttempt(0);
+      setPlayerStatus('paused');
       return;
     }
 
@@ -293,6 +303,17 @@ export function useAudioPlayer() {
     audio.addEventListener('error', handleError);
     audio.addEventListener('ended', handleEnded);
 
+    const handlePlayRejection = (err: unknown) => {
+      if (isCancelled || isPlayInterruptedError(err)) return;
+      if (isAutoplayBlockedError(err)) {
+        // Browser blocked unmuted autoplay after page refresh: keep station loaded & cleanly paused (NO error / retry spam)
+        setRetryAttempt(0);
+        setPlayerStatus('paused');
+        return;
+      }
+      scheduleRetryOrError();
+    };
+
     const startPlayback = async (streamUrl: string) => {
       if (isCancelled) return;
 
@@ -367,9 +388,7 @@ export function useAudioPlayer() {
 
             hls.on(HlsLib.Events.MANIFEST_PARSED, () => {
               if (isCancelled) return;
-              audio.play().catch(() => {
-                scheduleRetryOrError();
-              });
+              audio.play().catch(handlePlayRejection);
             });
 
             // Listen for ID3 / ICY metadata embedded in HLS stream
@@ -438,9 +457,7 @@ export function useAudioPlayer() {
       }
 
       audio.src = effectiveStreamUrl;
-      audio.play().catch(() => {
-        scheduleRetryOrError();
-      });
+      audio.play().catch(handlePlayRejection);
     };
 
     const initialUrl = getEffectiveStreamUrl(0, usingHttpsUpgrade);
@@ -463,7 +480,7 @@ export function useAudioPlayer() {
       audio.removeEventListener('ended', handleEnded);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [stationPlaybackKey, streamReloadToken]);
+  }, [stationPlaybackKey, streamReloadToken, suppressAutoPlay]);
 
   // Poll live ICY / Icecast metadata & Deezer/iTunes cover + artist avatar only while station is actively playing/loading
   useEffect(() => {

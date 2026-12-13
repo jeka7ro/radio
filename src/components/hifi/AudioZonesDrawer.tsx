@@ -10,6 +10,7 @@ import {
   Moon,
   Plus,
   RefreshCw,
+  SlidersHorizontal,
   Speaker,
   Unlink2,
   Volume2,
@@ -28,6 +29,7 @@ import {
   resolveSonosGroupHost,
   saveManualAudioZone,
   setAudioZoneMute,
+  setAudioZoneSyncOffset,
   setAudioZoneVolume,
   setDevialetNightMode,
   setDevialetSource,
@@ -150,6 +152,7 @@ export const AudioZonesListPanel: React.FC<AudioZonesListPanelProps> = ({
     remoteNetwork,
     airplaySyncAvailable,
     airplaySyncMemberIds,
+    airplaySyncTelemetry,
     isLoading,
     error,
     lanIp,
@@ -161,6 +164,7 @@ export const AudioZonesListPanel: React.FC<AudioZonesListPanelProps> = ({
   const [manualError, setManualError] = useState<string | null>(null);
   const [scanNotice, setScanNotice] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [showSyncCalibration, setShowSyncCalibration] = useState(false);
 
   const handleFullScan = async () => {
     const subnetHint = lanIp ? `${lanIp.split('.').slice(0, 3).join('.')}.x` : 'LAN';
@@ -207,7 +211,7 @@ export const AudioZonesListPanel: React.FC<AudioZonesListPanelProps> = ({
   const handleGroupAction = async (
     key: string,
     payload: {
-      action: 'join' | 'ungroup' | 'group_all' | 'sync_all' | 'sync_clear';
+      action: 'join' | 'ungroup' | 'group_all' | 'sync_all' | 'sync_clear' | 'resync';
       mode?: 'sonos' | 'airplay';
       coordinatorId?: string;
       memberId?: string;
@@ -220,6 +224,22 @@ export const AudioZonesListPanel: React.FC<AudioZonesListPanelProps> = ({
     } catch (err) {
       setActionError(
         err instanceof Error ? err.message : 'Nu am putut actualiza grupul audio.'
+      );
+    } finally {
+      setBusyActionId(null);
+    }
+  };
+
+  const handleSyncOffsetChange = async (zoneId: string, nextOffsetMs: number) => {
+    const clamped = Math.max(-250, Math.min(250, Math.round(nextOffsetMs)));
+    const key = `syncoff_${zoneId}`;
+    setBusyActionId(key);
+    setActionError(null);
+    try {
+      await setAudioZoneSyncOffset(zoneId, clamped);
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : 'Nu am putut aplica calibrarea acustică.'
       );
     } finally {
       setBusyActionId(null);
@@ -678,6 +698,144 @@ export const AudioZonesListPanel: React.FC<AudioZonesListPanelProps> = ({
             className="text-[13px] text-amber-300 bg-amber-500/12 rounded-2xl px-4 py-2.5 leading-snug"
           >
             {actionError || error}
+          </div>
+        )}
+
+        {/* Active Cross-Brand AirPlay 2 PTP Sync Telemetry & Optional Acoustic Delay Calibration */}
+        {!remoteNetwork && isAirPlaySyncActive && (
+          <div className="rounded-2xl bg-[#16161C]/90 border border-[#D4A853]/25 px-3.5 py-2.5 space-y-2.5">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-2 min-w-0">
+                <span
+                  className={`w-2 h-2 rounded-full shrink-0 ${
+                    airplaySyncTelemetry?.active
+                      ? airplaySyncTelemetry.maxSkewMs > 20 ||
+                        airplaySyncTelemetry.timingMode === 'mixed'
+                        ? 'bg-amber-400'
+                        : 'bg-[#34D399]'
+                      : 'bg-[#D4A853]'
+                  }`}
+                />
+                <span className="text-[12px] font-semibold text-white/90 truncate tabular-nums">
+                  {airplaySyncTelemetry?.active
+                    ? airplaySyncTelemetry.timingMode === 'ptp'
+                      ? `PTP Sync · ${airplaySyncTelemetry.maxSkewMs} ms${airplaySyncTelemetry.buffered ? ' · Buffered' : ''}`
+                      : `AirPlay 2 Sync · ${airplaySyncTelemetry.maxSkewMs} ms`
+                    : `AirPlay 2 PTP Pregătit (${airplaySyncMemberIds.length})`}
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                {airplaySyncTelemetry?.active && (
+                  <button
+                    type="button"
+                    disabled={busyActionId !== null}
+                    onClick={() =>
+                      void handleGroupAction('resync', {
+                        action: 'resync',
+                        mode: 'airplay',
+                      })
+                    }
+                    className="min-h-[32px] px-2.5 rounded-full text-[11px] font-medium bg-white/[0.08] hover:bg-white/[0.15] text-white/90 inline-flex items-center gap-1.5 cursor-pointer transition-all active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D4A853]/70"
+                    style={{ touchAction: 'manipulation' }}
+                    title="Re-ancorează toate boxele pe același ceas PTP"
+                  >
+                    {busyActionId === 'resync' ? (
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                    ) : (
+                      <RefreshCw className="w-3 h-3" />
+                    )}
+                    <span>Resincronizează</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  aria-expanded={showSyncCalibration}
+                  onClick={() => setShowSyncCalibration((prev) => !prev)}
+                  className={`min-h-[32px] px-2.5 rounded-full text-[11px] font-medium inline-flex items-center gap-1.5 cursor-pointer transition-all active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D4A853]/70 ${
+                    showSyncCalibration
+                      ? 'bg-[#D4A853]/20 text-[#E8C476]'
+                      : 'bg-white/[0.08] hover:bg-white/[0.15] text-white/85'
+                  }`}
+                  style={{ touchAction: 'manipulation' }}
+                  title="Ajustare fină acustică în milisecunde pe fiecare boxă"
+                >
+                  <SlidersHorizontal className="w-3 h-3" />
+                  <span>Calibrare ms</span>
+                </button>
+              </div>
+            </div>
+
+            {showSyncCalibration && (
+              <div className="pt-2 border-t border-white/[0.07] space-y-2">
+                <p className="text-[11px] text-white/50 leading-snug">
+                  Dacă o boxă se aude ușor în urmă, scade (ex. -15 ms) sau crește pe cealaltă. Setarea se salvează pe QNAP.
+                </p>
+                {zones
+                  .filter((z) => z.online && airplaySyncMemberIds.includes(z.id))
+                  .map((z) => {
+                    const offset = z.syncOffsetMs || 0;
+                    const busy = busyActionId === `syncoff_${z.id}`;
+                    const memberDiag = airplaySyncTelemetry?.members.find(
+                      (m) => m.zoneId === z.id
+                    );
+                    return (
+                      <div
+                        key={`cal_${z.id}`}
+                        className="flex items-center justify-between gap-2 py-1"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <div className="text-[12px] font-medium text-white/90 truncate">
+                            {z.name}
+                          </div>
+                          {memberDiag && memberDiag.deviceRenderMs > 0 && (
+                            <div className="text-[10px] text-white/45 tabular-nums">
+                              DSP auto: {memberDiag.deviceRenderMs} ms
+                            </div>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            disabled={busyActionId !== null || offset <= -250}
+                            aria-label={`Avansează ${z.name} cu 5 ms`}
+                            onClick={() => void handleSyncOffsetChange(z.id, offset - 5)}
+                            className="w-8 h-8 rounded-full bg-white/[0.08] hover:bg-white/[0.15] disabled:opacity-40 inline-flex items-center justify-center text-white/90 cursor-pointer transition-all active:scale-95"
+                            style={{ touchAction: 'manipulation' }}
+                          >
+                            <Minus className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busyActionId !== null || offset === 0}
+                            onClick={() => void handleSyncOffsetChange(z.id, 0)}
+                            className="min-w-[60px] h-8 px-2 rounded-full bg-white/[0.05] hover:bg-white/[0.12] disabled:hover:bg-white/[0.05] text-[12px] font-semibold text-white/90 tabular-nums text-center cursor-pointer transition-colors"
+                            style={{ touchAction: 'manipulation' }}
+                            title="Apasă pentru reset la 0 ms"
+                          >
+                            {busy ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin mx-auto" />
+                            ) : offset > 0 ? (
+                              `+${offset} ms`
+                            ) : (
+                              `${offset} ms`
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busyActionId !== null || offset >= 250}
+                            aria-label={`Întârzie ${z.name} cu 5 ms`}
+                            onClick={() => void handleSyncOffsetChange(z.id, offset + 5)}
+                            className="w-8 h-8 rounded-full bg-white/[0.08] hover:bg-white/[0.15] disabled:opacity-40 inline-flex items-center justify-center text-white/90 cursor-pointer transition-all active:scale-95"
+                            style={{ touchAction: 'manipulation' }}
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+              </div>
+            )}
           </div>
         )}
 

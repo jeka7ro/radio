@@ -19,10 +19,14 @@ import {
   buildDidlLiteMetadata,
   buildSignalPath,
   buildSoapEnvelope,
+  clampSpeakerSyncOffsetMs,
+  collectSonosSlavesToUngroupForAirPlaySync,
   computeAirPlaySyncGroupMutation,
+  expandAirPlaySyncGroupJoinMembers,
   extractSoapTagValue,
   formatHhMmSs,
   isClientOnHomeAudioLan,
+  isExternalTrackUriTakeover,
   isHlsRadioStreamUrl,
   isValidPrivateLanIpv4,
   parseHhMmSs,
@@ -34,6 +38,7 @@ import {
   buildAirPlayTargetsFromZones,
   getAirPlaySyncElapsedSec,
   getAirPlaySyncPlaybackState,
+  getAirPlaySyncTelemetry,
   isAirPlaySyncAvailable,
   removeAirPlaySyncMember,
   setAirPlaySyncMemberMute,
@@ -107,6 +112,53 @@ const LOCAL_MUSIC_ROOT =
 const MANUAL_ZONES_PATH = fs.existsSync('/share/CACHEDEV6_DATA/filmio-native')
   ? '/share/CACHEDEV6_DATA/filmio-native/audio-zones-manual.json'
   : path.join(os.tmpdir(), 'filmio-audio-zones-manual.json');
+const SYNC_OFFSETS_PATH = fs.existsSync('/share/CACHEDEV6_DATA/filmio-native')
+  ? '/share/CACHEDEV6_DATA/filmio-native/audio-zones-sync-offsets.json'
+  : path.join(os.tmpdir(), 'filmio-audio-zones-sync-offsets.json');
+
+let cachedSyncOffsets: Record<string, number> | null = null;
+let lastAutoResyncAtMs = 0;
+
+function readSyncOffsets(): Record<string, number> {
+  if (cachedSyncOffsets) return cachedSyncOffsets;
+  const result: Record<string, number> = {};
+  try {
+    if (fs.existsSync(SYNC_OFFSETS_PATH)) {
+      const raw = JSON.parse(fs.readFileSync(SYNC_OFFSETS_PATH, 'utf8'));
+      if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+        for (const [k, v] of Object.entries(raw)) {
+          if (typeof k === 'string' && k.trim()) {
+            const clamped = clampSpeakerSyncOffsetMs(v);
+            if (clamped !== 0) result[k.trim()] = clamped;
+          }
+        }
+      }
+    }
+  } catch {
+    // ignore corrupt/missing offsets file
+  }
+  cachedSyncOffsets = result;
+  return result;
+}
+
+function saveSyncOffset(zoneId: string, offsetMs: number): Record<string, number> {
+  const next = { ...readSyncOffsets() };
+  const clamped = clampSpeakerSyncOffsetMs(offsetMs);
+  if (clamped === 0) {
+    delete next[zoneId];
+  } else {
+    next[zoneId] = clamped;
+  }
+  cachedSyncOffsets = next;
+  try {
+    const tmp = `${SYNC_OFFSETS_PATH}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(next, null, 2), 'utf8');
+    fs.renameSync(tmp, SYNC_OFFSETS_PATH);
+  } catch (err) {
+    console.warn('[AudioZones] Failed to persist sync offsets:', err);
+  }
+  return next;
+}
 
 const deviceModelCache = new Map<
   string,
@@ -124,11 +176,16 @@ interface ActiveCoordinatorSession {
   sessionId: string;
   track: AudioZoneTrackSnapshot;
   signalPath: SignalPathSummary;
+  expectedStreamPath: string;
   startedAt: number;
   sawPlaying: boolean;
+  lastNonStoppedState: AudioZoneInfo['transportState'];
+  lastPlayingAtMs: number;
   lastElapsedSec: number;
   lastDurationSec: number;
   pausedByUser: boolean;
+  externalSourceTakeover: boolean;
+  managedByAirPlaySync: boolean;
   shuffle: boolean;
   repeat: boolean;
   advancing: boolean;
@@ -180,12 +237,14 @@ function annotateAirPlaySyncMetadata(zones: AudioZoneInfo[]): AudioZoneInfo[] {
 
   const syncState = getAirPlaySyncPlaybackState();
   const syncElapsed = syncState.active ? getAirPlaySyncElapsedSec() : 0;
+  const syncOffsets = readSyncOffsets();
 
   for (const z of zones) {
     z.supportsAirPlaySync = syncAvail && z.online && (z.kind === 'devialet' || z.kind === 'sonos');
     const inGroup = syncAvail && airplaySyncMemberIds.length >= 2 && airplaySyncMemberIds.includes(z.id);
     z.airplaySyncGrouped = inGroup;
     z.airplaySyncMemberIds = inGroup ? [...airplaySyncMemberIds] : [];
+    z.syncOffsetMs = syncOffsets[z.id] ?? 0;
 
     if (syncState.active && syncState.memberIds.includes(z.id)) {
       z.transportState = syncState.paused ? 'PAUSED' : 'PLAYING';
@@ -686,6 +745,7 @@ async function hydrateZoneLiveState(zone: AudioZoneInfo): Promise<AudioZoneInfo>
     let gotPositionInfo = false;
     let relTimeSec = 0;
     let trackDurSec = 0;
+    let liveTrackUri = '';
 
     await Promise.all([
       probeDevialetDos2(zone.ip).then((probed) => {
@@ -713,6 +773,7 @@ async function hydrateZoneLiveState(zone: AudioZoneInfo): Promise<AudioZoneInfo>
               gotPositionInfo = true;
               relTimeSec = parseHhMmSs(extractSoapTagValue(xml, 'RelTime'));
               trackDurSec = parseHhMmSs(extractSoapTagValue(xml, 'TrackDuration'));
+              liveTrackUri = extractSoapTagValue(xml, 'TrackURI');
             })
             .catch(() => {})
         : Promise.resolve(),
@@ -748,25 +809,52 @@ async function hydrateZoneLiveState(zone: AudioZoneInfo): Promise<AudioZoneInfo>
     }
 
     const active = activeTrackByCoordinatorId.get(zone.coordinatorId);
-    if (active) {
-      zone.currentTrack = active.track;
-      zone.signalPath = active.signalPath;
-      if (zone.durationSec > 0) {
-        active.track.durationSec = zone.durationSec;
-      } else if (active.track.durationSec > 0) {
-        zone.durationSec = active.track.durationSec;
-      }
-      if (zone.transportState === 'PLAYING') {
-        active.sawPlaying = true;
-        active.consecutiveErrors = 0;
-        if (zone.elapsedSec > 0) active.lastElapsedSec = zone.elapsedSec;
-        if (zone.durationSec > 0) active.lastDurationSec = zone.durationSec;
+    if (active && !active.managedByAirPlaySync) {
+      const nowMs = Date.now();
+      const devialetExternalSource =
+        Boolean(zone.devialetSourceType) &&
+        zone.devialetSourceType !== 'upnp' &&
+        nowMs - active.startedAt >= 6000;
+      const uriTakeover =
+        nowMs - active.startedAt >= 6000 &&
+        isExternalTrackUriTakeover(liveTrackUri, active.expectedStreamPath);
+
+      if (devialetExternalSource || uriTakeover) {
+        active.externalSourceTakeover = true;
+        active.pausedByUser = true;
+        activeTrackByCoordinatorId.delete(zone.coordinatorId);
+        zone.currentTrack = undefined;
+        zone.signalPath = undefined;
+        stopAutoAdvanceTimerIfIdle();
+      } else {
+        zone.currentTrack = active.track;
+        zone.signalPath = active.signalPath;
+        if (zone.durationSec > 0) {
+          active.track.durationSec = zone.durationSec;
+        } else if (active.track.durationSec > 0) {
+          zone.durationSec = active.track.durationSec;
+        }
+        if (zone.transportState === 'PLAYING') {
+          active.sawPlaying = true;
+          active.lastNonStoppedState = 'PLAYING';
+          active.lastPlayingAtMs = nowMs;
+          active.consecutiveErrors = 0;
+          if (zone.elapsedSec > 0) active.lastElapsedSec = zone.elapsedSec;
+          if (zone.durationSec > 0) active.lastDurationSec = zone.durationSec;
+        } else if (zone.transportState === 'PAUSED') {
+          active.lastNonStoppedState = 'PAUSED';
+          if (!active.pausedByUser) {
+            active.pausedByUser = true;
+            stopAutoAdvanceTimerIfIdle();
+          }
+        }
       }
     }
     return zone;
   }
 
   let sonosDidlTrack: AudioZoneTrackSnapshot | null = null;
+  let sonosLiveTrackUri = '';
 
   // Sonos & UPnP MediaRenderer live state
   await Promise.all([
@@ -829,6 +917,7 @@ async function hydrateZoneLiveState(zone: AudioZoneInfo): Promise<AudioZoneInfo>
           .then((xml) => {
             const rel = parseHhMmSs(extractSoapTagValue(xml, 'RelTime'));
             const dur = parseHhMmSs(extractSoapTagValue(xml, 'TrackDuration'));
+            sonosLiveTrackUri = extractSoapTagValue(xml, 'TrackURI');
             zone.elapsedSec = rel;
             if (dur > 0) zone.durationSec = dur;
             const trackMetaXml = extractSoapTagValue(xml, 'TrackMetaData');
@@ -858,7 +947,25 @@ async function hydrateZoneLiveState(zone: AudioZoneInfo): Promise<AudioZoneInfo>
   ]);
 
   const active = activeTrackByCoordinatorId.get(zone.coordinatorId);
-  if (active) {
+  const nowMs = Date.now();
+  const sonosExternalTakeover = Boolean(
+    active &&
+      !active.managedByAirPlaySync &&
+      nowMs - active.startedAt >= 6000 &&
+      isExternalTrackUriTakeover(sonosLiveTrackUri, active.expectedStreamPath)
+  );
+
+  if (active && sonosExternalTakeover) {
+    active.externalSourceTakeover = true;
+    active.pausedByUser = true;
+    activeTrackByCoordinatorId.delete(zone.coordinatorId);
+    stopAutoAdvanceTimerIfIdle();
+    zone.currentTrack =
+      sonosDidlTrack && (zone.transportState === 'PLAYING' || zone.transportState === 'PAUSED')
+        ? sonosDidlTrack
+        : undefined;
+    zone.signalPath = undefined;
+  } else if (active && !active.managedByAirPlaySync) {
     zone.currentTrack = active.track;
     zone.signalPath = active.signalPath;
     if (zone.durationSec === 0 && active.track.durationSec > 0) {
@@ -866,9 +973,19 @@ async function hydrateZoneLiveState(zone: AudioZoneInfo): Promise<AudioZoneInfo>
     }
     if (zone.transportState === 'PLAYING') {
       active.sawPlaying = true;
+      active.lastNonStoppedState = 'PLAYING';
+      active.lastPlayingAtMs = nowMs;
       active.consecutiveErrors = 0;
       if (zone.elapsedSec > 0) active.lastElapsedSec = zone.elapsedSec;
       if (zone.durationSec > 0) active.lastDurationSec = zone.durationSec;
+    } else if (zone.transportState === 'PAUSED') {
+      // External pause (Sonos app / physical button) MUST disarm auto-advance immediately
+      // so a later Sonos pause buffer timeout (PAUSED -> STOPPED) never blasts the next song!
+      active.lastNonStoppedState = 'PAUSED';
+      if (!active.pausedByUser) {
+        active.pausedByUser = true;
+        stopAutoAdvanceTimerIfIdle();
+      }
     }
   } else if (sonosDidlTrack && (zone.transportState === 'PLAYING' || zone.transportState === 'PAUSED')) {
     zone.currentTrack = sonosDidlTrack;
@@ -1514,6 +1631,51 @@ async function playTrackOnHardwareZone(params: {
       (z) => z.online && airplaySyncMemberIds.includes(z.id)
     );
     if (syncZones.length >= 2) {
+      // Clean Sonos Handoff: ungroup any Sonos slave speakers BEFORE starting direct PTP AirPlay 2
+      // so Sonos never double-relays or collides with direct AirPlay 2 streams!
+      const sonosSlaves = collectSonosSlavesToUngroupForAirPlaySync(
+        cachedZones,
+        syncZones.map((z) => z.id)
+      );
+      if (sonosSlaves.length > 0) {
+        console.log(
+          `[AirPlaySync] Clean Sonos handoff: ungrouping ${sonosSlaves.map((s) => s.name).join(', ')} before direct PTP AirPlay 2 sync`
+        );
+        await Promise.allSettled(
+          sonosSlaves.map((slave) =>
+            sendSoapAction({
+              ip: slave.ip,
+              port: slave.port,
+              controlPath: slave.avTransportPath,
+              serviceUrn: AV_TRANSPORT_URN,
+              action: 'BecomeCoordinatorOfStandaloneGroup',
+              args: { InstanceID: 0 },
+              timeoutMs: 4500,
+            })
+          )
+        );
+        for (const slave of sonosSlaves) {
+          slave.isCoordinator = true;
+          slave.coordinatorId = slave.id;
+          slave.groupMemberIds = [slave.id];
+        }
+        for (const z of cachedZones) {
+          if (z.kind === 'sonos' && z.isCoordinator && z.groupMemberIds.length > 1) {
+            const ungroupedSet = new Set(sonosSlaves.map((s) => s.id));
+            z.groupMemberIds = z.groupMemberIds.filter((id) => !ungroupedSet.has(id));
+          }
+        }
+        await new Promise((r) => setTimeout(r, 350));
+      }
+
+      // Disarm any stale single-speaker UPnP sessions on grouped members
+      for (const sz of syncZones) {
+        if (sz.id !== targetCoord.id) {
+          activeTrackByCoordinatorId.delete(sz.id);
+        }
+      }
+      stopAutoAdvanceTimerIfIdle();
+
       const syncSignalPath = buildAirPlaySyncSignalPath(
         descriptor,
         syncZones.map((z) => z.name)
@@ -1533,7 +1695,7 @@ async function playTrackOnHardwareZone(params: {
         inputSource: loopbackInput,
         isRadio: Boolean(normalizedTrack.isRadio),
         startSec,
-        targets: buildAirPlayTargetsFromZones(syncZones),
+        targets: buildAirPlayTargetsFromZones(syncZones, readSyncOffsets()),
         track: normalizedTrack,
         signalPath: syncSignalPath,
         onNaturalEnd: () => {
@@ -1553,21 +1715,55 @@ async function playTrackOnHardwareZone(params: {
             });
           }
         },
+        onDesyncDetected: (reason) => {
+          const now = Date.now();
+          // Strict rate limit: at most 1 automatic self-heal resync per 30s (never loops!)
+          if (now - lastAutoResyncAtMs < 30_000) {
+            console.warn(`[AirPlaySync] Drift detected (${reason}), cooldown active — skipping auto-resync`);
+            return;
+          }
+          const curSync = getAirPlaySyncPlaybackState();
+          if (!curSync.active || curSync.paused || airplaySyncMemberIds.length < 2) return;
+          lastAutoResyncAtMs = now;
+          const resumeAtSec = normalizedTrack.isRadio ? 0 : getAirPlaySyncElapsedSec();
+          console.warn(
+            `[AirPlaySync] Auto-resyncing group (${reason}) at ${resumeAtSec}s to restore 0ms PTP lock`
+          );
+          void playTrackOnHardwareZone({
+            zoneId: coordKey,
+            track: normalizedTrack,
+            startSec: resumeAtSec,
+          }).catch((err) => {
+            console.warn('[AirPlaySync] Auto-resync failed:', err);
+          });
+        },
       });
 
       const queueMode = activeQueueModeByCoordinatorId.get(coordKey) || {
         shuffle: false,
         repeat: false,
       };
+      const expectedAirPlayPath = (() => {
+        try {
+          return new URL(lanStreamHttpUrl).pathname;
+        } catch {
+          return '';
+        }
+      })();
       activeTrackByCoordinatorId.set(coordKey, {
         sessionId,
         track: normalizedTrack,
         signalPath: syncSignalPath,
+        expectedStreamPath: expectedAirPlayPath,
         startedAt: Date.now(),
         sawPlaying: true,
+        lastNonStoppedState: 'PLAYING',
+        lastPlayingAtMs: Date.now(),
         lastElapsedSec: startSec,
         lastDurationSec: actualDurationSec,
         pausedByUser: false,
+        externalSourceTakeover: false,
+        managedByAirPlaySync: true,
         shuffle: queueMode.shuffle,
         repeat: queueMode.repeat,
         advancing: false,
@@ -1605,6 +1801,20 @@ async function playTrackOnHardwareZone(params: {
     durationSec: actualDurationSec,
     isRadio: normalizedTrack.isRadio,
   });
+
+  // On Devialet Phantom (LibRygelRenderer), cleanly stop any previously PAUSED/PLAYING pipeline
+  // before SetAVTransportURI so Rygel always flushes stale position & starts the new stream immediately.
+  if (targetCoord.kind === 'devialet') {
+    await sendSoapAction({
+      ip: targetCoord.ip,
+      port: targetCoord.port,
+      controlPath: targetCoord.avTransportPath,
+      serviceUrn: AV_TRANSPORT_URN,
+      action: 'Stop',
+      args: { InstanceID: 0 },
+      timeoutMs: 1800,
+    }).catch(() => {});
+  }
 
   await sendSoapAction({
     ip: targetCoord.ip,
@@ -1660,15 +1870,27 @@ async function playTrackOnHardwareZone(params: {
     shuffle: false,
     repeat: false,
   };
+  const expectedStreamPath = (() => {
+    try {
+      return new URL(lanStreamHttpUrl).pathname;
+    } catch {
+      return '';
+    }
+  })();
   activeTrackByCoordinatorId.set(targetCoord.id, {
     sessionId,
     track: normalizedTrack,
     signalPath,
+    expectedStreamPath,
     startedAt: Date.now(),
     sawPlaying: false,
+    lastNonStoppedState: 'UNKNOWN',
+    lastPlayingAtMs: 0,
     lastElapsedSec: startSec,
     lastDurationSec: actualDurationSec,
     pausedByUser: false,
+    externalSourceTakeover: false,
+    managedByAirPlaySync: false,
     shuffle: queueMode.shuffle,
     repeat: queueMode.repeat,
     advancing: false,
@@ -1712,7 +1934,7 @@ function stopAutoAdvanceTimerIfIdle(): void {
   if (!autoAdvanceTimer) return;
   let hasActive = false;
   for (const sess of activeTrackByCoordinatorId.values()) {
-    if (!sess.pausedByUser && !sess.track.isRadio) {
+    if (!sess.pausedByUser && !sess.track.isRadio && !sess.managedByAirPlaySync) {
       hasActive = true;
       break;
     }
@@ -1729,16 +1951,28 @@ async function tickAutoAdvanceZones(): Promise<void> {
   try {
     const entries = Array.from(activeTrackByCoordinatorId.entries());
     for (const [coordId, active] of entries) {
-      if (active.pausedByUser || active.advancing || active.track.isRadio) continue;
+      if (
+        active.pausedByUser ||
+        active.advancing ||
+        active.track.isRadio ||
+        active.managedByAirPlaySync
+      ) {
+        continue;
+      }
       const queue = activeQueueByCoordinatorId.get(coordId) || [];
       if (queue.length === 0) continue;
       const coord = cachedZones.find((z) => z.id === coordId && z.online);
       if (!coord) continue;
+      if (!coord.isCoordinator) {
+        active.pausedByUser = true;
+        continue;
+      }
 
       await hydrateZoneLiveState(coord);
 
-      // Guard if user switched track manually while poll was in flight
+      // Guard if user switched track manually or external source took over while poll was in flight
       if (activeTrackByCoordinatorId.get(coordId) !== active) continue;
+      if (active.pausedByUser || active.externalSourceTakeover) continue;
 
       // Near-gapless pre-warm: 25s before EOF, warm the next M4A track on QNAP so transition is <1s
       if (
@@ -1763,21 +1997,35 @@ async function tickAutoAdvanceZones(): Promise<void> {
         }
       }
 
+      const nowMs = Date.now();
       const readyToAdvance = shouldAutoAdvanceZone({
         liveTransportState: coord.transportState,
+        previousNonStoppedState: active.lastNonStoppedState,
         isRadio: active.track.isRadio,
         pausedByUser: active.pausedByUser,
         advancing: active.advancing,
         sawPlaying: active.sawPlaying,
         startedAt: active.startedAt,
-        nowMs: Date.now(),
+        lastPlayingAtMs: active.lastPlayingAtMs,
+        nowMs,
         lastElapsedSec: active.lastElapsedSec,
         lastDurationSec: active.lastDurationSec,
         queueLength: queue.length,
         consecutiveErrors: active.consecutiveErrors,
+        externalSourceTakeover: active.externalSourceTakeover,
       });
 
-      if (!readyToAdvance) continue;
+      if (!readyToAdvance) {
+        // If speaker settled into STOPPED after startup grace without qualifying as natural EOF
+        // (e.g. external mid-track stop, pause timeout, or stale session), disarm immediately!
+        if (coord.transportState === 'STOPPED' && nowMs - active.startedAt >= 12_000) {
+          active.pausedByUser = true;
+          console.log(
+            `[AudioZones] Disarmed auto-advance on ${coord.name} (STOPPED non-EOF: prev=${active.lastNonStoppedState}, elapsed=${active.lastElapsedSec}/${active.lastDurationSec}s)`
+          );
+        }
+        continue;
+      }
 
       const nextTrack = pickNextQueueTrack(queue, active.track, {
         repeat: active.repeat,
@@ -1787,7 +2035,7 @@ async function tickAutoAdvanceZones(): Promise<void> {
 
       active.advancing = true;
       console.log(
-        `[AudioZones] Auto-advancing ${coord.name}: "${active.track.title}" -> "${nextTrack.title}"`
+        `[AudioZones] Auto-advancing ${coord.name}: "${active.track.title}" -> "${nextTrack.title}" (elapsed=${active.lastElapsedSec}/${active.lastDurationSec}s, prev=${active.lastNonStoppedState})`
       );
       try {
         await playTrackOnHardwareZone({
@@ -1804,9 +2052,7 @@ async function tickAutoAdvanceZones(): Promise<void> {
         if (curStill === active) {
           active.advancing = false;
           active.consecutiveErrors += 1;
-          active.track = nextTrack;
-          active.startedAt = Date.now();
-          active.sawPlaying = true;
+          active.pausedByUser = true;
         }
       }
     }
@@ -1907,6 +2153,8 @@ async function handleZoneStreamServing(
         'Content-Type': 'audio/mpeg',
         'Access-Control-Allow-Origin': '*',
         'Cache-Control': 'no-store',
+        'Accept-Ranges': 'none',
+        'transferMode.dlna.org': 'Streaming',
         'Transfer-Encoding': 'chunked',
       });
       if (req.method === 'HEAD') {
@@ -1995,6 +2243,8 @@ async function handleZoneStreamServing(
       'Content-Type': contentType,
       'Access-Control-Allow-Origin': '*',
       'Cache-Control': 'no-store',
+      'Accept-Ranges': 'none',
+      'transferMode.dlna.org': 'Streaming',
     });
     if (req.method === 'HEAD' || !upstream.body) {
       res.end();
@@ -2198,6 +2448,7 @@ export async function handleAudioZonesRequest(
           port: 0,
           airplaySyncAvailable: false,
           airplaySyncMemberIds: [],
+          airplaySyncTelemetry: null,
           zones: [],
           scannedAt: Date.now(),
         });
@@ -2233,6 +2484,7 @@ export async function handleAudioZonesRequest(
         port: getLocalServerPort(),
         airplaySyncAvailable: isAirPlaySyncAvailable(),
         airplaySyncMemberIds: [...airplaySyncMemberIds],
+        airplaySyncTelemetry: getAirPlaySyncTelemetry(),
         zones,
         scannedAt: lastDiscoveryAt || Date.now(),
       });
@@ -2262,13 +2514,20 @@ export async function handleAudioZonesRequest(
           zone: target,
           coordinator: coord,
           zones: cachedZones,
+          airplaySyncMemberIds: [...airplaySyncMemberIds],
+          airplaySyncTelemetry: getAirPlaySyncTelemetry(),
           queue: activeQueueByCoordinatorId.get(coord.id) || [],
         });
         return true;
       }
       await Promise.all(cachedZones.map((z) => hydrateZoneLiveState(z)));
       annotateAirPlaySyncMetadata(cachedZones);
-      sendJson(res, 200, { ok: true, zones: cachedZones });
+      sendJson(res, 200, {
+        ok: true,
+        zones: cachedZones,
+        airplaySyncMemberIds: [...airplaySyncMemberIds],
+        airplaySyncTelemetry: getAirPlaySyncTelemetry(),
+      });
       return true;
     }
 
@@ -2332,10 +2591,21 @@ export async function handleAudioZonesRequest(
       ) {
         if (action === 'pause') {
           setAirPlaySyncPaused(true);
+          for (const mId of syncState.memberIds) {
+            const sess = activeTrackByCoordinatorId.get(mId);
+            if (sess) sess.pausedByUser = true;
+          }
         } else if (action === 'play') {
           setAirPlaySyncPaused(false);
+          for (const mId of syncState.memberIds) {
+            const sess = activeTrackByCoordinatorId.get(mId);
+            if (sess) sess.pausedByUser = false;
+          }
         } else if (action === 'stop') {
           activeTrackByCoordinatorId.delete(coordId);
+          for (const mId of syncState.memberIds) {
+            activeTrackByCoordinatorId.delete(mId);
+          }
           stopAirPlaySyncPlayback(true);
         } else if (action === 'seek' && syncState.track && !syncState.track.isRadio) {
           const positionSec = Math.max(0, Number(body.positionSec || 0) || 0);
@@ -2379,7 +2649,14 @@ export async function handleAudioZonesRequest(
         const curSess = activeTrackByCoordinatorId.get(coordId);
         if (curSess) {
           curSess.pausedByUser = action === 'pause';
-          if (action === 'play') ensureAutoAdvanceTimerStarted();
+          if (action === 'play') {
+            curSess.lastNonStoppedState = 'PLAYING';
+            curSess.lastPlayingAtMs = Date.now();
+            ensureAutoAdvanceTimerStarted();
+          } else {
+            curSess.lastNonStoppedState = 'PAUSED';
+            stopAutoAdvanceTimerIfIdle();
+          }
         }
       } else if (action === 'play') {
         await sendSoapAction({
@@ -2394,13 +2671,17 @@ export async function handleAudioZonesRequest(
         const curSess = activeTrackByCoordinatorId.get(coordId);
         if (curSess) {
           curSess.pausedByUser = false;
+          curSess.lastNonStoppedState = 'PLAYING';
+          curSess.lastPlayingAtMs = Date.now();
           ensureAutoAdvanceTimerStarted();
         }
       } else if (action === 'pause') {
         const curSess = activeTrackByCoordinatorId.get(coordId);
         if (curSess) {
           curSess.pausedByUser = true;
+          curSess.lastNonStoppedState = 'PAUSED';
         }
+        stopAutoAdvanceTimerIfIdle();
         try {
           await sendSoapAction({
             ip: zone.ip,
@@ -2419,6 +2700,11 @@ export async function handleAudioZonesRequest(
         }
       } else if (action === 'stop') {
         activeTrackByCoordinatorId.delete(coordId);
+        stopAutoAdvanceTimerIfIdle();
+        zone.currentTrack = undefined;
+        zone.signalPath = undefined;
+        zone.elapsedSec = 0;
+        zone.durationSec = 0;
         try {
           await sendSoapAction({
             ip: zone.ip,
@@ -2591,6 +2877,7 @@ export async function handleAudioZonesRequest(
         mode === 'airplay' ||
         action === 'sync_all' ||
         action === 'sync_clear' ||
+        action === 'resync' ||
         (action === 'join' && (involvesDevialet || airplaySyncMemberIds.length >= 2)) ||
         (action === 'ungroup' && targetsExistingAirPlaySync);
 
@@ -2605,6 +2892,29 @@ export async function handleAudioZonesRequest(
         const validAirPlayIds = cachedZones
           .filter((z) => z.online && (z.kind === 'devialet' || z.kind === 'sonos'))
           .map((z) => z.id);
+        const prevSyncPlayback = getAirPlaySyncPlaybackState();
+
+        // Explicit 1-tap Re-Sync: cleanly re-anchors all active AirPlay 2 PTP speakers to 0ms skew!
+        if (action === 'resync') {
+          if (airplaySyncMemberIds.length >= 2 && prevSyncPlayback.active && prevSyncPlayback.track) {
+            const resumeSec = prevSyncPlayback.track.isRadio ? 0 : getAirPlaySyncElapsedSec();
+            await playTrackOnHardwareZone({
+              zoneId: airplaySyncMemberIds[0],
+              track: prevSyncPlayback.track,
+              startSec: resumeSec,
+            });
+          }
+          annotateAirPlaySyncMetadata(cachedZones);
+          sendJson(res, 200, {
+            ok: true,
+            mode: 'airplay',
+            airplaySyncMemberIds: [...airplaySyncMemberIds],
+            airplaySyncTelemetry: getAirPlaySyncTelemetry(),
+            zones: cachedZones,
+          });
+          return true;
+        }
+
         const mappedAction: 'join' | 'ungroup' | 'group_all' | 'clear' =
           action === 'sync_all' || action === 'group_all'
             ? 'group_all'
@@ -2614,16 +2924,15 @@ export async function handleAudioZonesRequest(
                 ? 'ungroup'
                 : 'join';
 
-        const prevSyncPlayback = getAirPlaySyncPlaybackState();
-        const prevSingleTrack =
-          prevSyncPlayback.track ||
-          activeTrackByCoordinatorId.get(coordinatorId)?.track ||
-          activeTrackByCoordinatorId.get(memberId)?.track ||
-          Array.from(activeTrackByCoordinatorId.values()).find((s) => !s.pausedByUser)?.track ||
+        const prevSingleSession =
+          activeTrackByCoordinatorId.get(coordinatorId) ||
+          activeTrackByCoordinatorId.get(memberId) ||
+          Array.from(activeTrackByCoordinatorId.values()).find((s) => !s.pausedByUser) ||
           null;
+        const prevSingleTrack = prevSyncPlayback.track || prevSingleSession?.track || null;
         const prevElapsed = prevSyncPlayback.active
           ? getAirPlaySyncElapsedSec()
-          : 0;
+          : Math.max(0, Math.floor(prevSingleSession?.lastElapsedSec || coordCandidate?.elapsedSec || 0));
 
         // Ensure a valid partner exists when joining a single Devialet speaker without explicit coordinator
         const fallbackPartnerId =
@@ -2631,15 +2940,17 @@ export async function handleAudioZonesRequest(
           cachedZones.find((z) => z.online && z.kind === 'sonos' && z.id !== memberId)?.id ||
           '';
 
-        const nextMemberIds = computeAirPlaySyncGroupMutation(
-          airplaySyncMemberIds,
-          mappedAction,
-          {
-            coordinatorId: fallbackPartnerId,
-            memberId,
-            validIds: validAirPlayIds,
-          }
-        );
+        const nextMemberIds =
+          mappedAction === 'join'
+            ? expandAirPlaySyncGroupJoinMembers(cachedZones, airplaySyncMemberIds, {
+                coordinatorId: fallbackPartnerId,
+                memberId,
+              })
+            : computeAirPlaySyncGroupMutation(airplaySyncMemberIds, mappedAction, {
+                coordinatorId: fallbackPartnerId,
+                memberId,
+                validIds: validAirPlayIds,
+              });
         airplaySyncMemberIds = nextMemberIds;
 
         if (mappedAction === 'clear' || nextMemberIds.length < 2) {
@@ -2664,6 +2975,7 @@ export async function handleAudioZonesRequest(
           ok: true,
           mode: 'airplay',
           airplaySyncMemberIds: [...airplaySyncMemberIds],
+          airplaySyncTelemetry: getAirPlaySyncTelemetry(),
           zones: cachedZones,
         });
         return true;
@@ -2759,6 +3071,58 @@ export async function handleAudioZonesRequest(
         }
       }
       sendJson(res, 200, { ok: true, zones });
+      return true;
+    }
+
+    // 7b. Per-speaker acoustic sync delay calibration (-250ms .. +250ms, persisted on QNAP)
+    if (pathname === '/api/audio-zones/sync-offset' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const zoneId = String(body.zoneId || '').trim();
+      if (!zoneId) {
+        sendJson(res, 400, { ok: false, error: 'Missing zoneId' });
+        return true;
+      }
+      if (cachedZones.length === 0) {
+        await discoverAudioZones(false);
+      }
+      const target = cachedZones.find((z) => z.id === zoneId);
+      if (!target) {
+        sendJson(res, 404, { ok: false, error: 'Zona audio nu a fost găsită.' });
+        return true;
+      }
+      const offsetMs = clampSpeakerSyncOffsetMs(body.offsetMs);
+      saveSyncOffset(zoneId, offsetMs);
+      target.syncOffsetMs = offsetMs;
+
+      // If this speaker is actively playing inside an AirPlay 2 PTP sync group, immediately
+      // re-anchor the group with the new sample-exact acoustic delay offset!
+      const syncState = getAirPlaySyncPlaybackState();
+      if (
+        syncState.active &&
+        !syncState.paused &&
+        syncState.track &&
+        syncState.memberIds.includes(zoneId)
+      ) {
+        const resumeSec = syncState.track.isRadio ? 0 : getAirPlaySyncElapsedSec();
+        try {
+          await playTrackOnHardwareZone({
+            zoneId: syncState.memberIds[0],
+            track: syncState.track,
+            startSec: resumeSec,
+          });
+        } catch (err) {
+          console.warn('[AirPlaySync] Offset apply re-sync warning:', err);
+        }
+      }
+
+      annotateAirPlaySyncMetadata(cachedZones);
+      sendJson(res, 200, {
+        ok: true,
+        zoneId,
+        offsetMs,
+        zones: cachedZones,
+        airplaySyncTelemetry: getAirPlaySyncTelemetry(),
+      });
       return true;
     }
 

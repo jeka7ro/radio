@@ -80,3 +80,31 @@ export function mergeProfileListsWithTombstones<T extends Record<string, unknown
 export function dedupeAndMergeSavedLists<T extends { id?: string }>(
   lists: Array<T[] | null | undefined>
 ): T[];
+
+export interface SyncedRadioFavoritesPayload<T = Record<string, unknown>> {
+  updatedAt: number;
+  stations: T[];
+  removedMap?: Record<string, number>;
+  isDefaultSeed?: boolean;
+}
+
+export interface SyncedTvChannelFavoritesPayload<T = Record<string, unknown>> {
+  updatedAt: number;
+  channels: T[];
+  removedMap?: Record<string, number>;
+  isDefaultSeed?: boolean;
+}
+
+export function getRadioStationSyncKey(station?: Record<string, unknown> | null): string;
+export function isDefaultOnlyRadioFavoriteList(
+  stations?: Array<Record<string, unknown>> | null
+): boolean;
+export function mergeRadioFavoritesPayload<T extends Record<string, unknown>>(
+  current?: Partial<SyncedRadioFavoritesPayload<T>> | null,
+  incoming?: Partial<SyncedRadioFavoritesPayload<T>> | null
+): SyncedRadioFavoritesPayload<T>;
+export function getTvChannelSyncKey(channel?: Record<string, unknown> | null): string;
+export function mergeTvChannelFavoritesPayload<T extends Record<string, unknown>>(
+  current?: Partial<SyncedTvChannelFavoritesPayload<T>> | null,
+  incoming?: Partial<SyncedTvChannelFavoritesPayload<T>> | null
+): SyncedTvChannelFavoritesPayload<T>;

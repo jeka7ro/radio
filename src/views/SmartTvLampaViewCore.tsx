@@ -170,6 +170,7 @@ import {
   getDefaultStudioForPlatform,
 } from '../components/common/StreamingPlatformLogo';
 import {
+  DEFAULT_SMART_FAVORITE_TV_CHANNELS,
   fetchTvChannelsByCountry,
   fetchAdultTvChannels,
   isAdultTvChannel,
@@ -205,6 +206,11 @@ import {
   VodResolutionReport,
   VodExternalQualityOption,
 } from '../components/tv/VodNativeHlsPlayer';
+import {
+  resolveVodArrowKeyBehavior,
+  resolveSeriesEpisodeDurationHintSec,
+  shouldShowVodTopBar,
+} from '../utils/vodSeekHelpers';
 import { OnlineSubtitleFinderModal } from '../components/tv/OnlineSubtitleFinderModal';
 import { HomeHeroBillboard } from '../components/tv/HomeHeroBillboard';
 import {
@@ -257,6 +263,41 @@ import {
 interface SmartTvLampaViewProps {
   onExitTvMode: () => void;
 }
+
+/**
+ * Self-contained live clock pill for the fullscreen VOD player Top Bar.
+ * Updates every 10s (re-rendering ONLY itself once per minute) so the clock never freezes
+ * during video playback and causes zero re-renders of SmartTvLampaViewCore.
+ */
+const VodTopBarClock: React.FC<{ dateLocale: string }> = React.memo(({ dateLocale }) => {
+  const [now, setNow] = useState<Date>(() => new Date());
+  useEffect(() => {
+    const sync = () => {
+      const next = new Date();
+      setNow((prev) =>
+        prev.getMinutes() === next.getMinutes() && prev.getHours() === next.getHours()
+          ? prev
+          : next
+      );
+    };
+    sync();
+    const timer = window.setInterval(sync, 10_000);
+    return () => window.clearInterval(timer);
+  }, []);
+  const label = now.toLocaleTimeString(dateLocale, {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  });
+  return (
+    <div
+      data-vod-top-clock="true"
+      className="hidden sm:inline-flex h-9 sm:h-10 px-3.5 rounded-full apple-vod-liquid-dock text-white/95 text-xs sm:text-[13px] font-bold tabular-nums tracking-tight items-center justify-center shrink-0 select-none"
+    >
+      {label}
+    </div>
+  );
+});
 
 import { SmartTvDrawersAndModals } from "../components/tv/SmartTvDrawersAndModals";
 import { SmartTvCatalogSections } from "../components/tv/SmartTvCatalogSections";
@@ -345,6 +386,7 @@ import {
   isEpisodeProgressWatched,
   getSeriesWatchedEpisodesCount,
   isVodEntryWatched,
+  MOVIE_WATCHED_PROGRESS_THRESHOLD,
   SMART_TV_SETTINGS_STORAGE_KEY,
   SmartTvSettings,
   DEFAULT_SMART_TV_SETTINGS,
@@ -388,12 +430,48 @@ import {
   resolveValidSeriesResumeTarget,
   type SeasonReleaseStatus,
 } from "../utils/seriesEpisodeAvailability";
+import {
+  TV_NAV_SESSION_STORAGE_KEY,
+  resolveRestoredTvSessionNav,
+  saveTvSessionNavToStorage,
+} from "../utils/sessionPlaybackPersistence";
 
 export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
   onExitTvMode,
 }) => {
+  const initialTvSessionContext = useMemo(() => {
+    const bootProfiles = loadTvProfiles();
+    const bootProfileId = loadActiveProfileId();
+    const bootProfile =
+      bootProfiles.find((p) => p.id === bootProfileId) ||
+      bootProfiles[0] ||
+      DEFAULT_TV_PROFILES[0];
+    const bootPinLocked = Boolean(
+      !bootProfile || !isProfileRememberedOnDevice(bootProfile)
+    );
+    let rawNav: string | null = null;
+    try {
+      rawNav =
+        typeof window !== 'undefined' && window.sessionStorage
+          ? window.sessionStorage.getItem(TV_NAV_SESSION_STORAGE_KEY)
+          : null;
+    } catch {
+      rawNav = null;
+    }
+    return {
+      bootPinLocked,
+      nav: resolveRestoredTvSessionNav(rawNav, {
+        profileId: bootProfile?.id || bootProfileId || 'p1',
+        isPinLocked: bootPinLocked,
+        isAdminJeka: isAdminJekaProfile(bootProfile),
+        canAccessAdult: canProfileAccessAdult(bootProfile),
+        canAccessIedem: canProfileAccessIedem(bootProfile),
+      }),
+    };
+  }, []);
+
   // Mount headless HTML5 Audio + HLS engine directly without MiniPlayer/ExpandedPlayer/RadioPipPlayer
-  useAudioPlayer();
+  useAudioPlayer({ suppressAutoPlay: initialTvSessionContext.bootPinLocked });
 
   const currentTvChannel = useRadioStore((state) => state.currentTvChannel);
   const playTvChannel = useRadioStore((state) => state.playTvChannel);
@@ -591,8 +669,13 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
     }
   }, [handleToggleBrowserFullscreen]);
 
-  const [isTvRadioPlayerOpen, setIsTvRadioPlayerOpen] =
-    useState<boolean>(false);
+  const [isTvRadioPlayerOpen, setIsTvRadioPlayerOpen] = useState<boolean>(
+    () =>
+      Boolean(
+        initialTvSessionContext.nav.isTvRadioPlayerOpen &&
+          useRadioStore.getState().currentStation
+      )
+  );
 
   // ==========================================================================
   // SPOTIFY MUSIC MODULE STATE & PERSISTENT BACKGROUND AUDIO ENGINE
@@ -1486,6 +1569,9 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
       const wasPlaying = isMusicPlayingRef.current;
       const curTrack = currentMusicTrackRef.current;
       const curElapsed = Math.max(0, Math.floor(musicElapsedSecRef.current || 0));
+      const radioState = useRadioStore.getState();
+      const curRadioStation = radioState.currentStation;
+      const curRadioUrl = (curRadioStation?.url_resolved || curRadioStation?.url || '').trim();
 
       setActiveAudioZoneId(nextZoneId);
       const nextHwZone = getActiveHardwareZone();
@@ -1503,14 +1589,41 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
         );
         if (wasPlaying && curTrack) {
           handlePlayMusicTrack(curTrack);
+        } else if (curRadioStation && prevHwZone) {
+          void sendAudioZoneTransport(prevHwZone.id, 'stop').catch(() => {});
+          useRadioStore.getState().playStation(curRadioStation);
         } else if (activeMusicBackendRef.current === 'zone') {
           activeMusicBackendRef.current = 'none';
         }
         return;
       }
 
+      // Transfer active Radio station cleanly to QNAP hardware zone (Devialet Phantom / Sonos)
+      if (curRadioStation && curRadioUrl && !wasPlaying) {
+        if (radioState.playerStatus === 'playing' || radioState.playerStatus === 'loading') {
+          useRadioStore.getState().setPlayerStatus('paused');
+        }
+        void playTrackOnAudioZone(nextZoneId, {
+          id: curRadioStation.stationuuid,
+          title: curRadioStation.name,
+          artist: radioState.nowPlayingMeta?.artist || curRadioStation.country || 'Radio Live',
+          album: 'Filmio Radio Live',
+          cover: curRadioStation.favicon || undefined,
+          durationSec: 0,
+          isRadio: true,
+          streamUrl: curRadioUrl,
+        })
+          .then((res) => {
+            setActiveAudioSignalPath(res.signalPath);
+          })
+          .catch((err) => {
+            console.warn('[AudioZones] Radio zone transfer failed:', err);
+          });
+        return;
+      }
+
       // Switching to a QNAP hardware zone (Sonos / Devialet): transfer active playback seamlessly!
-      if (wasPlaying && curTrack) {
+      if (curTrack && (wasPlaying || !curRadioStation)) {
         stopYoutubeMusicTrack();
         if (musicAudioRef.current) {
           musicAudioRef.current.pause();
@@ -1769,8 +1882,10 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
     return () => window.clearInterval(timer);
   }, []);
 
-  // Main TV Navigation Section (Defaults to Lampa 'home' / Главная)
-  const [section, setSection] = useState<TvSectionId>('home');
+  // Main TV Navigation Section (Preserved across browser refresh via sessionStorage; defaults to 'home' on new tab)
+  const [section, setSection] = useState<TvSectionId>(
+    () => initialTvSessionContext.nav.section
+  );
   const [isCarMode, setIsCarMode] = useState<boolean>(() =>
     isAutomotiveWidescreenMode()
   );
@@ -2506,8 +2621,10 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
     heroRotationEpoch,
   ]);
 
-  // Live TV State (Always default to Favorite TV 'FAV')
-  const [tvRegionId, setTvRegionId] = useState<string>('FAV');
+  // Live TV State (Preserved across browser refresh; defaults to Favorite TV 'FAV')
+  const [tvRegionId, setTvRegionId] = useState<string>(
+    () => initialTvSessionContext.nav.tvRegionId
+  );
   const [tvCategoryId, setTvCategoryId] = useState<string>('ALL');
   const [tvChannels, setTvChannels] = useState<TvChannel[]>([]);
   const [isTvLoading, setIsTvLoading] = useState<boolean>(false);
@@ -2551,8 +2668,35 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
     closeTvPlayer,
   ]);
 
-  // Radio State (Always default to Favorite Radio 'FAV')
-  const [radioCountry, setRadioCountry] = useState<string>('FAV');
+  // Radio State (Preserved across browser refresh; defaults to Favorite Radio 'FAV')
+  const [radioCountry, setRadioCountry] = useState<string>(
+    () => initialTvSessionContext.nav.radioCountry
+  );
+  const hasActiveRadioStation = Boolean(currentStation);
+
+  // Persist active section & radio/TV filter tab in sessionStorage so Refresh keeps user on Radio/active page
+  useEffect(() => {
+    try {
+      if (typeof window === 'undefined' || !window.sessionStorage) return;
+      saveTvSessionNavToStorage(window.sessionStorage, {
+        profileId: activeProfileId,
+        section,
+        radioCountry,
+        tvRegionId,
+        isTvRadioPlayerOpen: Boolean(isTvRadioPlayerOpen && hasActiveRadioStation),
+        savedAt: Date.now(),
+      });
+    } catch {
+      // ignore
+    }
+  }, [
+    activeProfileId,
+    section,
+    radioCountry,
+    tvRegionId,
+    isTvRadioPlayerOpen,
+    hasActiveRadioStation,
+  ]);
   const [radioStations, setRadioStations] = useState<Station[]>([]);
   const [isRadioLoading, setIsRadioLoading] = useState<boolean>(false);
   const [radioSearchQuery, setRadioSearchQuery] = useState<string>('');
@@ -3321,37 +3465,44 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
   const osdTimerRef = useRef<number | null>(null);
   const lastBackHandledAtRef = useRef<number>(0);
   const lastBackHideOsdAtRef = useRef<number>(0);
+  const lastVodPointerPosRef = useRef<{ x: number; y: number } | null>(null);
   const vodBackTouchStartRef = useRef<{ x: number; y: number } | null>(null);
   const headerBackTouchStartRef = useRef<{ x: number; y: number } | null>(null);
   const lastVodPlayerBackAtRef = useRef<number>(0);
   const lastHeaderCatalogBackAtRef = useRef<number>(0);
   const triggerHomeQuickPlayRef = useRef<() => boolean>(() => false);
   const lastHomeQuickPlayAtRef = useRef<number>(0);
+  const isVodOsdNavActiveRef = useRef<boolean>(false);
+
+  const setVodOsdNavActive = useCallback((active: boolean) => {
+    isVodOsdNavActiveRef.current = active;
+    const el = playerBoxRef.current;
+    if (el) {
+      if (active) {
+        el.setAttribute('data-vod-osd-nav', 'true');
+      } else {
+        el.removeAttribute('data-vod-osd-nav');
+      }
+    }
+  }, []);
 
   const hideVodOsd = useCallback(() => {
     lastBackHideOsdAtRef.current = Date.now();
+    setVodOsdNavActive(false);
     if (osdTimerRef.current) {
       window.clearTimeout(osdTimerRef.current);
       osdTimerRef.current = null;
     }
     setIsVodOsdVisible(false);
-    const floatingBtn =
-      playerBoxRef.current?.querySelector<HTMLButtonElement>(
-        '[data-vod-skip-intro-btn="true"], [data-vod-autonext-btn="true"]'
-      );
-    if (floatingBtn) {
-      try {
-        floatingBtn.focus({ preventScroll: true });
-      } catch {
-        floatingBtn.focus();
-      }
-      return;
-    }
     const activeEl = document.activeElement as HTMLElement | null;
-    if (activeEl && playerBoxRef.current?.contains(activeEl)) {
+    if (
+      activeEl &&
+      activeEl !== document.body &&
+      (playerBoxRef.current?.contains(activeEl) || activeEl.tagName === 'BUTTON')
+    ) {
       activeEl.blur();
     }
-  }, []);
+  }, [setVodOsdNavActive]);
 
   const wakeVodOsd = useCallback(() => {
     setIsVodOsdVisible(true);
@@ -3379,26 +3530,36 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
         osdTimerRef.current = window.setTimeout(runAutoHideCheck, 3000);
         return;
       }
+      setVodOsdNavActive(false);
       setIsVodOsdVisible(false);
-      const floatingBtn =
-        playerBoxRef.current?.querySelector<HTMLButtonElement>(
-          '[data-vod-skip-intro-btn="true"], [data-vod-autonext-btn="true"]'
-        );
-      if (floatingBtn) {
-        try {
-          floatingBtn.focus({ preventScroll: true });
-        } catch {
-          floatingBtn.focus();
-        }
-        return;
-      }
       const activeEl = document.activeElement as HTMLElement | null;
       if (activeEl && playerBoxRef.current?.contains(activeEl)) {
         activeEl.blur();
       }
     };
     osdTimerRef.current = window.setTimeout(runAutoHideCheck, timeoutMs);
-  }, [tvSettings.osdAutoHideSec]);
+  }, [tvSettings.osdAutoHideSec, setVodOsdNavActive]);
+
+  // When playback starts, always start in watching/seek mode (never pre-trapped in OSD button nav),
+  // blur stale Details buttons, and ensure OSD auto-hide is armed if OSD was left open.
+  // When playback ends, immediately refresh the Home header clock.
+  const isVodOsdVisibleRef = useRef<boolean>(isVodOsdVisible);
+  isVodOsdVisibleRef.current = isVodOsdVisible;
+  useEffect(() => {
+    if (!isPlayingVod) {
+      setVodOsdNavActive(false);
+      setClockNow(new Date());
+      return;
+    }
+    setVodOsdNavActive(false);
+    const activeEl = document.activeElement as HTMLElement | null;
+    if (activeEl && activeEl !== document.body && activeEl.tagName === 'BUTTON') {
+      activeEl.blur();
+    }
+    if (isVodOsdVisibleRef.current && !osdTimerRef.current) {
+      wakeVodOsd();
+    }
+  }, [isPlayingVod, setVodOsdNavActive, wakeVodOsd]);
 
   // Offline / Local Device Downloads (IndexedDB + Device Export)
   const offlineMusicState = useOfflineMusicState();
@@ -4539,7 +4700,7 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
         (c) => adultContentEnabled || !isAdultTvChannel(c)
       );
       const firstFav = favPool[0] || fallbackPool[0];
-      if (firstFav) {
+      if (firstFav && useRadioStore.getState().currentTvChannel?.id !== firstFav.id) {
         setActiveTvPlaylistContext('FAV', 'FAV');
         playTvChannel(firstFav, favPool.length > 0 ? favPool : fallbackPool);
       }
@@ -4722,13 +4883,27 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
         }
         if (pendingResumePromptSec !== null) {
           setPendingResumePromptSec(null);
-          return;
         }
-        if (isVodOsdVisible) {
+        const canImmediateBackExit =
+          Boolean(activeVodItem?.isAdultKlubnichka) ||
+          isDirectStreamLoading ||
+          isFileListStreamLoading ||
+          Date.now() - lastBackHideOsdAtRef.current < 3500 ||
+          (!activeVodItem?.id.startsWith('yt_') &&
+            !matchedOfflineVodItem &&
+            !(
+              resolvedDirectStream?.ok &&
+              (resolvedDirectStream.dashUrl ||
+                resolvedDirectStream.hlsUrl ||
+                resolvedDirectStream.proxyHlsUrl)
+            ) &&
+            !(resolvedFileListStream?.ok && resolvedFileListStream.streamUrl));
+        if (isVodOsdVisible && !canImmediateBackExit) {
           hideVodOsd();
           return;
         }
         flushPlaybackOnCloseRef.current();
+        setIsKlubSuggestionsOpen(false);
         setIsPlayingVod(false);
         setIsInfoSheetOpen(false);
         setIsFallbackSourcePickerOpen(false);
@@ -4790,6 +4965,11 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
     isVodOsdVisible,
     hideVodOsd,
     pendingResumePromptSec,
+    isDirectStreamLoading,
+    isFileListStreamLoading,
+    matchedOfflineVodItem,
+    resolvedDirectStream,
+    resolvedFileListStream,
     isInfoSheetOpen,
     isFallbackSourcePickerOpen,
     isEpisodesDrawerOpen,
@@ -4935,11 +5115,13 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
             '[data-vod-menu-popover="true"]'
           );
           if (openPopover || (vodMenuState && vodMenuState !== 'none')) {
+            setVodOsdNavActive(true);
             window.dispatchEvent(new CustomEvent('aether:vod-close-menu'));
             return;
           }
           if (isKlubSuggestionsOpen) {
             setIsKlubSuggestionsOpen(false);
+            setVodOsdNavActive(true);
             window.setTimeout(() => {
               playerBoxRef.current
                 ?.querySelector<HTMLButtonElement>('[data-vod-play-btn="true"]')
@@ -4953,11 +5135,13 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
           }
           if (isInfoSheetOpen) {
             setIsInfoSheetOpen(false);
+            setVodOsdNavActive(true);
             vodAudioBtnRef.current?.focus();
             return;
           }
           if (isEpisodesDrawerOpen) {
             setIsEpisodesDrawerOpen(false);
+            setVodOsdNavActive(true);
             playerBoxRef.current
               ?.querySelector<HTMLButtonElement>(
                 '[data-vod-top-episodes-btn="true"]'
@@ -4967,13 +5151,27 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
           }
           if (pendingResumePromptSec !== null) {
             setPendingResumePromptSec(null);
-            return;
           }
-          if (isVodOsdVisible) {
+          const canImmediateKeyBackExit =
+            Boolean(activeVodItem?.isAdultKlubnichka) ||
+            isDirectStreamLoading ||
+            isFileListStreamLoading ||
+            Date.now() - lastBackHideOsdAtRef.current < 3500 ||
+            (!activeVodItem?.id.startsWith('yt_') &&
+              !matchedOfflineVodItem &&
+              !(
+                resolvedDirectStream?.ok &&
+                (resolvedDirectStream.dashUrl ||
+                  resolvedDirectStream.hlsUrl ||
+                  resolvedDirectStream.proxyHlsUrl)
+              ) &&
+              !(resolvedFileListStream?.ok && resolvedFileListStream.streamUrl));
+          if (isVodOsdVisible && !canImmediateKeyBackExit) {
             hideVodOsd();
             return;
           }
           flushPlaybackOnClose();
+          setIsKlubSuggestionsOpen(false);
           setIsPlayingVod(false);
           setIsInfoSheetOpen(false);
           setIsFallbackSourcePickerOpen(false);
@@ -5368,6 +5566,47 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
           }, 90);
           return;
         }
+
+        // TV Remote GREEN button on Home screen: launch the FIRST TV Online channel directly in Fullscreen Live TV
+        const isGreenRemoteKey =
+          kcHome === 404 ||
+          kcHome === 184 ||
+          kHome === 'ColorF1Green' ||
+          kHome === 'Green' ||
+          kHome === 'VK_GREEN' ||
+          (kHome === 'F2' && !e.altKey && !e.ctrlKey && !e.metaKey);
+        if (section === 'home' && isGreenRemoteKey) {
+          e.preventDefault();
+          e.stopPropagation();
+          e.stopImmediatePropagation();
+          const radioStoreState = useRadioStore.getState();
+          const allowAdult = radioStoreState.adultContentEnabled;
+          const favPool = radioStoreState.favoriteTvChannels.filter(
+            (c) => allowAdult || !isAdultTvChannel(c)
+          );
+          const fallbackPool = DEFAULT_SMART_FAVORITE_TV_CHANNELS.filter(
+            (c) => allowAdult || !isAdultTvChannel(c)
+          );
+          const effectivePool = favPool.length > 0 ? favPool : fallbackPool;
+          const firstChannel = effectivePool[0];
+          if (firstChannel) {
+            if (radioStoreState.currentStation) {
+              radioStoreState.stopRadio();
+              setIsTvRadioPlayerOpen(false);
+            }
+            setIsFilterDrawerOpen(false);
+            setIsCatalogDrawerOpen(false);
+            setTvRegionId('FAV');
+            setTvCategoryId('ALL');
+            setActiveTvPlaylistContext('FAV', 'FAV');
+            (
+              window as Window & { __filmioLaunchTvFullOnce?: boolean }
+            ).__filmioLaunchTvFullOnce = true;
+            radioStoreState.playTvChannel(firstChannel, effectivePool);
+            setSection('tv');
+          }
+          return;
+        }
       }
 
       // If VOD Fullscreen Player is active:
@@ -5388,17 +5627,21 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
           isKlubSuggestionsOpen ||
           isVodSubMenuOpen;
         const activeEl = document.activeElement as HTMLElement | null;
+        const isTimelineSliderFocused = Boolean(
+          activeEl && activeEl.hasAttribute('data-vod-timeline-slider')
+        );
+        const isOsdButtonFocused = Boolean(
+          activeEl &&
+          playerBoxRef.current?.contains(activeEl) &&
+          activeEl !== playerBoxRef.current &&
+          (activeEl.tagName === 'BUTTON' ||
+            activeEl.tagName === 'INPUT' ||
+            activeEl.tagName === 'SELECT')
+        );
         const isOsdControlFocused =
           isVodOsdVisible &&
-          Boolean(
-            activeEl &&
-            playerBoxRef.current?.contains(activeEl) &&
-            activeEl !== playerBoxRef.current &&
-            (activeEl.tagName === 'BUTTON' ||
-              activeEl.tagName === 'INPUT' ||
-              activeEl.tagName === 'SELECT' ||
-              activeEl.hasAttribute('data-vod-timeline-slider'))
-          );
+          isVodOsdNavActiveRef.current &&
+          (isOsdButtonFocused || isTimelineSliderFocused);
 
         // 1. YELLOW BUTTON (405 / 185 / F3 / ColorF2Yellow / Yellow / 'y'): Cycle Video Format (Original 16:9 / Zoom Cinema 21:9 / Ecran Plin 100%)
         if (
@@ -5603,12 +5846,14 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
             if (e.key === 'ArrowRight' && curFloatIdx >= 0 && curFloatIdx + 1 < floatingBtns.length) {
               e.preventDefault();
               e.stopPropagation();
+              e.stopImmediatePropagation();
               floatingBtns[curFloatIdx + 1]?.focus();
               return;
             }
             if (e.key === 'ArrowLeft' && curFloatIdx > 0) {
               e.preventDefault();
               e.stopPropagation();
+              e.stopImmediatePropagation();
               floatingBtns[curFloatIdx - 1]?.focus();
               return;
             }
@@ -5616,14 +5861,16 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
               e.preventDefault();
               e.stopPropagation();
               wakeVodOsd();
+              setVodOsdNavActive(true);
               const topBtns = getTopBarBtns();
               (topBtns[topBtns.length - 1] || topBtns[0])?.focus();
               return;
             }
-            if (e.key === 'ArrowDown' || e.key === 'ArrowLeft') {
+            if (e.key === 'ArrowDown') {
               e.preventDefault();
               e.stopPropagation();
               wakeVodOsd();
+              setVodOsdNavActive(true);
               const timelineSlider =
                 playerBoxRef.current?.querySelector<HTMLElement>(
                   '[data-vod-timeline-slider="true"]'
@@ -5638,114 +5885,30 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
           }
         }
 
-        // Klubnichka 18+ Suggestions Drawer Remote Navigation (ArrowDown opens, ArrowLeft/Right cycles, ArrowUp closes, OK / PLAY starts video)
-        if (activeVodItem?.isAdultKlubnichka) {
-          if (isKlubSuggestionsOpen) {
-            const cards = Array.from(
-              playerBoxRef.current?.querySelectorAll<HTMLButtonElement>(
-                '[data-klub-suggestion-card="true"]'
-              ) || []
-            );
-            const curIdx = cards.indexOf(activeEl as HTMLButtonElement);
-
-            if (e.key === 'ArrowRight') {
-              e.preventDefault();
-              e.stopPropagation();
-              const nextCard = cards[curIdx + 1] || cards[0];
-              nextCard?.focus();
-              nextCard?.scrollIntoView({ inline: 'center', block: 'nearest', behavior: 'smooth' });
-              return;
-            }
-            if (e.key === 'ArrowLeft') {
-              e.preventDefault();
-              e.stopPropagation();
-              const prevCard = curIdx > 0 ? cards[curIdx - 1] : cards[cards.length - 1];
-              prevCard?.focus();
-              prevCard?.scrollIntoView({ inline: 'center', block: 'nearest', behavior: 'smooth' });
-              return;
-            }
-            if (e.key === 'ArrowUp') {
-              e.preventDefault();
-              e.stopPropagation();
-              setIsKlubSuggestionsOpen(false);
-              window.setTimeout(() => {
-                playerBoxRef.current
-                  ?.querySelector<HTMLButtonElement>('[data-vod-play-btn="true"]')
-                  ?.focus();
-              }, 35);
-              return;
-            }
-            if (e.key === 'ArrowDown') {
-              e.preventDefault();
-              e.stopPropagation();
-              return;
-            }
-            if (
-              e.key === 'Enter' ||
-              e.key === 'Play' ||
-              kc === 13 ||
-              kc === 415 ||
-              kc === 179
-            ) {
-              if (curIdx >= 0 && klubSuggestions[curIdx]) {
-                e.preventDefault();
-                e.stopPropagation();
-                const selectedCard = klubSuggestions[curIdx];
-                const mapped = mapKlubCardToCinemetaItem(selectedCard);
-                persistedKlubCache.lastClickedCardId = selectedCard.id;
-                setIsKlubSuggestionsOpen(false);
-                handleOpenVod(mapped, true);
-                return;
-              }
-            }
-          } else if (
-            isFallbackSourcePickerOpen &&
-            (e.key === 'ArrowDown' || e.key === 'ArrowUp')
-          ) {
-            e.preventDefault();
-            e.stopPropagation();
-            const btns = Array.from(
-              playerBoxRef.current?.querySelectorAll<HTMLButtonElement>(
-                '[data-fallback-source-picker="true"] button:not([disabled])'
-              ) || []
-            );
-            if (btns.length > 0) {
-              const idx = btns.indexOf(activeEl as HTMLButtonElement);
-              const nextIdx =
-                idx === -1
-                  ? 0
-                  : e.key === 'ArrowDown'
-                    ? (idx + 1) % btns.length
-                    : (idx - 1 + btns.length) % btns.length;
-              btns[nextIdx]?.focus();
-              btns[nextIdx]?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-            }
-            return;
-          } else if (
-            e.key === 'ArrowDown' &&
-            !isVodSubMenuOpen &&
-            !isInfoSheetOpen &&
-            !isFallbackSourcePickerOpen &&
-            !isEpisodesDrawerOpen &&
-            (!isOsdControlFocused ||
-              Boolean(
-                playerBoxRef.current
-                  ?.querySelector('[data-vod-bottom-row="true"]')
-                  ?.contains(activeEl)
-              ))
-          ) {
-            e.preventDefault();
-            e.stopPropagation();
-            setIsKlubSuggestionsOpen(true);
-            window.setTimeout(() => {
-              const firstCard = playerBoxRef.current?.querySelector<HTMLButtonElement>(
-                '[data-klub-suggestion-card="true"]'
-              );
-              firstCard?.focus();
-              firstCard?.scrollIntoView({ inline: 'center', block: 'nearest', behavior: 'smooth' });
-            }, 50);
-            return;
+        // Fallback Source Picker Remote Navigation (ArrowDown / ArrowUp)
+        if (
+          isFallbackSourcePickerOpen &&
+          (e.key === 'ArrowDown' || e.key === 'ArrowUp')
+        ) {
+          e.preventDefault();
+          e.stopPropagation();
+          const btns = Array.from(
+            playerBoxRef.current?.querySelectorAll<HTMLButtonElement>(
+              '[data-fallback-source-picker="true"] button:not([disabled])'
+            ) || []
+          );
+          if (btns.length > 0) {
+            const idx = btns.indexOf(activeEl as HTMLButtonElement);
+            const nextIdx =
+              idx === -1
+                ? 0
+                : e.key === 'ArrowDown'
+                  ? (idx + 1) % btns.length
+                  : (idx - 1 + btns.length) % btns.length;
+            btns[nextIdx]?.focus();
+            btns[nextIdx]?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
           }
+          return;
         }
 
         // Deterministic Row-by-Row TV Remote Navigation inside VOD Popover Menus (Subtitles, Audio, Server, Quality)
@@ -5851,12 +6014,22 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
           return;
         }
 
-        if (
-          !isAnyVodOverlayOpen &&
-          !isOsdControlFocused &&
-          (e.key === 'ArrowLeft' || e.key === 'ArrowRight')
-        ) {
-          hideVodOsd();
+        const arrowDecision = resolveVodArrowKeyBehavior({
+          key: e.key,
+          isTextInputFocused: isInputFocused,
+          isAnyOverlayOpen: isAnyVodOverlayOpen,
+          isVodOsdVisible,
+          isOsdNavActive: isVodOsdNavActiveRef.current,
+          isOsdButtonFocused,
+          isTimelineSliderFocused,
+        });
+
+        if (arrowDecision === 'seek') {
+          if (isTimelineSliderFocused) {
+            wakeVodOsd();
+          } else {
+            hideVodOsd();
+          }
           // When VodNativeHlsPlayer is active, let its own window keydown/keyup handler own smart hold-seek without double-firing
           if (!vodMenuEl) {
             e.preventDefault();
@@ -5916,6 +6089,8 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
             }, 45);
             return;
           }
+          // User explicitly entered OSD navigation (OK/Enter or ArrowDown on Movie) -> enable Left/Right OSD focus cycling
+          setVodOsdNavActive(true);
           window.setTimeout(() => {
             const playBtn =
               playerBoxRef.current?.querySelector<HTMLButtonElement>(
@@ -5979,23 +6154,13 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
               '[data-vod-top-back-btn="true"]'
             );
 
-          // 1. When Timeline Seek Bar is focused:
+          // 1. When Timeline Seek Bar is focused: ArrowLeft/ArrowRight already handled via arrowDecision === 'seek' above
           if (activeEl === timelineBtn) {
-            if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
-              e.preventDefault();
-              e.stopPropagation();
-              window.dispatchEvent(
-                new CustomEvent('aether:vod-transport', {
-                  detail: { action: e.key === 'ArrowRight' ? 'ff' : 'rw' },
-                })
-              );
-              wakeVodOsd();
-              return;
-            }
             if (e.key === 'ArrowDown') {
               e.preventDefault();
               e.stopPropagation();
               wakeVodOsd();
+              setVodOsdNavActive(true);
               const bottomBtns = getBottomRowBtns();
               (
                 playerBoxRef.current?.querySelector<HTMLButtonElement>(
@@ -6008,6 +6173,7 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
               e.preventDefault();
               e.stopPropagation();
               wakeVodOsd();
+              setVodOsdNavActive(true);
               const topBtns = getTopBarBtns();
               (floatingPrimaryBtn || topBtns[0] || topEpisodesBtn || topBackBtn)?.focus();
               return;
@@ -6021,6 +6187,7 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
             if (e.key === 'ArrowRight' && curIdx >= 0) {
               e.preventDefault();
               e.stopPropagation();
+              e.stopImmediatePropagation();
               wakeVodOsd();
               const nextBtn = bottomBtns[curIdx + 1] || bottomBtns[0];
               nextBtn?.focus();
@@ -6029,6 +6196,7 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
             if (e.key === 'ArrowLeft' && curIdx >= 0) {
               e.preventDefault();
               e.stopPropagation();
+              e.stopImmediatePropagation();
               wakeVodOsd();
               const prevBtn =
                 bottomBtns[curIdx - 1] || bottomBtns[bottomBtns.length - 1];
@@ -6039,6 +6207,7 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
               e.preventDefault();
               e.stopPropagation();
               wakeVodOsd();
+              setVodOsdNavActive(true);
               const topBtns = getTopBarBtns();
               (timelineBtn || floatingPrimaryBtn || topBtns[0] || topEpisodesBtn || topBackBtn)?.focus();
               return;
@@ -6090,6 +6259,7 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
             if (e.key === 'ArrowRight') {
               e.preventDefault();
               e.stopPropagation();
+              e.stopImmediatePropagation();
               wakeVodOsd();
               const nextTop = topBarBtns[topIdx + 1] || topBarBtns[0];
               nextTop?.focus();
@@ -6098,6 +6268,7 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
             if (e.key === 'ArrowLeft') {
               e.preventDefault();
               e.stopPropagation();
+              e.stopImmediatePropagation();
               wakeVodOsd();
               const prevTop =
                 topBarBtns[topIdx - 1] || topBarBtns[topBarBtns.length - 1];
@@ -6113,6 +6284,7 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
             e.preventDefault();
             e.stopPropagation();
             wakeVodOsd();
+            setVodOsdNavActive(true);
             const bottomBtns = getBottomRowBtns();
             (
               floatingPrimaryBtn ||
@@ -7052,6 +7224,11 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
     isVodOsdVisible,
     hideVodOsd,
     pendingResumePromptSec,
+    isDirectStreamLoading,
+    isFileListStreamLoading,
+    matchedOfflineVodItem,
+    resolvedDirectStream,
+    resolvedFileListStream,
     isInfoSheetOpen,
     isFallbackSourcePickerOpen,
     isEpisodesDrawerOpen,
@@ -7844,8 +8021,11 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
     fetchVodCatalog,
   ]);
 
-  // Always default to Favorites ('FAV') whenever entering TV Online or Radio Live
+  const prevSectionForRegionResetRef = useRef<TvSectionId>(section);
+  // Default to Favorites ('FAV') when actively switching INTO TV Online or Radio Live (preserve tab on browser refresh)
   useEffect(() => {
+    if (prevSectionForRegionResetRef.current === section) return;
+    prevSectionForRegionResetRef.current = section;
     if (section === 'tv') {
       setTvRegionId('FAV');
       setTvCategoryId('ALL');
@@ -7893,8 +8073,8 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
     return () => window.clearTimeout(timer);
   }, [section, isTvLoading, tvChannels.length]);
 
-  // Subscribe to EPG updates so TV Online cards show live EPG programme titles
-  useEpgRevision();
+  // Subscribe to EPG updates so TV Online cards & Remote Live TV state show live EPG programme titles/progress
+  const epgRevision = useEpgRevision();
 
   // Fetch Live TV channels when in TV section (supports 'FAV', 'IEDEM' M3U playlist, 'ADULT' 18+, + 13 Countries)
   useEffect(() => {
@@ -8597,14 +8777,6 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
           }
           playVodBtnRef.current?.focus({ preventScroll: true });
         }, 80);
-      } else {
-        window.setTimeout(() => {
-          const playBtn =
-            playerBoxRef.current?.querySelector<HTMLButtonElement>(
-              '[data-vod-play-btn="true"]'
-            );
-          playBtn?.focus();
-        }, 90);
       }
     },
     [
@@ -12121,6 +12293,7 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
     }
 
     if (
+      !isSyntheticVkShow &&
       activeVodItem?.type === 'series' &&
       (activeVodItem?.seasonsCount || 0) > 1 &&
       map.size < Number(activeVodItem.seasonsCount)
@@ -12172,11 +12345,12 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
 
     if (activeVodItem?.type === 'series') {
       const hasAuthoritativeMetaSeasons =
-        !isRussianTvShowItem(activeVodItem) &&
-        !isRussianVodItem(activeVodItem) &&
-        Array.isArray(detailedMeta?.videos) &&
-        detailedMeta.videos.some((v) => Number(v.season) > 0) &&
-        map.size > 0;
+        (isSyntheticVkShow && map.size > 0) ||
+        (!isRussianTvShowItem(activeVodItem) &&
+          !isRussianVodItem(activeVodItem) &&
+          Array.isArray(detailedMeta?.videos) &&
+          detailedMeta.videos.some((v) => Number(v.season) > 0) &&
+          map.size > 0);
       if (!hasAuthoritativeMetaSeasons) {
         const savedProg = findWatchProgressEntry(watchProgressMapRef.current, activeVodItem);
         const progSeasons = Object.keys(savedProg?.episodeProgressMap || {}).map(
@@ -12577,7 +12751,8 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
       currentTime: number,
       duration: number,
       forcePlayingState?: boolean,
-      immediateCloud?: boolean
+      immediateCloud?: boolean,
+      markWatched?: boolean
     ) => {
       if (item.isAdultKlubnichka || item.id.startsWith('klub_')) {
         return;
@@ -12648,12 +12823,24 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
         delete mergedItem.nameOriginal;
       }
       const isEpDoneNow = cleanDur > 60 && cleanTime >= cleanDur * 0.85;
+      const isMovieDoneNow =
+        Boolean(markWatched) ||
+        (cleanDur > 60 && cleanTime >= cleanDur * MOVIE_WATCHED_PROGRESS_THRESHOLD);
       const existingEpProg = existing?.episodeProgressMap?.[epKey];
-      const nextEpWatched = isEpDoneNow
-        ? true
-        : cleanTime >= 15
-          ? false
-          : existingEpProg?.isWatched;
+      const nextEpWatched =
+        mergedItem.type === 'series'
+          ? isEpDoneNow
+            ? true
+            : cleanTime >= 15
+              ? false
+              : existingEpProg?.isWatched
+          : isMovieDoneNow
+            ? true
+            : existingEpProg?.isWatched === true && cleanTime >= cleanDur * 0.85
+              ? true
+              : cleanTime >= 15
+                ? false
+                : existingEpProg?.isWatched;
       const updatedEpProgressMap: Record<string, EpisodeProgress> = {
         ...(existing?.episodeProgressMap || {}),
         [epKey]: {
@@ -12685,11 +12872,13 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
           nextWholeWatched = false;
         }
       } else {
-        nextWholeWatched = isEpDoneNow
+        nextWholeWatched = isMovieDoneNow
           ? true
-          : cleanTime >= 15
-            ? false
-            : existing?.isWatched;
+          : existing?.isWatched === true && cleanTime >= cleanDur * 0.85
+            ? true
+            : cleanTime >= 15
+              ? false
+              : existing?.isWatched;
       }
 
       const nextEntry: VodWatchProgressEntry = {
@@ -12799,6 +12988,8 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
       })
     );
     setIsMobileCustomFullscreen(false);
+    setIsKlubSuggestionsOpen(false);
+    setIsFallbackSourcePickerOpen(false);
     setIsEpisodesDrawerOpen(false);
     setIsInfoSheetOpen(false);
     setIsPlayingVod(false);
@@ -12957,6 +13148,7 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
 
   const remoteLiveTvState = useMemo(() => {
     if (!currentTvChannel) return null;
+    void epgRevision;
     const epg = resolveChannelEpg(currentTvChannel);
     return {
       id: currentTvChannel.id,
@@ -12964,10 +13156,15 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
       logo: currentTvChannel.logo,
       group: currentTvChannel.group,
       url: currentTvChannel.url,
+      countryCode: currentTvChannel.countryCode,
+      tvgId: currentTvChannel.tvgId,
       epgTitle: epg?.now?.title || undefined,
+      epgStart: epg?.now?.start || undefined,
+      epgEnd: epg?.now?.stop || undefined,
       epgNext: epg?.next?.title || undefined,
+      epgNextStart: epg?.next?.start || undefined,
     };
-  }, [currentTvChannel]);
+  }, [currentTvChannel, epgRevision]);
 
   const remoteRadioState = useMemo(() => {
     if (!currentStation || playerStatus === 'idle') return null;
@@ -13104,6 +13301,7 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
         }
         setSelectedEpisode(nextEpisodeInfo.episode);
         setResumeStartSeconds(0);
+        if (!isMobilePhone) hideVodOsd();
       },
       onPrevEpisode: () => {
         if (!prevEpisodeInfo) return;
@@ -13113,6 +13311,7 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
         }
         setSelectedEpisode(prevEpisodeInfo.episode);
         setResumeStartSeconds(0);
+        if (!isMobilePhone) hideVodOsd();
       },
       onSelectServer: (srvId) => {
         if (srvId === 'filelist_torrent' || srvId === 'kinogram_hls') {
@@ -13289,13 +13488,22 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
       const nextEpMap: Record<string, EpisodeProgress> = {
         ...(cur.episodeProgressMap || {}),
       };
+      let nextMovieIsWatched = cur.isWatched;
       if (effCurTime > 1) {
-        const isDoneNow = effDur > 60 && effCurTime >= effDur * 0.85;
+        const isDoneNow =
+          activeVodItem.type === 'series'
+            ? effDur > 60 && effCurTime >= effDur * 0.85
+            : effDur > 60 && effCurTime >= effDur * MOVIE_WATCHED_PROGRESS_THRESHOLD;
         const nextEpWatched = isDoneNow
           ? true
-          : effCurTime >= 15
-            ? false
-            : existingLiveEp?.isWatched;
+          : activeVodItem.type !== 'series' && cur.isWatched === true && effCurTime >= effDur * 0.85
+            ? true
+            : effCurTime >= 15
+              ? false
+              : existingLiveEp?.isWatched;
+        if (activeVodItem.type !== 'series' && isDoneNow) {
+          nextMovieIsWatched = true;
+        }
         nextEpMap[liveEpKey] = {
           currentTime: effCurTime,
           duration: effDur,
@@ -13309,6 +13517,7 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
         episode: liveEpisode,
         currentTime: effCurTime,
         duration: effDur,
+        ...(typeof nextMovieIsWatched === 'boolean' ? { isWatched: nextMovieIsWatched } : {}),
         episodeProgressMap: nextEpMap,
         deviceName: curDevName,
         deviceId: curDevId,
@@ -14011,6 +14220,23 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
       isCancelled = true;
     };
   }, [activeVodItem?.id, activeVodItem?.isAdultKlubnichka, isPlayingVod]);
+
+  const prevKlubCard = useMemo<KlubnichkaVideoCard | null>(() => {
+    if (!activeVodItem?.isAdultKlubnichka) return null;
+    const allItems = persistedKlubCache.items || [];
+    const curIdx = allItems.findIndex(
+      (c) =>
+        c.id === activeVodItem.id ||
+        (activeVodItem.klubnichkaRawId && c.rawVideoId === activeVodItem.klubnichkaRawId)
+    );
+    if (curIdx > 0) {
+      return allItems[curIdx - 1];
+    }
+    if (allItems.length > 1 && allItems[allItems.length - 1].id !== activeVodItem.id) {
+      return allItems[allItems.length - 1];
+    }
+    return null;
+  }, [activeVodItem?.id, activeVodItem?.isAdultKlubnichka]);
 
   const nextKlubCard = useMemo<KlubnichkaVideoCard | null>(() => {
     if (!activeVodItem?.isAdultKlubnichka) return null;
@@ -16999,9 +17225,19 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                 />
                 <div
                   ref={playerBoxRef}
-                  onMouseMove={() => {
+                  onMouseMove={(e) => {
                     if (isMobilePhone) return;
-                    if (Date.now() - lastBackHideOsdAtRef.current < 700) {
+                    if (Date.now() - lastBackHideOsdAtRef.current < 1800) {
+                      lastVodPointerPosRef.current = { x: e.clientX, y: e.clientY };
+                      return;
+                    }
+                    const prevPos = lastVodPointerPosRef.current;
+                    lastVodPointerPosRef.current = { x: e.clientX, y: e.clientY };
+                    if (
+                      prevPos &&
+                      Math.abs(e.clientX - prevPos.x) < 12 &&
+                      Math.abs(e.clientY - prevPos.y) < 12
+                    ) {
                       return;
                     }
                     wakeVodOsd();
@@ -17036,6 +17272,9 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                       ensureTvFullscreen();
                     }
                   }}
+                  onPointerDownCapture={() => {
+                    setVodOsdNavActive(false);
+                  }}
                   onClickCapture={(e) => {
                     const targetEl = e.target as HTMLElement | null;
                     if (
@@ -17061,6 +17300,8 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                       e.key === 'GoBack' ||
                       e.key === 'BrowserBack' ||
                       e.key === 'Backspace' ||
+                      e.key === 'ArrowLeft' ||
+                      e.key === 'ArrowRight' ||
                       e.keyCode === 27 ||
                       e.keyCode === 461 ||
                       e.keyCode === 10009
@@ -17104,65 +17345,64 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                   className="fixed inset-0 z-[200] w-full h-full bg-black flex flex-col overflow-hidden"
                 >
                   {/* MINIMAL FLOATING TOP CONTROLS (No duplicated title/poster — Cinema Card is in Bottom Dock) */}
+                  {(() => {
+                    const showTopBar = shouldShowVodTopBar({
+                      isVodOsdVisible,
+                      isEpisodesDrawerOpen,
+                      isInfoSheetOpen,
+                      isYouTubeItem: activeVodItem.id.startsWith('yt_'),
+                      ytUseEmbedFallback,
+                      activeServer,
+                      isDirectStreamLoading,
+                      isFileListStreamLoading,
+                      hasDirectStreamReady: Boolean(
+                        resolvedDirectStream?.ok &&
+                          (resolvedDirectStream.dashUrl ||
+                            resolvedDirectStream.hlsUrl ||
+                            resolvedDirectStream.proxyHlsUrl)
+                      ),
+                      hasFileListStreamReady: Boolean(
+                        resolvedFileListStream?.ok &&
+                          resolvedFileListStream.streamUrl
+                      ),
+                    });
+                    return (
                   <div
                     onMouseEnter={() => {
                       if (!isMobilePhone) {
                         wakeVodOsd();
                       }
                     }}
-                    style={
-                      isMobilePhone
+                    style={{
+                      ...(isMobilePhone
                         ? isMobileCustomFullscreen && isPortraitViewport
                           ? {
                             top: '14px',
-                            left: 'max(52px, calc(var(--safe-top, env(safe-area-inset-top, 0px)) + 12px))',
-                            right:
-                              'max(28px, calc(var(--safe-bottom, env(safe-area-inset-bottom, 0px)) + 12px))',
+                            left: 'calc(52px + var(--safe-top, 0px))',
+                            right: 'calc(28px + var(--safe-bottom, 0px))',
                           }
                           : !isPortraitViewport
                             ? {
-                              top: 'max(12px, calc(var(--safe-top, env(safe-area-inset-top, 0px)) + 8px))',
-                              left: 'max(18px, var(--safe-left, env(safe-area-inset-left, 0px)))',
-                              right:
-                                'max(18px, var(--safe-right, env(safe-area-inset-right, 0px)))',
+                              top: 'calc(12px + var(--safe-top, 0px))',
+                              left: 'calc(18px + var(--safe-left, 0px))',
+                              right: 'calc(18px + var(--safe-right, 0px))',
                             }
                             : {
-                              top: 'max(8px, calc(var(--safe-top, env(safe-area-inset-top, 0px)) + 6px))',
-                              left: 'max(12px, var(--safe-left, env(safe-area-inset-left, 0px)))',
-                              right:
-                                'max(12px, var(--safe-right, env(safe-area-inset-right, 0px)))',
+                              top: 'calc(8px + var(--safe-top, 0px))',
+                              left: 'calc(12px + var(--safe-left, 0px))',
+                              right: 'calc(12px + var(--safe-right, 0px))',
                             }
                         : {
-                          top: 'max(14px, calc(var(--safe-top, env(safe-area-inset-top, 0px)) + 8px))',
-                        }
-                    }
+                          top: '20px',
+                        }),
+                      opacity: showTopBar ? 1 : 0,
+                      visibility: showTopBar ? 'visible' : 'hidden',
+                    }}
                     data-vod-top-bar="true"
                     className={`group/vodtopbar absolute ${isMobilePhone
                       ? 'top-2 inset-x-3'
                       : 'top-3 sm:top-5 inset-x-3 sm:inset-x-7'
-                      } z-[150] flex items-center justify-between gap-2 sm:gap-3 transition-all duration-300 ${isVodOsdVisible ||
-                        isEpisodesDrawerOpen ||
-                        isInfoSheetOpen ||
-                        isDirectStreamLoading ||
-                        isFileListStreamLoading ||
-                        (activeVodItem.id.startsWith('yt_') && ytUseEmbedFallback) ||
-                        (!activeVodItem.id.startsWith('yt_') &&
-                          activeServer !== 'kinogram_hls' &&
-                          activeServer !== 'filelist_torrent') ||
-                        (!activeVodItem.id.startsWith('yt_') &&
-                          activeServer === 'kinogram_hls' &&
-                          !(
-                            resolvedDirectStream?.ok &&
-                            (resolvedDirectStream.dashUrl ||
-                              resolvedDirectStream.hlsUrl ||
-                              resolvedDirectStream.proxyHlsUrl)
-                          )) ||
-                        (!activeVodItem.id.startsWith('yt_') &&
-                          activeServer === 'filelist_torrent' &&
-                          !(
-                            resolvedFileListStream?.ok &&
-                            resolvedFileListStream.streamUrl
-                          ))
+                      } z-[150] flex items-center justify-between gap-2 sm:gap-3 transition-all duration-300 ${showTopBar
                         ? 'opacity-100 translate-y-0 pointer-events-none visible'
                         : 'opacity-0 -translate-y-2 pointer-events-none invisible'
                       }`}
@@ -17290,14 +17530,11 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                         isMobilePhone={isMobilePhone}
                         variant="player"
                       />
-                      <div
-                        data-vod-top-clock="true"
-                        className="hidden sm:inline-flex h-9 sm:h-10 px-3.5 rounded-full apple-vod-liquid-dock text-white/95 text-xs sm:text-[13px] font-bold tabular-nums tracking-tight items-center justify-center shrink-0 select-none"
-                      >
-                        {clockText}
-                      </div>
+                      <VodTopBarClock dateLocale={dateLocale} />
                     </div>
                   </div>
+                    );
+                  })()}
 
                   {/* 100% Fullscreen Video Area */}
                   <div className="relative flex-1 w-full h-full min-h-0 bg-black overflow-hidden">
@@ -17428,28 +17665,30 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                             }`;
                           })()}
                           durationHintSec={(() => {
-                            if (
-                              resolvedFileListStream.durationSec &&
-                              resolvedFileListStream.durationSec > 60
-                            ) {
-                              return resolvedFileListStream.durationSec;
-                            }
-                            const rawRt = String(detailedMeta?.runtime || '');
-                            const hmMatch = rawRt.match(/^(\d{1,2}):(\d{2})$/);
-                            if (hmMatch) {
-                              return (
-                                Number(hmMatch[1]) * 3600 + Number(hmMatch[2]) * 60
-                              );
-                            }
-                            const minMatch = rawRt.match(/(\d+)\s*min/i) || rawRt.match(/^(\d+)$/);
-                            if (minMatch && Number(minMatch[1]) > 5) {
-                              return Number(minMatch[1]) * 60;
-                            }
-                            const savedDur =
-                              (findWatchProgressEntry(watchProgressMap, activeVodItem) ||
-                               findWatchProgressEntry(watchProgressMapRef.current, activeVodItem))?.duration;
-                            if (savedDur && savedDur > 60) return savedDur;
-                            return activeVodItem.type === 'series' ? 2700 : 7200;
+                            const wp =
+                              findWatchProgressEntry(watchProgressMap, activeVodItem) ||
+                              findWatchProgressEntry(watchProgressMapRef.current, activeVodItem);
+                            const epKey = `S${selectedSeason}E${selectedEpisode}`;
+                            const curEpDur =
+                              activeVodItem.type === 'series'
+                                ? wp?.episodeProgressMap?.[epKey]?.duration ||
+                                  (wp?.season === selectedSeason && wp?.episode === selectedEpisode
+                                    ? wp?.duration
+                                    : 0)
+                                : wp?.duration;
+                            const otherEpDurs =
+                              activeVodItem.type === 'series' && wp?.episodeProgressMap
+                                ? Object.values(wp.episodeProgressMap)
+                                    .map((e) => Number(e?.duration || 0))
+                                    .filter((d) => d > 180)
+                                : [];
+                            return resolveSeriesEpisodeDurationHintSec({
+                              mediaType: activeVodItem.type,
+                              probedDurationSec: resolvedFileListStream.durationSec,
+                              currentEpisodeSavedDurationSec: curEpDur,
+                              otherEpisodeDurationsSec: otherEpDurs,
+                              metadataRuntimeRaw: detailedMeta?.runtime,
+                            });
                           })()}
                           audioTrackLabels={resolvedFileListStream.audioNames}
                           initialAudioTrackIndex={
@@ -17575,23 +17814,36 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                           onWakeOsd={wakeVodOsd}
                           onHideOsd={hideVodOsd}
                           onClosePlayer={handleCloseVodPlayerBack}
-                          prevEpisodeLabel={prevEpisodeInfo?.label}
+                          prevEpisodeLabel={
+                            activeVodItem.isAdultKlubnichka
+                              ? (prevKlubCard ? tr('◀ Anterior', '◀ Prev', '◀ Пред.') : undefined)
+                              : prevEpisodeInfo?.label
+                          }
                           nextEpisodeLabel={
                             activeVodItem.isAdultKlubnichka
                               ? (nextKlubCard ? tr(`Următorul: ${nextKlubCard.title.slice(0, 24)}...`, `Next: ${nextKlubCard.title.slice(0, 24)}...`, `Следующее: ${nextKlubCard.title.slice(0, 24)}...`) : undefined)
                               : nextEpisodeInfo?.label
                           }
                           onPrevEpisode={
-                            prevEpisodeInfo
-                              ? () => {
-                                userSelectedFlTorrentIdRef.current = null;
-                                if (prevEpisodeInfo.season !== selectedSeason) {
-                                  setSelectedSeason(prevEpisodeInfo.season);
+                            activeVodItem.isAdultKlubnichka
+                              ? (prevKlubCard
+                                ? () => {
+                                  const mapped = mapKlubCardToCinemetaItem(prevKlubCard);
+                                  persistedKlubCache.lastClickedCardId = prevKlubCard.id;
+                                  setIsKlubSuggestionsOpen(false);
+                                  handleOpenVod(mapped, true);
                                 }
-                                setSelectedEpisode(prevEpisodeInfo.episode);
-                                setResumeStartSeconds(0);
-                              }
-                              : undefined
+                                : undefined)
+                              : prevEpisodeInfo
+                                ? () => {
+                                  userSelectedFlTorrentIdRef.current = null;
+                                  if (prevEpisodeInfo.season !== selectedSeason) {
+                                    setSelectedSeason(prevEpisodeInfo.season);
+                                  }
+                                  setSelectedEpisode(prevEpisodeInfo.episode);
+                                  setResumeStartSeconds(0);
+                                }
+                                : undefined
                           }
                           onNextEpisode={
                             activeVodItem.isAdultKlubnichka
@@ -17689,6 +17941,23 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                             setActiveSubVttUrl(null);
                             setActiveSubLabel('');
                             setActiveSubCues([]);
+                          }}
+                          onCreditsReached={() => {
+                            if (activeVodItem.type !== 'series') {
+                              const snap = lastPlaybackTimeRef.current;
+                              const curT = snap?.vodId === activeVodItem.id ? snap.cur : 0;
+                              const durT = snap?.vodId === activeVodItem.id ? snap.dur : 5400;
+                              updateWatchProgress(
+                                activeVodItem,
+                                selectedSeason,
+                                selectedEpisode,
+                                curT,
+                                durT,
+                                undefined,
+                                true,
+                                true
+                              );
+                            }
                           }}
                           onTimeUpdate={(cur, dur, flushNow) => {
                             lastPlaybackTimeRef.current = {
@@ -17863,29 +18132,30 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                             ) {
                               return matchedOfflineVodItem.duration;
                             }
-                            if (
-                              resolvedDirectStream?.duration &&
-                              resolvedDirectStream.duration > 60
-                            ) {
-                              return resolvedDirectStream.duration;
-                            }
-                            const rawRt = String(detailedMeta?.runtime || '');
-                            const hmMatch = rawRt.match(/^(\d{1,2}):(\d{2})$/);
-                            if (hmMatch) {
-                              return (
-                                Number(hmMatch[1]) * 3600 + Number(hmMatch[2]) * 60
-                              );
-                            }
-                            const minMatch =
-                              rawRt.match(/(\d+)\s*min/i) || rawRt.match(/^(\d+)$/);
-                            if (minMatch && Number(minMatch[1]) > 5) {
-                              return Number(minMatch[1]) * 60;
-                            }
-                            const savedDur =
-                              (findWatchProgressEntry(watchProgressMap, activeVodItem) ||
-                               findWatchProgressEntry(watchProgressMapRef.current, activeVodItem))?.duration;
-                            if (savedDur && savedDur > 60) return savedDur;
-                            return activeVodItem.type === 'series' ? 2700 : 7200;
+                            const wp =
+                              findWatchProgressEntry(watchProgressMap, activeVodItem) ||
+                              findWatchProgressEntry(watchProgressMapRef.current, activeVodItem);
+                            const epKey = `S${selectedSeason}E${selectedEpisode}`;
+                            const curEpDur =
+                              activeVodItem.type === 'series'
+                                ? wp?.episodeProgressMap?.[epKey]?.duration ||
+                                  (wp?.season === selectedSeason && wp?.episode === selectedEpisode
+                                    ? wp?.duration
+                                    : 0)
+                                : wp?.duration;
+                            const otherEpDurs =
+                              activeVodItem.type === 'series' && wp?.episodeProgressMap
+                                ? Object.values(wp.episodeProgressMap)
+                                    .map((e) => Number(e?.duration || 0))
+                                    .filter((d) => d > 180)
+                                : [];
+                            return resolveSeriesEpisodeDurationHintSec({
+                              mediaType: activeVodItem.type,
+                              probedDurationSec: resolvedDirectStream?.duration,
+                              currentEpisodeSavedDurationSec: curEpDur,
+                              otherEpisodeDurationsSec: otherEpDurs,
+                              metadataRuntimeRaw: detailedMeta?.runtime,
+                            });
                           })()}
                           audioTrackLabels={
                             matchedOfflineVodItem
@@ -17972,23 +18242,36 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                           onWakeOsd={wakeVodOsd}
                           onHideOsd={hideVodOsd}
                           onClosePlayer={handleCloseVodPlayerBack}
-                          prevEpisodeLabel={prevEpisodeInfo?.label}
+                          prevEpisodeLabel={
+                            activeVodItem.isAdultKlubnichka
+                              ? (prevKlubCard ? tr('◀ Anterior', '◀ Prev', '◀ Пред.') : undefined)
+                              : prevEpisodeInfo?.label
+                          }
                           nextEpisodeLabel={
                             activeVodItem.isAdultKlubnichka
                               ? (nextKlubCard ? tr(`Următorul: ${nextKlubCard.title.slice(0, 24)}...`, `Next: ${nextKlubCard.title.slice(0, 24)}...`, `Следующее: ${nextKlubCard.title.slice(0, 24)}...`) : undefined)
                               : nextEpisodeInfo?.label
                           }
                           onPrevEpisode={
-                            prevEpisodeInfo
-                              ? () => {
-                                userSelectedFlTorrentIdRef.current = null;
-                                if (prevEpisodeInfo.season !== selectedSeason) {
-                                  setSelectedSeason(prevEpisodeInfo.season);
+                            activeVodItem.isAdultKlubnichka
+                              ? (prevKlubCard
+                                ? () => {
+                                  const mapped = mapKlubCardToCinemetaItem(prevKlubCard);
+                                  persistedKlubCache.lastClickedCardId = prevKlubCard.id;
+                                  setIsKlubSuggestionsOpen(false);
+                                  handleOpenVod(mapped, true);
                                 }
-                                setSelectedEpisode(prevEpisodeInfo.episode);
-                                setResumeStartSeconds(0);
-                              }
-                              : undefined
+                                : undefined)
+                              : prevEpisodeInfo
+                                ? () => {
+                                  userSelectedFlTorrentIdRef.current = null;
+                                  if (prevEpisodeInfo.season !== selectedSeason) {
+                                    setSelectedSeason(prevEpisodeInfo.season);
+                                  }
+                                  setSelectedEpisode(prevEpisodeInfo.episode);
+                                  setResumeStartSeconds(0);
+                                }
+                                : undefined
                           }
                           onNextEpisode={
                             activeVodItem.isAdultKlubnichka
@@ -18082,6 +18365,23 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                             setActiveSubVttUrl(null);
                             setActiveSubLabel('');
                             setActiveSubCues([]);
+                          }}
+                          onCreditsReached={() => {
+                            if (activeVodItem.type !== 'series') {
+                              const snap = lastPlaybackTimeRef.current;
+                              const curT = snap?.vodId === activeVodItem.id ? snap.cur : 0;
+                              const durT = snap?.vodId === activeVodItem.id ? snap.dur : 5400;
+                              updateWatchProgress(
+                                activeVodItem,
+                                selectedSeason,
+                                selectedEpisode,
+                                curT,
+                                durT,
+                                undefined,
+                                true,
+                                true
+                              );
+                            }
                           }}
                           onTimeUpdate={(cur, dur, flushNow) => {
                             lastPlaybackTimeRef.current = {
@@ -18179,10 +18479,12 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                         <div
                           data-vod-bottom-dock="true"
                           style={{
-                            bottom:
-                              'max(14px, calc(var(--safe-bottom, env(safe-area-inset-bottom, 0px)) + 8px))',
+                            top: 'auto',
+                            bottom: isMobilePhone
+                              ? 'calc(14px + var(--safe-bottom, 0px))'
+                              : '24px',
                           }}
-                          className={`absolute inset-x-2 sm:inset-x-8 z-30 overflow-visible rounded-2xl sm:rounded-[28px] tahoe-emerald-osd px-3 sm:px-6 py-2.5 sm:py-4 flex flex-col gap-2 sm:gap-3 transition-all duration-300 ${isVodOsdVisible
+                          className={`absolute bottom-4 sm:bottom-6 inset-x-2 sm:inset-x-8 z-30 overflow-visible rounded-2xl sm:rounded-[28px] tahoe-emerald-osd px-3 sm:px-6 py-2.5 sm:py-4 flex flex-col gap-2 sm:gap-3 transition-all duration-300 ${isVodOsdVisible
                             ? 'opacity-100 translate-y-0 pointer-events-auto'
                             : 'opacity-0 translate-y-2 pointer-events-none'
                             }`}
@@ -18287,6 +18589,34 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                                 <RotateCw className="w-3.5 h-3.5 max-sm:w-3 max-sm:h-3 shrink-0" />
                                 <span>+1 min</span>
                               </button>
+
+                              {activeVodItem.isAdultKlubnichka && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onFocus={wakeVodOsd}
+                                    onClick={handleCloseVodPlayerBack}
+                                    className="h-9 max-sm:h-8 px-3.5 max-sm:px-2.5 rounded-full apple-vod-liquid-pill text-white/95 text-xs max-sm:text-[11px] font-semibold inline-flex items-center gap-1.5 transition-all focus:outline-none focus:bg-white focus:text-zinc-950 cursor-pointer"
+                                  >
+                                    <ChevronLeft className="w-3.5 h-3.5 shrink-0" />
+                                    <span>{tr('Înapoi la Klubnichka', 'Back to Klubnichka', 'Назад')}</span>
+                                  </button>
+                                  {nextKlubCard && (
+                                    <button
+                                      type="button"
+                                      onFocus={wakeVodOsd}
+                                      onClick={() => {
+                                        const mapped = mapKlubCardToCinemetaItem(nextKlubCard);
+                                        persistedKlubCache.lastClickedCardId = nextKlubCard.id;
+                                        handleOpenVod(mapped, true);
+                                      }}
+                                      className="h-9 max-sm:h-8 px-3.5 max-sm:px-2.5 rounded-full bg-[#E2BE74] hover:bg-[#ecd091] text-black text-xs max-sm:text-[11px] font-bold inline-flex items-center gap-1.5 transition-all focus:outline-none focus:ring-2 focus:ring-white cursor-pointer"
+                                    >
+                                      <span>{tr('Clip Următor ▶', 'Next Video ▶', 'Следующее ▶')}</span>
+                                    </button>
+                                  )}
+                                </>
+                              )}
 
                               {activeVodItem.type === 'series' &&
                                 prevEpisodeInfo && (

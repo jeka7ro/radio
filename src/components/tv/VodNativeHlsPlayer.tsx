@@ -74,6 +74,10 @@ import {
   evaluateInitialResumeSeek,
   resolveRecoveryPositionSec,
   isPrematureEndedEvent,
+  resolveVodArrowKeyBehavior,
+  resolveStageTapZone,
+  evaluateDoubleTapSeek,
+  type StageTapZone,
 } from '../../utils/vodSeekHelpers';
 
 export type TvSubFontSize = 'normal' | 'large' | 'xlarge';
@@ -205,6 +209,7 @@ interface VodNativeHlsPlayerProps {
   onOpenSubtitleFinder?: () => void;
   onClearSubtitle?: () => void;
   onTimeUpdate?: (currentTime: number, duration: number, flushNow?: boolean) => void;
+  onCreditsReached?: () => void;
   onStreamError?: () => void;
   onSelectAudioTrackIndex?: (index: number) => void;
   onRequestOriginalAudio?: () => void;
@@ -299,6 +304,7 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
   onOpenSubtitleFinder,
   onClearSubtitle,
   onTimeUpdate,
+  onCreditsReached,
   onStreamError,
   onSelectAudioTrackIndex,
   onRequestOriginalAudio,
@@ -550,6 +556,7 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
     useState<boolean>(false);
   const hasTriggeredAutoNextRef = useRef<boolean>(false);
   const hasAutoFocusedNextEpRef = useRef<boolean>(false);
+  const hasReportedCreditsWatchedRef = useRef<boolean>(false);
 
   const [dismissedSegmentIds, setDismissedSegmentIds] = useState<string[]>([]);
   const [apiSkipSegments, setApiSkipSegments] = useState<
@@ -583,6 +590,7 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
     setShowNextEpisodePrompt(false);
     hasTriggeredAutoNextRef.current = false;
     hasAutoFocusedNextEpRef.current = false;
+    hasReportedCreditsWatchedRef.current = false;
     watchedTicksInEpisodeRef.current = 0;
     setDismissedSegmentIds([]);
     setApiSkipSegments([]);
@@ -612,6 +620,7 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
     setShowNextEpisodePrompt(false);
     hasTriggeredAutoNextRef.current = false;
     hasAutoFocusedNextEpRef.current = false;
+    hasReportedCreditsWatchedRef.current = false;
     watchedTicksInEpisodeRef.current = 0;
     hasAutoFocusedSkipIntroRef.current = null;
     flStallStrikeRef.current = 0;
@@ -998,6 +1007,8 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
   videoDurationSecRef.current = videoDurationSec;
   const onTimeUpdateRef = useRef(onTimeUpdate);
   onTimeUpdateRef.current = onTimeUpdate;
+  const onCreditsReachedRef = useRef(onCreditsReached);
+  onCreditsReachedRef.current = onCreditsReached;
   const currentTimeSecRef = useRef<number>(currentTimeSec);
   currentTimeSecRef.current = currentTimeSec;
   const durationHintSecRef = useRef<number | undefined>(durationHintSec);
@@ -1082,9 +1093,11 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
         .catch(() => { });
     };
     fetchStats();
+    const earlyTimer = window.setTimeout(fetchStats, 1500);
     const timer = window.setInterval(fetchStats, 5000);
     return () => {
       active = false;
+      window.clearTimeout(earlyTimer);
       window.clearInterval(timer);
     };
   }, [hlsUrl]);
@@ -3500,10 +3513,10 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
       maxKnownPos >= rawBaseDurationSec - 90 &&
       !isVideoElementEnded
     ) {
-      // Expand estimated duration smoothly in 15-min blocks so the scrubber never hits 00:00 while video is still playing
+      // Expand estimated duration smoothly in 5-min blocks so scrubber never jumps into fake 30-45 min steps
       return Math.max(
         rawBaseDurationSec,
-        Math.ceil((maxKnownPos + 600) / 900) * 900
+        Math.ceil((maxKnownPos + 240) / 300) * 300
       );
     }
     if (maxKnownPos >= rawBaseDurationSec - 1 && !isVideoElementEnded) {
@@ -3941,6 +3954,10 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
       displayTimeSec >= resolvedOutroStartSec &&
       watchedTicksInEpisodeRef.current >= 6
     ) {
+      if (mediaType === 'movie' && !hasReportedCreditsWatchedRef.current) {
+        hasReportedCreditsWatchedRef.current = true;
+        onCreditsReachedRef.current?.();
+      }
       if (!showNextEpisodePrompt) {
         setShowNextEpisodePrompt(true);
       }
@@ -4980,31 +4997,59 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
       const kc = e.keyCode || e.which;
       const k = e.key;
 
-      // Remote ArrowLeft / ArrowRight -> Instant Smart Seek during video playback when watching
-      const isSeekBtn =
-        activeTag === 'BUTTON' &&
-        Boolean(
-          (document.activeElement as HTMLElement | null)?.closest(
-            '[data-vod-seek-back-15="true"], [data-vod-seek-fwd-15="true"], [data-vod-seek-fwd-60="true"]'
-          )
+      // Remote / Keyboard ArrowLeft & ArrowRight -> Instant Smart Seek by default during playback.
+      // Only yields to OSD button focus navigation when user explicitly entered OSD nav mode
+      // (data-vod-osd-nav="true") with OSD visible and focus on a non-slider OSD button.
+      if (k === 'ArrowLeft' || k === 'ArrowRight') {
+        const activeEl = document.activeElement as HTMLElement | null;
+        const fullPlayerEl =
+          playerRootRef.current?.closest<HTMLElement>('[data-vod-full-player="true"]') ||
+          null;
+        const isTimelineSliderFocused = Boolean(
+          activeEl?.hasAttribute('data-vod-timeline-slider')
         );
+        const isOsdButtonFocused = Boolean(
+          activeEl &&
+            (fullPlayerEl
+              ? fullPlayerEl.contains(activeEl) && activeEl !== fullPlayerEl
+              : playerRootRef.current?.contains(activeEl)) &&
+            (activeEl.tagName === 'BUTTON' || activeEl.tagName === 'SELECT')
+        );
+        const isAnyOverlayOpen =
+          openMenuRef.current !== 'none' ||
+          Boolean(
+            fullPlayerEl?.querySelector(
+              '[data-vod-menu-popover="true"], [data-vod-sheet-open="true"], [data-episodes-drawer="true"], [data-fallback-source-picker="true"]'
+            )
+          );
+        const isOsdNavActive =
+          fullPlayerEl?.getAttribute('data-vod-osd-nav') === 'true';
+        const decision = resolveVodArrowKeyBehavior({
+          key: k,
+          isTextInputFocused:
+            activeTag === 'INPUT' || activeTag === 'TEXTAREA',
+          isAnyOverlayOpen,
+          isVodOsdVisible: isOsdVisibleRef.current,
+          isOsdNavActive,
+          isOsdButtonFocused,
+          isTimelineSliderFocused,
+        });
 
-      if (
-        (k === 'ArrowLeft' || k === 'ArrowRight') &&
-        (activeTag !== 'BUTTON' || isSeekBtn) &&
-        activeTag !== 'INPUT' &&
-        activeTag !== 'SELECT' &&
-        activeTag !== 'TEXTAREA' &&
-        openMenuRef.current === 'none'
-      ) {
-        e.preventDefault();
-        e.stopPropagation();
-        onHideOsd?.();
-        const dir = k === 'ArrowRight' ? 1 : -1;
-        if (!e.repeat) {
-          startSmartSeekHold(dir);
+        if (decision === 'seek') {
+          e.preventDefault();
+          e.stopPropagation();
+          if (!isTimelineSliderFocused) {
+            onHideOsd?.();
+            if (activeEl && activeEl !== document.body && activeEl.tagName === 'BUTTON') {
+              activeEl.blur();
+            }
+          }
+          const dir = k === 'ArrowRight' ? 1 : -1;
+          if (!e.repeat) {
+            startSmartSeekHold(dir);
+          }
+          return;
         }
-        return;
       }
 
       // Play button on LG webOS / Samsung Tizen / Sony / Philips / Android TV remotes (415, 250, MediaPlay)
@@ -5580,10 +5625,16 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
       });
     }
 
+    // Report ONLY real probed duration or verified episode hint to /remote (never fake 60-min / 2-hour fallback guesses!)
+    const remoteReportedDurationSec = hasVerifiedDuration
+      ? Math.floor(videoDurationSec)
+      : durationHintSec && durationHintSec > 60
+        ? Math.floor(durationHintSec)
+        : 0;
     const detail = {
       active: true,
       currentTime: Math.max(0, Math.floor(displayTimeSec || 0)),
-      duration: Math.max(0, Math.floor(effectiveDurationSec || 0)),
+      duration: Math.max(0, remoteReportedDurationSec),
       paused: Boolean(isPaused),
       muted,
       volume: Math.round(volume * 100) / 100,
@@ -5600,7 +5651,7 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
       skipIntroLabel: activeSkipSegment?.label || '',
     };
 
-    const metaKey = `${detail.paused}|${detail.muted}|${detail.volume}|${detail.isLoading}|${detail.activeAudioId}|${detail.activeSubId}|${detail.activeSubLabel}|${detail.subFontPx}|${detail.subOffsetSec}|${detail.hasSkipIntro}|${detail.audioTracks.length}|${detail.subtitleTracks.length}`;
+    const metaKey = `${detail.duration}|${detail.paused}|${detail.muted}|${detail.volume}|${detail.isLoading}|${detail.activeAudioId}|${detail.activeSubId}|${detail.activeSubLabel}|${detail.subFontPx}|${detail.subOffsetSec}|${detail.hasSkipIntro}|${detail.audioTracks.length}|${detail.subtitleTracks.length}`;
     const now = Date.now();
     if (metaKey !== lastRemoteSnapKeyRef.current || now - lastRemoteSnapAtRef.current >= 1400) {
       lastRemoteSnapKeyRef.current = metaKey;
@@ -5610,6 +5661,9 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
   }, [
     displayTimeSec,
     effectiveDurationSec,
+    hasVerifiedDuration,
+    videoDurationSec,
+    durationHintSec,
     isPaused,
     isAutoMuted,
     status,
@@ -6162,7 +6216,9 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
     };
   }, [hlsUrl, subtitleVttUrl, hasActiveSubtitle, subtitleLabel, onHideOsd]);
 
-  // Ensure that whenever the OSD is visible, a button on the OSD has focus so the white highlight is always visible and ready for Left/Right arrows
+  // Focus floating Skip Intro / Auto-Next button when visible, WITHOUT hijacking focus onto
+  // Play/OSD buttons on passive OSD wake (video start, mouse hover, pause) so ArrowLeft/ArrowRight
+  // always seek until the user explicitly enters OSD navigation with OK/Enter or ArrowDown.
   useEffect(() => {
     if (!isOsdVisible || openMenu !== 'none' || pendingSeekTargetSecRef.current !== null) return;
     const timer = window.setTimeout(() => {
@@ -6189,19 +6245,6 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
         } catch {
           autoNextBtn.focus();
         }
-        return;
-      }
-      const active = document.activeElement as HTMLElement | null;
-      const isAlreadyFocusedInside =
-        active &&
-        active !== document.body &&
-        (rootEl.contains(active) ||
-          Boolean(active.closest('[data-vod-top-back-btn="true"]')));
-      if (!isAlreadyFocusedInside && !isMobilePhone) {
-        const playBtn = rootEl.querySelector<HTMLButtonElement>(
-          '[data-vod-play-btn="true"]'
-        );
-        playBtn?.focus();
       }
     }, 30);
     return () => window.clearTimeout(timer);
@@ -6233,6 +6276,50 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
   const isNarrowPortraitMobile =
     isMobilePhone && !isLandscapeMobile && !isCustomFullscreen;
 
+  const isTouchDoubleTapEnabled =
+    isMobilePhone ||
+    isIpadTablet ||
+    (typeof window !== 'undefined' &&
+      ((typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0) ||
+        window.matchMedia?.('(pointer: coarse)').matches));
+
+  const stageContainerRef = useRef<HTMLDivElement | null>(null);
+  const lastStageTapRef = useRef<{
+    zone: StageTapZone | null;
+    atMs: number;
+    chainSide: 'left' | 'right' | null;
+    chainUntilMs: number;
+  }>({ zone: null, atMs: 0, chainSide: null, chainUntilMs: 0 });
+  const singleTapOsdTimerRef = useRef<number | null>(null);
+  const lastPinchAtMsRef = useRef<number>(0);
+  const doubleTapRippleTimerRef = useRef<number | null>(null);
+  const [doubleTapRipple, setDoubleTapRipple] = useState<{
+    side: 'left' | 'right';
+    totalSec: number;
+    pulseKey: number;
+  } | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (singleTapOsdTimerRef.current) {
+        window.clearTimeout(singleTapOsdTimerRef.current);
+      }
+      if (doubleTapRippleTimerRef.current) {
+        window.clearTimeout(doubleTapRippleTimerRef.current);
+      }
+    };
+  }, []);
+
+  const performStageOsdToggle = useCallback(() => {
+    if (openMenu !== 'none') {
+      setOpenMenu('none');
+    } else if ((isMobilePhone || isIpadTablet) && isOsdVisible && onHideOsd) {
+      onHideOsd();
+    } else {
+      onWakeOsd?.();
+    }
+  }, [openMenu, isMobilePhone, isIpadTablet, isOsdVisible, onHideOsd, onWakeOsd]);
+
   const handleStageTapToggleOsd = (e: React.MouseEvent) => {
     e.stopPropagation();
     const vid = videoRef.current;
@@ -6241,13 +6328,102 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
       vid.volume = 1;
       setIsAutoMuted(false);
     }
+
+    // Open menu always dismisses immediately on 1 tap anywhere
     if (openMenu !== 'none') {
+      if (singleTapOsdTimerRef.current) {
+        window.clearTimeout(singleTapOsdTimerRef.current);
+        singleTapOsdTimerRef.current = null;
+      }
       setOpenMenu('none');
-    } else if ((isMobilePhone || isIpadTablet) && isOsdVisible && onHideOsd) {
-      onHideOsd();
-    } else {
-      onWakeOsd?.();
+      return;
     }
+
+    if (!isTouchDoubleTapEnabled) {
+      performStageOsdToggle();
+      return;
+    }
+
+    const nowMs = Date.now();
+    // Ignore accidental tap immediately after a 2-finger pinch-to-zoom gesture
+    if (nowMs - lastPinchAtMsRef.current < 400) {
+      return;
+    }
+
+    const stageRect = (
+      stageContainerRef.current || (e.currentTarget as HTMLElement)
+    ).getBoundingClientRect();
+    const zone = resolveStageTapZone(e.clientX, stageRect.left, stageRect.width);
+    const prevTap = lastStageTapRef.current;
+    const decision = evaluateDoubleTapSeek({
+      zone,
+      nowMs,
+      lastTapZone: prevTap.zone,
+      lastTapAtMs: prevTap.atMs,
+      activeChainSide: prevTap.chainSide,
+      activeChainUntilMs: prevTap.chainUntilMs,
+      stepSec: 10,
+    });
+
+    if (decision.action === 'single_tap_osd') {
+      if (singleTapOsdTimerRef.current) {
+        window.clearTimeout(singleTapOsdTimerRef.current);
+        singleTapOsdTimerRef.current = null;
+      }
+      lastStageTapRef.current = {
+        zone: null,
+        atMs: 0,
+        chainSide: null,
+        chainUntilMs: 0,
+      };
+      performStageOsdToggle();
+      return;
+    }
+
+    if (decision.action === 'seek') {
+      if (singleTapOsdTimerRef.current) {
+        window.clearTimeout(singleTapOsdTimerRef.current);
+        singleTapOsdTimerRef.current = null;
+      }
+      lastStageTapRef.current = {
+        zone: decision.side,
+        atMs: nowMs,
+        chainSide: decision.side,
+        chainUntilMs: decision.nextChainUntilMs,
+      };
+      triggerSeek(decision.deltaSec);
+      setDoubleTapRipple((prev) => ({
+        side: decision.side,
+        totalSec:
+          prev && prev.side === decision.side
+            ? prev.totalSec + Math.abs(decision.deltaSec)
+            : Math.abs(decision.deltaSec),
+        pulseKey: nowMs,
+      }));
+      if (doubleTapRippleTimerRef.current) {
+        window.clearTimeout(doubleTapRippleTimerRef.current);
+      }
+      doubleTapRippleTimerRef.current = window.setTimeout(() => {
+        doubleTapRippleTimerRef.current = null;
+        setDoubleTapRipple(null);
+      }, 750);
+      return;
+    }
+
+    // First tap on left or right edge: wait briefly for a 2nd tap before toggling OSD
+    lastStageTapRef.current = {
+      zone: decision.zone,
+      atMs: decision.tapAtMs,
+      chainSide: null,
+      chainUntilMs: 0,
+    };
+    if (singleTapOsdTimerRef.current) {
+      window.clearTimeout(singleTapOsdTimerRef.current);
+    }
+    singleTapOsdTimerRef.current = window.setTimeout(() => {
+      singleTapOsdTimerRef.current = null;
+      performStageOsdToggle();
+    }, 260);
   };
 
   return (
@@ -6257,7 +6433,9 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
       className="relative z-10 w-full h-full bg-black flex flex-col select-none"
     >
       <div
+        ref={stageContainerRef}
         onClick={handleStageTapToggleOsd}
+        style={{ touchAction: 'manipulation' }}
         className="relative flex-1 w-full h-full bg-black flex items-center justify-center overflow-hidden"
       >
         <video
@@ -6277,6 +6455,11 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
           }
           onTouchStart={(e) => {
             if (e.touches.length === 2) {
+              if (singleTapOsdTimerRef.current) {
+                window.clearTimeout(singleTapOsdTimerRef.current);
+                singleTapOsdTimerRef.current = null;
+              }
+              lastPinchAtMsRef.current = Date.now();
               const dx = e.touches[0].clientX - e.touches[1].clientX;
               const dy = e.touches[0].clientY - e.touches[1].clientY;
               pinchStartDistRef.current = Math.hypot(dx, dy);
@@ -6728,7 +6911,7 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
             }
           }}
           onDoubleClick={() => {
-            if (!isMobilePhone) {
+            if (!isTouchDoubleTapEnabled) {
               handleToggleVodFullscreen();
             }
           }}
@@ -6751,6 +6934,32 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
           className={`absolute inset-0 z-15 w-full h-full pointer-events-none transition-opacity duration-300 ${isFrozenFrameVisible ? 'opacity-100' : 'opacity-0 pointer-events-none'
             } ${resolvedVideoFitClass}`}
         />
+        {/* YouTube / VLC-style Double-Tap Left/Right Seek Ripple Feedback (iPhone & iPad) */}
+        {doubleTapRipple && (
+          <div
+            key={`${doubleTapRipple.side}_${doubleTapRipple.pulseKey}`}
+            data-vod-double-tap-ripple={doubleTapRipple.side}
+            aria-hidden="true"
+            className={`pointer-events-none absolute inset-y-0 z-30 w-[38%] flex flex-col items-center justify-center gap-1.5 bg-white/[0.11] backdrop-blur-[2px] text-white transition-opacity duration-200 ${
+              doubleTapRipple.side === 'left'
+                ? 'left-0 rounded-r-[999px]'
+                : 'right-0 rounded-l-[999px]'
+            }`}
+          >
+            <div className="w-12 h-12 rounded-full bg-black/45 border border-white/20 flex items-center justify-center shadow-lg">
+              {doubleTapRipple.side === 'left' ? (
+                <RotateCcw className="w-6 h-6 text-[#E2BE74]" />
+              ) : (
+                <RotateCw className="w-6 h-6 text-[#E2BE74]" />
+              )}
+            </div>
+            <span className="text-sm sm:text-base font-bold tabular-nums drop-shadow-[0_2px_6px_rgba(0,0,0,0.85)]">
+              {doubleTapRipple.side === 'left'
+                ? `-${doubleTapRipple.totalSec}s`
+                : `+${doubleTapRipple.totalSec}s`}
+            </span>
+          </div>
+        )}
         {!isIosNativeFullscreen && (
           <style>{`
             video::-webkit-media-text-track-container,
@@ -7192,40 +7401,39 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
             isMobilePhone
               ? isCustomFullscreen && !isLandscapeMobile
                 ? {
+                  top: 'auto',
                   bottom: '12px',
-                  left: 'max(52px, calc(var(--safe-top, env(safe-area-inset-top, 0px)) + 12px))',
-                  right:
-                    'max(28px, calc(var(--safe-bottom, env(safe-area-inset-bottom, 0px)) + 12px))',
+                  left: 'calc(52px + var(--safe-top, 0px))',
+                  right: 'calc(28px + var(--safe-bottom, 0px))',
                 }
                 : isLandscapeMobile
                   ? {
-                    bottom:
-                      'max(10px, var(--safe-bottom, env(safe-area-inset-bottom, 0px)))',
-                    left: 'max(18px, var(--safe-left, env(safe-area-inset-left, 0px)))',
-                    right:
-                      'max(18px, var(--safe-right, env(safe-area-inset-right, 0px)))',
+                    top: 'auto',
+                    bottom: 'calc(10px + var(--safe-bottom, 0px))',
+                    left: 'calc(18px + var(--safe-left, 0px))',
+                    right: 'calc(18px + var(--safe-right, 0px))',
                   }
                   : {
-                    bottom:
-                      'max(8px, var(--safe-bottom, env(safe-area-inset-bottom, 0px)))',
-                    left: 'max(10px, var(--safe-left, env(safe-area-inset-left, 0px)))',
-                    right:
-                      'max(10px, var(--safe-right, env(safe-area-inset-right, 0px)))',
+                    top: 'auto',
+                    bottom: 'calc(8px + var(--safe-bottom, 0px))',
+                    left: 'calc(10px + var(--safe-left, 0px))',
+                    right: 'calc(10px + var(--safe-right, 0px))',
                   }
               : isIpadTablet
                 ? {
-                  bottom:
-                    'max(22px, calc(var(--safe-bottom, env(safe-area-inset-bottom, 0px)) + 12px))',
-                  left: 'max(16px, var(--safe-left, env(safe-area-inset-left, 0px)))',
-                  right:
-                    'max(16px, var(--safe-right, env(safe-area-inset-right, 0px)))',
+                  top: 'auto',
+                  bottom: 'calc(22px + var(--safe-bottom, 0px))',
+                  left: 'calc(16px + var(--safe-left, 0px))',
+                  right: 'calc(16px + var(--safe-right, 0px))',
                 }
-                : undefined
+                : {
+                  top: 'auto',
+                }
           }
           className={`absolute ${isMobilePhone
-            ? 'inset-x-2.5 rounded-[22px] px-3 py-2 gap-1.5'
+            ? 'inset-x-2.5 bottom-2.5 rounded-[22px] px-3 py-2 gap-1.5'
             : isIpadTablet
-              ? 'inset-x-4 rounded-[26px] px-4 py-3 gap-2.5'
+              ? 'inset-x-4 bottom-5 rounded-[26px] px-4 py-3 gap-2.5'
               : 'inset-x-2 sm:inset-x-8 bottom-2 sm:bottom-6 rounded-[26px] sm:rounded-[32px] px-3.5 sm:px-6 py-2.5 sm:py-4 gap-2 sm:gap-3.5'
             } z-30 overflow-visible apple-vod-liquid-dock flex flex-col transition-all duration-300 ${(isOsdVisible && status !== 'loading') || openMenu !== 'none'
               ? 'opacity-100 translate-y-0 pointer-events-auto visible'

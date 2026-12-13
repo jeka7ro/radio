@@ -507,7 +507,6 @@ export const RemoteCatalogBrowser: React.FC<RemoteCatalogBrowserProps> = ({
               )}
               <span>{metaInfo.title}</span>
             </h2>
-            <p className="text-xs text-white/55 truncate">{metaInfo.subtitle}</p>
           </div>
           <button
             type="button"

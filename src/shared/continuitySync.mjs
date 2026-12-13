@@ -429,3 +429,272 @@ export function dedupeAndMergeSavedLists(lists) {
   }
   return merged.slice(0, 300);
 }
+
+const DEFAULT_P1_RADIO_SEED_IDS = new Set([
+  '96253329-0601-11e8-ae97-52543be04c81',
+  'fav-radio-kissfm-ro',
+  'fav-radio-zu-ro',
+  'fav-radio-europafm-ro',
+  'fav-radio-magicfm-ro',
+  'fav-radio-digifm-ro',
+  'fav-radio-virgin-ro',
+  'fav-radio-profm-ro',
+  'fav-radio-rockfm-ro',
+  'fav-radio-rmc-it',
+  'fav-radio-europaplus-ru',
+]);
+
+export function getRadioStationSyncKey(station) {
+  if (!station || typeof station !== 'object') return '';
+  const uuid = String(station.stationuuid || '').trim().toLowerCase();
+  if (uuid) return `id:${uuid}`;
+  const rawUrl = String(station.url_resolved || station.url || '')
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//, '')
+    .replace(/\/+$/, '');
+  if (rawUrl) return `url:${rawUrl}`;
+  const name = String(station.name || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  return name ? `name:${name}` : '';
+}
+
+export function isDefaultOnlyRadioFavoriteList(stations) {
+  if (!Array.isArray(stations) || stations.length === 0) return true;
+  return stations.every((st) => {
+    const id = String(st?.stationuuid || '').trim();
+    return Boolean(id) && DEFAULT_P1_RADIO_SEED_IDS.has(id);
+  });
+}
+
+function normalizeRemovedMap(raw) {
+  const out = {};
+  if (!raw || typeof raw !== 'object') return out;
+  for (const [k, v] of Object.entries(raw)) {
+    const ts = Number(v) || 0;
+    if (k && ts > 0) out[String(k)] = ts;
+  }
+  return out;
+}
+
+function mergeRemovedMaps(a, b) {
+  const out = normalizeRemovedMap(a);
+  const bNorm = normalizeRemovedMap(b);
+  for (const [k, ts] of Object.entries(bNorm)) {
+    if (!out[k] || ts > out[k]) out[k] = ts;
+  }
+  // Cap tombstones to newest 400 entries so payload stays tiny
+  const entries = Object.entries(out);
+  if (entries.length > 400) {
+    entries.sort((x, y) => y[1] - x[1]);
+    return Object.fromEntries(entries.slice(0, 400));
+  }
+  return out;
+}
+
+/**
+ * Anti-wipe, tombstone-aware merge for per-profile Radio Favorites.
+ *
+ * Guarantees:
+ *   1. A fresh device's default seed (`isDefaultSeed: true` or `updatedAt <= 0` or pure 11-default list
+ *      without explicit removals) can NEVER wipe a user's curated custom stations.
+ *   2. Auto-recovery: if cloud was previously overwritten by the 11-default seed (`isDefaultOnly`),
+ *      ANY device holding real user-added custom stations automatically rescues them even if its
+ *      local timestamp is older than the accidental default overwrite!
+ *   3. Multi-device additions union cleanly; explicit unfavorite removals persist via `removedMap`.
+ */
+export function mergeRadioFavoritesPayload(current, incoming) {
+  const curStations = Array.isArray(current?.stations) ? current.stations : [];
+  const incStations = Array.isArray(incoming?.stations) ? incoming.stations : [];
+  const curTs = Number(current?.updatedAt) || 0;
+  const incTs = Number(incoming?.updatedAt) || 0;
+  const curIsSeed = Boolean(current?.isDefaultSeed) || (curTs <= 1000 && isDefaultOnlyRadioFavoriteList(curStations));
+  const incIsSeed = Boolean(incoming?.isDefaultSeed) || incTs <= 0;
+  const curRemoved = normalizeRemovedMap(current?.removedMap);
+  const incRemoved = normalizeRemovedMap(incoming?.removedMap);
+  const mergedRemoved = mergeRemovedMaps(curRemoved, incRemoved);
+
+  // 1. Fresh/seed incoming payload NEVER overwrites an existing non-empty state
+  if (incIsSeed && curStations.length > 0) {
+    return {
+      updatedAt: curTs,
+      stations: curStations.slice(0, 300),
+      ...(Object.keys(mergedRemoved).length > 0 ? { removedMap: mergedRemoved } : {}),
+    };
+  }
+
+  const curDefaultOnly = isDefaultOnlyRadioFavoriteList(curStations);
+  const incDefaultOnly = isDefaultOnlyRadioFavoriteList(incStations);
+
+  // 2. Existing list has custom user stations; incoming is pure default-only without explicit deletions -> BLOCK WIPE!
+  if (!curDefaultOnly && incDefaultOnly && Object.keys(incRemoved).length === 0) {
+    return {
+      updatedAt: curTs,
+      stations: curStations.slice(0, 300),
+      ...(Object.keys(mergedRemoved).length > 0 ? { removedMap: mergedRemoved } : {}),
+    };
+  }
+
+  // 3. Auto-recovery: cloud was wiped to default-only while incoming device holds real custom stations -> RESCUE!
+  if (curDefaultOnly && !incDefaultOnly) {
+    const rescuedTs = Math.max(incTs, curTs + 1, Date.now());
+    const rescuedRemoved = { ...incRemoved };
+    const seen = new Set();
+    const out = [];
+    for (const st of incStations) {
+      const key = getRadioStationSyncKey(st);
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      out.push(st);
+    }
+    return {
+      updatedAt: rescuedTs,
+      stations: out.slice(0, 300),
+      ...(Object.keys(rescuedRemoved).length > 0 ? { removedMap: rescuedRemoved } : {}),
+    };
+  }
+
+  // 4. Both empty or seed -> accept whichever is newer
+  if (curStations.length === 0) {
+    return {
+      updatedAt: incTs,
+      stations: incStations.slice(0, 300),
+      ...(Object.keys(mergedRemoved).length > 0 ? { removedMap: mergedRemoved } : {}),
+    };
+  }
+  if (incStations.length === 0 && Object.keys(incRemoved).length === 0) {
+    return {
+      updatedAt: curTs,
+      stations: curStations.slice(0, 300),
+      ...(Object.keys(mergedRemoved).length > 0 ? { removedMap: mergedRemoved } : {}),
+    };
+  }
+
+  // 5. Tombstone-aware union merge: order of newer side first, preserving additions from older side
+  //    unless explicitly deleted in `mergedRemoved`.
+  const incomingIsNewer = incTs >= curTs;
+  const primaryList = incomingIsNewer ? incStations : curStations;
+  const secondaryList = incomingIsNewer ? curStations : incStations;
+  const primaryTs = incomingIsNewer ? incTs : curTs;
+  const secondaryTs = incomingIsNewer ? curTs : incTs;
+
+  const seen = new Set();
+  const merged = [];
+  for (const st of primaryList) {
+    const key = getRadioStationSyncKey(st);
+    if (!key || seen.has(key)) continue;
+    const delTs = mergedRemoved[key] || 0;
+    if (delTs > 0 && primaryTs <= delTs) continue;
+    seen.add(key);
+    merged.push(st);
+  }
+  for (const st of secondaryList) {
+    const key = getRadioStationSyncKey(st);
+    if (!key || seen.has(key)) continue;
+    const delTs = mergedRemoved[key] || 0;
+    if (delTs > 0 && secondaryTs <= delTs) continue;
+    // If primary had explicit removals (same-device removal), respect primary's deletion tombstone above
+    seen.add(key);
+    merged.push(st);
+  }
+
+  // Clear tombstone for any station explicitly re-added on the newer side
+  for (const st of primaryList) {
+    const key = getRadioStationSyncKey(st);
+    if (key && mergedRemoved[key] && primaryTs > mergedRemoved[key]) {
+      delete mergedRemoved[key];
+    }
+  }
+
+  return {
+    updatedAt: Math.max(curTs, incTs),
+    stations: merged.slice(0, 300),
+    ...(Object.keys(mergedRemoved).length > 0 ? { removedMap: mergedRemoved } : {}),
+    ...(curIsSeed && incIsSeed ? { isDefaultSeed: true } : {}),
+  };
+}
+
+export function getTvChannelSyncKey(ch) {
+  if (!ch || typeof ch !== 'object') return '';
+  const id = String(ch.id || '').trim();
+  if (id) return `id:${id}`;
+  const url = String(ch.url || '').trim().toLowerCase();
+  if (url) return `url:${url}`;
+  const name = String(ch.name || '').trim().toLowerCase();
+  return name ? `name:${name}` : '';
+}
+
+/**
+ * Anti-wipe, tombstone-aware merge for per-profile TV Channel Favorites.
+ * Prevents fresh/uninitialized devices (`isDefaultSeed: true` or `updatedAt <= 0`) from wiping
+ * cloud TV favorites while merging additions and respecting explicit removals across devices.
+ */
+export function mergeTvChannelFavoritesPayload(current, incoming) {
+  const curChannels = Array.isArray(current?.channels) ? current.channels : [];
+  const incChannels = Array.isArray(incoming?.channels) ? incoming.channels : [];
+  const curTs = Number(current?.updatedAt) || 0;
+  const incTs = Number(incoming?.updatedAt) || 0;
+  const incIsSeed = Boolean(incoming?.isDefaultSeed) || incTs <= 0;
+  const curRemoved = normalizeRemovedMap(current?.removedMap);
+  const incRemoved = normalizeRemovedMap(incoming?.removedMap);
+  const mergedRemoved = mergeRemovedMaps(curRemoved, incRemoved);
+
+  if (incIsSeed && curChannels.length > 0) {
+    return {
+      updatedAt: curTs,
+      channels: curChannels.slice(0, 400),
+      ...(Object.keys(mergedRemoved).length > 0 ? { removedMap: mergedRemoved } : {}),
+    };
+  }
+  if (curChannels.length === 0) {
+    return {
+      updatedAt: incTs,
+      channels: incChannels.slice(0, 400),
+      ...(Object.keys(mergedRemoved).length > 0 ? { removedMap: mergedRemoved } : {}),
+    };
+  }
+  if (incChannels.length === 0 && Object.keys(incRemoved).length === 0) {
+    return {
+      updatedAt: curTs,
+      channels: curChannels.slice(0, 400),
+      ...(Object.keys(mergedRemoved).length > 0 ? { removedMap: mergedRemoved } : {}),
+    };
+  }
+
+  const incomingIsNewer = incTs >= curTs;
+  const primaryList = incomingIsNewer ? incChannels : curChannels;
+  const secondaryList = incomingIsNewer ? curChannels : incChannels;
+  const primaryTs = incomingIsNewer ? incTs : curTs;
+  const secondaryTs = incomingIsNewer ? curTs : incTs;
+
+  const seen = new Set();
+  const merged = [];
+  for (const ch of primaryList) {
+    const key = getTvChannelSyncKey(ch);
+    if (!key || seen.has(key)) continue;
+    const delTs = mergedRemoved[key] || 0;
+    if (delTs > 0 && primaryTs <= delTs) continue;
+    seen.add(key);
+    merged.push(ch);
+  }
+  for (const ch of secondaryList) {
+    const key = getTvChannelSyncKey(ch);
+    if (!key || seen.has(key)) continue;
+    const delTs = mergedRemoved[key] || 0;
+    if (delTs > 0 && secondaryTs <= delTs) continue;
+    seen.add(key);
+    merged.push(ch);
+  }
+
+  for (const ch of primaryList) {
+    const key = getTvChannelSyncKey(ch);
+    if (key && mergedRemoved[key] && primaryTs > mergedRemoved[key]) {
+      delete mergedRemoved[key];
+    }
+  }
+
+  return {
+    updatedAt: Math.max(curTs, incTs),
+    channels: merged.slice(0, 400),
+    ...(Object.keys(mergedRemoved).length > 0 ? { removedMap: mergedRemoved } : {}),
+  };
+}

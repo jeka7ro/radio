@@ -29,6 +29,7 @@ import type {
   RemoteVodState,
 } from '../../utils/remoteControlProtocol';
 import { formatRemoteTime } from '../../utils/remoteControlProtocol';
+import { formatRemoteVodEpisodeLabel } from '../../utils/vodSeekHelpers';
 import type { RadioTrackDisplayInfo } from '../../utils/appleControlCenterHelpers';
 import { isSameRadioStation } from '../../utils/radioStationMatch';
 
@@ -170,7 +171,7 @@ export const RemoteFullPlayerModal: React.FC<RemoteFullPlayerModalProps> = ({
 
   const heroSubtitle = activeVod
     ? activeVod.type === 'series' && activeVod.season && activeVod.episode
-      ? `Sezonul ${activeVod.season} · Episodul ${activeVod.episode}`
+      ? formatRemoteVodEpisodeLabel(activeVod.season, activeVod.episode)
       : activeVod.year || 'Film'
     : activeRadioInfo
       ? activeRadioInfo.artist
@@ -302,7 +303,7 @@ export const RemoteFullPlayerModal: React.FC<RemoteFullPlayerModalProps> = ({
             <button
               type="button"
               onClick={onOpenAudioZones}
-              aria-label="Surse Audio și Boxe"
+              aria-label="Surse Audio"
               title="Surse Audio"
               style={{ touchAction: 'manipulation' }}
               className="w-11 h-11 rounded-full bg-white/[0.08] hover:bg-white/[0.16] active:scale-95 border border-white/[0.1] text-[#E2BE74] flex items-center justify-center backdrop-blur-xl transition cursor-pointer"

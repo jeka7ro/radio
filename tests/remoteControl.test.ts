@@ -6,6 +6,8 @@ import {
   pruneStaleRemoteDevices,
   pickDefaultTargetDevice,
   resolveStrictTargetDevice,
+  resolveAutoActiveTargetDevice,
+  isRemoteDeviceActivelyPlaying,
   shouldAcceptRemoteCommand,
   computeRemoteDeviceStateSignature,
   summarizeRemoteProfiles,
@@ -596,6 +598,120 @@ describe('RemoteControlHub (Multi-Profile Isolation & Command Queue)', () => {
 
     // Only when unpinned (empty string) does it fall back to default priority
     assert.equal(resolveStrictTargetDevice(homeTvOnly, '')?.deviceId, 'dev_lg_home');
+  });
+
+  it('resolveAutoActiveTargetDevice always selects first actively playing source on LAN while preserving Office Cloud safety', () => {
+    const now = 1_700_000_000_000;
+    const idleTv: RemoteDeviceState = {
+      deviceId: 'dev_lg_home',
+      deviceName: 'LG Smart TV',
+      deviceType: 'tv',
+      profileId: 'p1',
+      profileName: 'JEKA',
+      updatedAt: now,
+      mode: 'idle',
+    };
+    const playingTv: RemoteDeviceState = {
+      ...idleTv,
+      mode: 'live_tv',
+      liveTv: {
+        id: 'ch_1',
+        name: 'Пятница! HD',
+        url: 'http://stream.local/ch1.m3u8',
+      },
+    };
+    const playingMacRadio: RemoteDeviceState = {
+      deviceId: 'dev_mac',
+      deviceName: 'Mac / Laptop',
+      deviceType: 'desktop',
+      profileId: 'p1',
+      profileName: 'JEKA',
+      updatedAt: now,
+      mode: 'radio',
+      radio: {
+        stationuuid: 'rmc-hits',
+        name: 'RMC Hits',
+        paused: false,
+      },
+    };
+    const pausedMacRadio: RemoteDeviceState = {
+      ...playingMacRadio,
+      radio: {
+        stationuuid: 'rmc-hits',
+        name: 'RMC Hits',
+        paused: true,
+      },
+    };
+    const idleMac: RemoteDeviceState = {
+      deviceId: 'dev_mac',
+      deviceName: 'Mac / Laptop',
+      deviceType: 'desktop',
+      profileId: 'p1',
+      profileName: 'JEKA',
+      updatedAt: now,
+      mode: 'idle',
+    };
+
+    assert.equal(isRemoteDeviceActivelyPlaying(idleTv), false);
+    assert.equal(isRemoteDeviceActivelyPlaying(playingTv), true);
+    assert.equal(isRemoteDeviceActivelyPlaying(playingMacRadio), true);
+    assert.equal(isRemoteDeviceActivelyPlaying(pausedMacRadio), false);
+
+    // 1. Actively playing Laptop beats idle LG Smart TV automatically!
+    assert.equal(
+      pickDefaultTargetDevice([idleTv, playingMacRadio])?.deviceId,
+      'dev_mac'
+    );
+
+    // 2. Stale OFFLINE localStorage pin on Home LAN immediately recovers to playing LG TV (never blank!)
+    assert.equal(
+      resolveAutoActiveTargetDevice([playingTv], {
+        pinnedDeviceId: 'dev_closed_mac_tab',
+        isSessionExplicitPin: false,
+        isHomeLan: true,
+      })?.deviceId,
+      'dev_lg_home'
+    );
+
+    // 3. Stale IDLE localStorage pin on Home LAN immediately switches to first actively playing source
+    assert.equal(
+      resolveAutoActiveTargetDevice([idleMac, playingTv], {
+        pinnedDeviceId: 'dev_mac',
+        isSessionExplicitPin: false,
+        isHomeLan: true,
+      })?.deviceId,
+      'dev_lg_home'
+    );
+
+    // 4. Explicit in-session user click on idle Mac stays honored while Mac is online
+    assert.equal(
+      resolveAutoActiveTargetDevice([idleMac, playingTv], {
+        pinnedDeviceId: 'dev_mac',
+        isSessionExplicitPin: true,
+        isHomeLan: true,
+      })?.deviceId,
+      'dev_mac'
+    );
+
+    // 5. Safety guard on Cloud (Office): offline pinned Office Mac NEVER hijacks Home LG Smart TV!
+    assert.equal(
+      resolveAutoActiveTargetDevice([playingTv], {
+        pinnedDeviceId: 'dev_mac_office',
+        isSessionExplicitPin: false,
+        isHomeLan: false,
+      }),
+      null
+    );
+
+    // 6. Safety guard on Cloud (Office): idle pinned Office Mac NEVER auto-jumps to Home LG Smart TV!
+    assert.equal(
+      resolveAutoActiveTargetDevice([idleMac, playingTv], {
+        pinnedDeviceId: 'dev_mac',
+        isSessionExplicitPin: false,
+        isHomeLan: false,
+      })?.deviceId,
+      'dev_mac'
+    );
   });
 
   it('surfaces artist portrait avatar alongside song cover in Radio display info', () => {
