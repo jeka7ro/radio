@@ -289,10 +289,10 @@ FastFileStream.prototype.destroy = function (err) {
 function maxRequestsForWire(wire) {
   const spd = wire.downloadSpeed();
   if (spd >= 4 * 1024 * 1024) return MAX_REQUESTS_FAST; // >= 4 MB/s -> 64 blocks (1 MB)
-  if (spd >= 1536 * 1024) return 40; // >= 1.5 MB/s -> 40 blocks (640 KB)
-  if (spd >= 512 * 1024) return 24; // >= 512 KB/s -> 24 blocks (384 KB)
-  if (spd >= 128 * 1024) return 14;
-  return MIN_REQUESTS;
+  if (spd >= 1536 * 1024) return 44; // >= 1.5 MB/s -> 44 blocks (704 KB)
+  if (spd >= 512 * 1024) return 28; // >= 512 KB/s -> 28 blocks (448 KB)
+  if (spd >= 128 * 1024) return 18; // >= 128 KB/s -> 18 blocks (288 KB)
+  return 16; // Keep slow/warming peers lean so they don't hoard critical playhead blocks
 }
 
 function fastTorrentStream(link, opts, cb) {

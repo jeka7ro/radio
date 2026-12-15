@@ -143,6 +143,7 @@ export const SmartTvDrawersAndModals: React.FC<any> = ({
   setActiveSubLabel,
   setActiveSubCues,
   setUseManualOnlineSub,
+  onApplyManualSubtitle,
 }) => {
   const modalBackTouchRef = React.useRef<{ x: number; y: number } | null>(null);
   const lastModalBackAtRef = React.useRef<number>(0);
@@ -1519,9 +1520,13 @@ export const SmartTvDrawersAndModals: React.FC<any> = ({
                           onClick={() => {
                             updateTvSetting('defaultSubLang', opt.id);
                             if (opt.id === 'off') {
-                              setActiveSubVttUrl(null);
-                              setActiveSubLabel('');
-                              setActiveSubCues([]);
+                              if (activeVodItem && typeof handleQuickSubLangSwitch === 'function') {
+                                void handleQuickSubLangSwitch('off');
+                              } else {
+                                setActiveSubVttUrl(null);
+                                setActiveSubLabel('');
+                                setActiveSubCues([]);
+                              }
                             } else {
                               setPreferredSubLang(opt.id);
                               if (activeVodItem) {
@@ -2453,7 +2458,11 @@ export const SmartTvDrawersAndModals: React.FC<any> = ({
         initialSeason={selectedSeason}
         initialEpisode={selectedEpisode}
         initialLangFilter={preferredSubLang}
-        onApplySubtitle={({ vttBlobUrl, label, cues }) => {
+        onApplySubtitle={({ vttBlobUrl, label, langCode2, cues }) => {
+          if (typeof onApplyManualSubtitle === 'function') {
+            onApplyManualSubtitle({ vttBlobUrl, label, langCode2, cues });
+            return;
+          }
           if (typeof setUseManualOnlineSub === 'function') {
             setUseManualOnlineSub(true);
           }

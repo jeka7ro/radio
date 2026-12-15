@@ -23,7 +23,12 @@ import {
   hasHealthyPlayableFileListTorrent,
   selectBestTorrentCandidatePool,
   evaluateStreamStartupWatchdog,
+  shouldPreferFast1080DefaultTorrent,
 } from '../services/vodSourceResolver.ts';
+import {
+  parseMkvChaptersForSkip,
+  type ParsedMkvChaptersSkip,
+} from '../utils/vodSeekHelpers.ts';
 
 const EXPLICIT_FFMPEG_PATH = (process.env.FILMIO_FFMPEG_PATH || '').trim();
 const SYSTEM_FFMPEG_PATH = EXPLICIT_FFMPEG_PATH || '/usr/bin/ffmpeg';
@@ -60,6 +65,45 @@ const LINUX_VAAPI_AVAILABLE: boolean = (() => {
     const ok = probe.status === 0;
     if (ok) {
       console.log('[HardwareAccel] Intel VA-API (/dev/dri/renderD128) h264_vaapi READY');
+    }
+    return ok;
+  } catch {
+    return false;
+  }
+})();
+
+const LINUX_VAAPI_LOW_POWER: boolean = (() => {
+  if (!LINUX_VAAPI_AVAILABLE) return false;
+  try {
+    const probe = spawnSync(
+      SYSTEM_FFMPEG_PATH,
+      [
+        '-hide_banner',
+        '-loglevel',
+        'error',
+        '-vaapi_device',
+        VAAPI_DEVICE_PATH,
+        '-f',
+        'lavfi',
+        '-i',
+        'color=black:s=128x128:d=0.04',
+        '-vf',
+        'format=nv12,hwupload',
+        '-c:v',
+        'h264_vaapi',
+        '-low_power',
+        '1',
+        '-bf',
+        '0',
+        '-f',
+        'null',
+        '-',
+      ],
+      { timeout: 6000, stdio: 'ignore' }
+    );
+    const ok = probe.status === 0;
+    if (ok) {
+      console.log('[HardwareAccel] Intel VA-API VDENC low_power=1 READY');
     }
     return ok;
   } catch {
@@ -210,6 +254,7 @@ interface ActiveTorrentEngine {
         label: string;
       }>;
       subtitleTracks?: EmbeddedSubtitleTrack[];
+      chapters?: ParsedMkvChaptersSkip;
     }
   >;
 }
@@ -3034,6 +3079,7 @@ async function probeTorrentVideoFile(
     label: string;
   }>;
   subtitleTracks?: EmbeddedSubtitleTrack[];
+  chapters?: ParsedMkvChaptersSkip;
 }> {
   const cached = entry.probeCache.get(fileIdx);
   if (cached) return cached;
@@ -3068,6 +3114,7 @@ async function probeTorrentVideoFile(
       label: string;
     }>;
     subtitleTracks?: EmbeddedSubtitleTrack[];
+    chapters?: ParsedMkvChaptersSkip;
   }>((resolve) => {
     const ff = spawn(RESOLVED_FFMPEG_BIN, [
       '-hide_banner',
@@ -3282,7 +3329,17 @@ async function probeTorrentVideoFile(
         subOrder++;
       }
 
-      const result = { durationSec, videoCodec, audioTracks, subtitleTracks };
+      const parsedChapters = parseMkvChaptersForSkip(stderr);
+      const hasChapters =
+        parsedChapters.skipSegments.length > 0 ||
+        parsedChapters.outroStartSec !== null;
+      const result = {
+        durationSec,
+        videoCodec,
+        audioTracks,
+        subtitleTracks,
+        ...(hasChapters ? { chapters: parsedChapters } : {}),
+      };
       if (videoMatch && durationSec > 0) {
         entry.probeCache.set(fileIdx, result);
       }
@@ -4308,7 +4365,13 @@ export async function handleFileListRequest(
         }
       }
       const requestedFileIdx = parsedUrl.searchParams.get('fileIdx');
-      const preferMax1080 = parsedUrl.searchParams.get('maxQ') === '1080';
+      const isSmartTvResolveUa = isSmartTvUserAgent(
+        String(req.headers['user-agent'] || '')
+      );
+      const preferMax1080 = shouldPreferFast1080DefaultTorrent({
+        maxQParam: parsedUrl.searchParams.get('maxQ'),
+        isSmartTvUa: isSmartTvResolveUa,
+      });
 
       let matchingTorrents: FileListTorrentCard[] = [];
       let torrentioTorrents: FileListTorrentCard[] = [];
@@ -4876,6 +4939,7 @@ export async function handleFileListRequest(
           audioNames: probe.audioTracks.map((a) => a.label),
           audioTracks: probe.audioTracks,
           subtitleTracks: (probe.subtitleTracks || []).filter((t) => t.isText),
+          ...(probe.chapters ? { chapters: probe.chapters } : {}),
         })
       );
     } catch (err) {
@@ -5171,6 +5235,7 @@ export async function handleFileListRequest(
           platform: process.platform,
           vaapiAvailable: LINUX_VAAPI_AVAILABLE,
           vaapiDevicePath: VAAPI_DEVICE_PATH,
+          vaapiLowPower: LINUX_VAAPI_LOW_POWER,
         },
         output: { format: 'fmp4' },
       });
@@ -5576,6 +5641,7 @@ export async function handleFileListRequest(
             platform: process.platform,
             vaapiAvailable: LINUX_VAAPI_AVAILABLE,
             vaapiDevicePath: VAAPI_DEVICE_PATH,
+            vaapiLowPower: LINUX_VAAPI_LOW_POWER,
           },
           output: {
             format: 'hls',

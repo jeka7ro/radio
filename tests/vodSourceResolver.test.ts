@@ -14,6 +14,7 @@ import {
   hasHealthyPlayableFileListTorrent,
   selectBestTorrentCandidatePool,
   evaluateStreamStartupWatchdog,
+  shouldPreferFast1080DefaultTorrent,
   type TorrentFailoverState,
 } from '../src/services/vodSourceResolver.ts';
 
@@ -527,5 +528,28 @@ test('evaluateStreamStartupWatchdog aborts dead 0-peer streams at 12s but protec
       downloadSpeedBps: 500 * 1024,
     }),
     'abort'
+  );
+});
+
+test('shouldPreferFast1080DefaultTorrent matches LG Smart TV 1080p cap so TV picks zero-CPU 1080p H.264 instead of downscaling 52GB 4K HEVC', () => {
+  // Smart TV client without explicit maxQ=4k -> MUST prefer 1080p H.264 (matches capTo1080p in /stream!)
+  assert.equal(
+    shouldPreferFast1080DefaultTorrent({ maxQParam: '', isSmartTvUa: true }),
+    true
+  );
+  // Explicit maxQ=1080 on any device -> prefer 1080p H.264
+  assert.equal(
+    shouldPreferFast1080DefaultTorrent({ maxQParam: '1080', isSmartTvUa: false }),
+    true
+  );
+  // Explicit maxQ=4k overrides TV default
+  assert.equal(
+    shouldPreferFast1080DefaultTorrent({ maxQParam: '4k', isSmartTvUa: true }),
+    false
+  );
+  // Desktop Chrome/Safari requesting native 4K -> keeps 4K default
+  assert.equal(
+    shouldPreferFast1080DefaultTorrent({ maxQParam: '', isSmartTvUa: false }),
+    false
   );
 });

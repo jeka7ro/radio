@@ -39,6 +39,26 @@ export function compactProgressItem(item) {
   delete clean.writer;
   delete clean.awards;
   delete clean.behaviorHints;
+  // Strip stale progress-only fields that belong on the outer watch-progress entry, never nested inside item
+  delete clean.season;
+  delete clean.episode;
+  delete clean.currentTime;
+  delete clean.duration;
+  delete clean.updatedAt;
+  delete clean.watched;
+  delete clean.isWatched;
+  delete clean.episodeProgressMap;
+  // Auto-scrub poisoned 'By the Way' (Кстати's English title) that leaked onto other shows via stale detailedMeta
+  if (
+    typeof clean.nameOriginal === 'string' &&
+    /^by\s+the\s+way$/i.test(clean.nameOriginal.trim()) &&
+    clean.id !== 'tt27998787' &&
+    clean.imdbId !== 'tt27998787' &&
+    String(clean.kpId || '') !== '5318639' &&
+    !/кстати/i.test(String(clean.name || ''))
+  ) {
+    delete clean.nameOriginal;
+  }
   if (typeof clean.description === 'string' && clean.description.length > 320) {
     clean.description = clean.description.slice(0, 320);
   }
@@ -77,13 +97,28 @@ export function areVodItemsSame(a, b) {
     return aKp === bKp;
   }
 
-  const aTitles = [a.name, a.title, a.nameOriginal]
+  const aPrimary = [a.name, a.title]
     .filter(Boolean)
-    .map((s) => String(s).toLowerCase().trim());
-  const bTitles = [b.name, b.title, b.nameOriginal]
+    .map((s) => String(s).toLowerCase().trim())
+    .filter((s) => s.length > 2);
+  const bPrimary = [b.name, b.title]
     .filter(Boolean)
-    .map((s) => String(s).toLowerCase().trim());
-  if (aTitles.some((t1) => bTitles.some((t2) => t1 === t2 && t1.length > 2))) {
+    .map((s) => String(s).toLowerCase().trim())
+    .filter((s) => s.length > 2);
+  const aOrig = a.nameOriginal ? String(a.nameOriginal).toLowerCase().trim() : '';
+  const bOrig = b.nameOriginal ? String(b.nameOriginal).toLowerCase().trim() : '';
+
+  // Direct primary title match (e.g. same show title across KP & IMDb cards)
+  if (aPrimary.some((t1) => bPrimary.includes(t1))) {
+    return true;
+  }
+  // Cross-language match: primary name on one card equals nameOriginal on the other
+  // (e.g. RU "Полярный" with nameOriginal "The Territory" vs EN "The Territory").
+  // NEVER merge two shows solely because both happen to share a poisoned nameOriginal when their primary names differ!
+  if (aOrig.length > 2 && bPrimary.includes(aOrig)) {
+    return true;
+  }
+  if (bOrig.length > 2 && aPrimary.includes(bOrig)) {
     return true;
   }
 
@@ -216,13 +251,12 @@ export function mergeTwoProgressEntries(base, incoming) {
   const primaryCur = primary?.currentTime || 0;
   const secondaryCur = secondary?.currentTime || 0;
   const strictlyNewer = Math.abs(incTime - baseTime) > 1500;
+  // Never copy secondary's timestamp onto a DIFFERENT episode (e.g. finished S4:E7 1406s -> newly started S4:E8 0s)
   const targetCurrentTime = strictlyNewer
     ? primaryCur
     : sameEp
       ? Math.max(primaryCur, secondaryCur)
-      : primaryCur <= 10 && secondaryCur > 10
-        ? secondaryCur
-        : primaryCur;
+      : primaryCur;
 
   const primaryDur = Number(primary?.duration) || 0;
   const secondaryDur = Number(secondary?.duration) || 0;

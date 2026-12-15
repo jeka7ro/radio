@@ -302,3 +302,38 @@ test('Uncached MP4/M4V/MOV at startSec=0 uses HTTP range server so FFmpeg can se
   assert.equal(mp4Seek.ffArgs[mp4Seek.ffArgs.indexOf('-ss') + 1], '320');
   assert.ok(mp4Seek.ffArgs.includes('http://127.0.0.1:45555/raw?id=-1&fileIdx=0'));
 });
+
+test('QNAP Intel VA-API enables -low_power 1 -bf 0 (VDENC fast path >1.5x realtime) and falls back cleanly to -bf 0 when lowPower unavailable', () => {
+  const lpPlan = planMediaTranscode({
+    fileName: 'The.Murder.of.JonBenet.Ramsey.S01E01.2160p.NF.WEB-DL.H.265-XEBEC.mkv',
+    fileLength: 17_000_000_000,
+    startSec: 1502,
+    audioIdx: 0,
+    hasExplicitAudioParam: false,
+    wantOrigAudio: true,
+    capTo1080p: true,
+    forceVideoTranscode: false,
+    rangeUrl: 'http://127.0.0.1:39485/raw?id=985653&fileIdx=0',
+    host: { ...QNAP_HOST, vaapiLowPower: true },
+    output: { format: 'fmp4' },
+  });
+  assert.equal(lpPlan.useVaapi, true);
+  assert.equal(lpPlan.ffArgs[lpPlan.ffArgs.indexOf('-low_power') + 1], '1');
+  assert.equal(lpPlan.ffArgs[lpPlan.ffArgs.indexOf('-bf') + 1], '0');
+
+  const noLpPlan = planMediaTranscode({
+    fileName: 'The.Murder.of.JonBenet.Ramsey.S01E01.2160p.NF.WEB-DL.H.265-XEBEC.mkv',
+    fileLength: 17_000_000_000,
+    startSec: 0,
+    audioIdx: 0,
+    hasExplicitAudioParam: false,
+    wantOrigAudio: true,
+    capTo1080p: true,
+    forceVideoTranscode: false,
+    host: { ...QNAP_HOST, vaapiLowPower: false },
+    output: { format: 'fmp4' },
+  });
+  assert.equal(noLpPlan.useVaapi, true);
+  assert.equal(noLpPlan.ffArgs.includes('-low_power'), false);
+  assert.equal(noLpPlan.ffArgs[noLpPlan.ffArgs.indexOf('-bf') + 1], '0');
+});

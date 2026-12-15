@@ -338,3 +338,89 @@ test('mergeTvChannelFavoritesPayload blocks fresh-device seed overwrites and res
   });
   assert.deepEqual(removed.channels.map((c) => c.id), ['ch_1']);
 });
+
+test('mergeTwoProgressEntries NEVER copies previous episode currentTime onto next episode within 1500ms', () => {
+  const ep7Finished = {
+    item: {
+      id: 'tt13795610',
+      type: 'series',
+      name: 'Полярный',
+      season: 4,
+      episode: 7,
+      currentTime: 1406,
+      duration: 1422,
+    },
+    season: 4,
+    episode: 7,
+    currentTime: 1406,
+    duration: 1422,
+    updatedAt: 100_000,
+    episodeProgressMap: {
+      S4E7: { currentTime: 1406, duration: 1422, isWatched: true, updatedAt: 100_000 },
+    },
+  };
+  const ep8Started = {
+    item: { id: 'tt13795610', type: 'series', name: 'Полярный' },
+    season: 4,
+    episode: 8,
+    currentTime: 0,
+    duration: 1351,
+    updatedAt: 100_500, // 500ms later (within 1500ms window!)
+    episodeProgressMap: {
+      S4E7: { currentTime: 1406, duration: 1422, isWatched: true, updatedAt: 100_000 },
+      S4E8: { currentTime: 0, duration: 1351, isWatched: false, updatedAt: 100_500 },
+    },
+  };
+
+  const merged = mergeTwoProgressEntries(ep7Finished, ep8Started);
+  assert.equal(merged.season, 4);
+  assert.equal(merged.episode, 8);
+  assert.equal(merged.currentTime, 0);
+  assert.equal(merged.duration, 1351);
+
+  // compactProgressItem strips stale progress-only fields from nested item
+  const compact = compactProgressItem(ep7Finished.item);
+  assert.equal(compact.season, undefined);
+  assert.equal(compact.episode, undefined);
+  assert.equal(compact.currentTime, undefined);
+});
+
+test('areVodItemsSame NEVER merges two distinct shows (Slovo Patsana vs Kstati) on shared poisoned nameOriginal', () => {
+  const slovoPatsanaKp = {
+    id: 'kp_5304403',
+    kpId: '5304403',
+    type: 'series',
+    name: 'Слово пацана. Кровь на асфальте',
+    nameOriginal: 'By the Way', // poisoned from stale detailedMeta!
+  };
+  const kstatiTt = {
+    id: 'tt27998787',
+    imdbId: 'tt27998787',
+    type: 'series',
+    name: 'Кстати',
+    nameOriginal: 'By the Way',
+  };
+  assert.equal(areVodItemsSame(slovoPatsanaKp, kstatiTt), false);
+
+  // Legitimate cross-language match (Russian card vs English card where name === other's nameOriginal) STILL works!
+  const polyarnyRu = {
+    id: 'kp_1207237',
+    kpId: '1207237',
+    type: 'series',
+    name: 'Полярный',
+    nameOriginal: 'The Territory',
+  };
+  const polyarnyEn = {
+    id: 'tt13795610',
+    imdbId: 'tt13795610',
+    type: 'series',
+    name: 'The Territory',
+  };
+  assert.equal(areVodItemsSame(polyarnyRu, polyarnyEn), true);
+
+  // compactProgressItem scrubs poisoned 'By the Way' from non-Kstati items while preserving it on Kstati
+  const cleanedSlovo = compactProgressItem(slovoPatsanaKp);
+  assert.equal(cleanedSlovo.nameOriginal, undefined);
+  const keptKstati = compactProgressItem(kstatiTt);
+  assert.equal(keptKstati.nameOriginal, 'By the Way');
+});

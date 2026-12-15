@@ -480,3 +480,22 @@ export function evaluateStreamStartupWatchdog(
 
   return 'wait';
 }
+
+/**
+ * Decides whether `/api/filelist/resolve` should prefer a fast zero-CPU `1080p H.264`
+ * default torrent over a massive 4K H.265 release:
+ *  - Explicit `?maxQ=1080` always prefers 1080p.
+ *  - Explicit `?maxQ=4k` keeps 4K default.
+ *  - Smart TV clients (`isSmartTvUa`) ALWAYS cap `/api/filelist/stream` output to 1080p
+ *    (`capTo1080p`), so downloading 50 GB 4K H.265 only to downscale it on QNAP VA-API wastes
+ *    4x bandwidth and GPU headroom compared to instant `-c:v copy` 1080p H.264!
+ */
+export function shouldPreferFast1080DefaultTorrent(input: {
+  maxQParam?: string | null;
+  isSmartTvUa?: boolean;
+}): boolean {
+  const maxQ = String(input.maxQParam || '').trim().toLowerCase();
+  if (maxQ === '1080') return true;
+  if (maxQ === '4k' || maxQ === '2160') return false;
+  return Boolean(input.isSmartTvUa);
+}

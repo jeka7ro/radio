@@ -22,12 +22,20 @@ import {
 } from '../../utils/remoteControlProtocol';
 import {
   SERIES_EPISODE_SORT_STORAGE_KEY,
+  fetchRussianOriginalMetadata,
+  handleVodPosterImgError,
+  isRussianTvShowItem,
+  isRussianVodItem,
+  mergeRussianSeriesEpisodes,
+  resolveRussianCardDisplayTitle,
   resolveSafeVodPosterUrl,
   saveSeriesEpisodeSortDesc,
+  type CinemetaItem,
 } from '../../views/smartTvLampaHelpers';
 import {
   resolveRemoteAvailableSeasons,
   resolveRemoteSeriesSortDesc,
+  resolveSeriesContinueTarget,
 } from '../../utils/vodSeekHelpers';
 import { resolveTmdbExternalImdbId } from '../tv/SmartTvAdult18Section';
 import { fetchIedemItemDetail } from '../../services/iedemVodService';
@@ -80,6 +88,8 @@ export interface RemoteDetailItem {
   kpId?: string;
   iedemFid?: number;
   name: string;
+  nameOriginal?: string;
+  country?: string;
   type: 'movie' | 'series';
   poster?: string;
   backdrop?: string;
@@ -101,6 +111,9 @@ export interface RemoteDetailItem {
   duration?: number;
   updatedAt?: number;
   watched?: boolean;
+  isNextUp?: boolean;
+  totalEpisodesInSeason?: number;
+  totalSeasons?: number;
   episodesSortDesc?: boolean;
   episodeProgressMap?: Record<string, RemoteEpisodeProgressEntry>;
 }
@@ -117,16 +130,19 @@ interface RemoteDetailEpisode {
 }
 
 interface EnrichedVodMeta {
+  title?: string;
   description?: string;
   backdrop?: string;
   poster?: string;
   imdbRating?: string;
+  ratingKinopoisk?: string;
   runtime?: string;
   releaseInfo?: string;
   genres?: string[];
   cast?: string[];
   director?: string[];
   resolvedImdbId?: string;
+  resolvedKpId?: string;
   seasons: Record<number, RemoteDetailEpisode[]>;
 }
 
@@ -139,6 +155,9 @@ interface RemoteVodDetailModalProps {
     currentTime?: number;
     duration?: number;
     watched?: boolean;
+    isNextUp?: boolean;
+    totalEpisodesInSeason?: number;
+    totalSeasons?: number;
     episodesSortDesc?: boolean;
     episodeProgressMap?: Record<string, RemoteEpisodeProgressEntry>;
   } | null;
@@ -207,24 +226,56 @@ export const RemoteVodDetailModal: React.FC<RemoteVodDetailModalProps> = ({
     );
   }, [item, activeVod]);
 
+  const resolvedSeriesResume = useMemo(() => {
+    if (!item || item.type !== 'series' || isCurrentlyPlayingThis) return null;
+    const srcSeason = resumeProgress?.season ?? item.season;
+    const srcEpisode = resumeProgress?.episode ?? item.episode;
+    if (!srcSeason && !srcEpisode && !resumeProgress?.episodeProgressMap && !item.episodeProgressMap) {
+      return null;
+    }
+    const episodesBySeason: Record<number, number> = {};
+    if (meta?.seasons) {
+      for (const [k, list] of Object.entries(meta.seasons)) {
+        const sn = Number(k);
+        if (sn > 0 && Array.isArray(list) && list.length > 0) {
+          episodesBySeason[sn] = list.length;
+        }
+      }
+    }
+    return resolveSeriesContinueTarget({
+      season: srcSeason || 1,
+      episode: srcEpisode || 1,
+      currentTime: resumeProgress?.currentTime ?? item.currentTime ?? 0,
+      duration: resumeProgress?.duration ?? item.duration ?? 0,
+      episodeProgressMap: resumeProgress?.episodeProgressMap ?? item.episodeProgressMap,
+      totalEpisodesInSeason: resumeProgress?.totalEpisodesInSeason ?? item.totalEpisodesInSeason,
+      totalSeasons: resumeProgress?.totalSeasons ?? item.totalSeasons,
+      episodesBySeason: Object.keys(episodesBySeason).length > 0 ? episodesBySeason : undefined,
+      isWatched: resumeProgress?.watched ?? item.watched,
+    });
+  }, [item, isCurrentlyPlayingThis, resumeProgress, meta?.seasons]);
+
   const effectiveSeason = useMemo(() => {
     if (isCurrentlyPlayingThis && activeVod?.season) return activeVod.season;
+    if (resolvedSeriesResume) return resolvedSeriesResume.season;
     if (resumeProgress?.season) return resumeProgress.season;
     if (item?.season) return item.season;
     return 1;
-  }, [isCurrentlyPlayingThis, activeVod?.season, resumeProgress?.season, item?.season]);
+  }, [isCurrentlyPlayingThis, activeVod?.season, resolvedSeriesResume, resumeProgress?.season, item?.season]);
 
   const effectiveEpisode = useMemo(() => {
     if (isCurrentlyPlayingThis && activeVod?.episode) return activeVod.episode;
+    if (resolvedSeriesResume) return resolvedSeriesResume.episode;
     if (resumeProgress?.episode) return resumeProgress.episode;
     if (item?.episode) return item.episode;
     return undefined;
-  }, [isCurrentlyPlayingThis, activeVod?.episode, resumeProgress?.episode, item?.episode]);
+  }, [isCurrentlyPlayingThis, activeVod?.episode, resolvedSeriesResume, resumeProgress?.episode, item?.episode]);
 
   const effectiveCurrentTime = useMemo(() => {
     if (isCurrentlyPlayingThis && typeof activeVod?.currentTime === 'number' && activeVod.currentTime > 10) {
       return activeVod.currentTime;
     }
+    if (resolvedSeriesResume) return resolvedSeriesResume.currentTime;
     if (typeof resumeProgress?.currentTime === 'number' && resumeProgress.currentTime > 10) {
       return resumeProgress.currentTime;
     }
@@ -232,11 +283,14 @@ export const RemoteVodDetailModal: React.FC<RemoteVodDetailModalProps> = ({
       return item.currentTime;
     }
     return 0;
-  }, [isCurrentlyPlayingThis, activeVod?.currentTime, resumeProgress?.currentTime, item?.currentTime]);
+  }, [isCurrentlyPlayingThis, activeVod?.currentTime, resolvedSeriesResume, resumeProgress?.currentTime, item?.currentTime]);
 
   const effectiveDuration = useMemo(() => {
     if (isCurrentlyPlayingThis && activeVod?.duration && activeVod.duration > 60) {
       return activeVod.duration;
+    }
+    if (resolvedSeriesResume && resolvedSeriesResume.duration > 60) {
+      return resolvedSeriesResume.duration;
     }
     if (resumeProgress?.duration && resumeProgress.duration > 60) {
       return resumeProgress.duration;
@@ -245,7 +299,7 @@ export const RemoteVodDetailModal: React.FC<RemoteVodDetailModalProps> = ({
       return item.duration;
     }
     return 0;
-  }, [isCurrentlyPlayingThis, activeVod?.duration, resumeProgress?.duration, item?.duration]);
+  }, [isCurrentlyPlayingThis, activeVod?.duration, resolvedSeriesResume, resumeProgress?.duration, item?.duration]);
 
   const itemIdentityKey = item ? `${item.type}:${item.imdbId || item.id}` : '';
   const lastSortInitKeyRef = useRef<string>('');
@@ -319,10 +373,17 @@ export const RemoteVodDetailModal: React.FC<RemoteVodDetailModalProps> = ({
           }
         }
 
+        const isRuVod =
+          isRussianVodItem(item as unknown as Partial<CinemetaItem>) ||
+          isRussianTvShowItem(item as unknown as Partial<CinemetaItem>);
+
         const result: EnrichedVodMeta = {
-          description: item.description,
+          title: resolveRussianCardDisplayTitle(item as unknown as Partial<CinemetaItem>) || item.name,
+          description: isRuVod && item.description && !/[а-яёА-ЯЁ]/.test(item.description)
+            ? undefined
+            : item.description,
           backdrop: item.backdrop,
-          poster: item.poster,
+          poster: resolveSafeVodPosterUrl(item as unknown as Partial<CinemetaItem>) || item.poster,
           imdbRating: item.imdbRating || item.rating,
           runtime: item.runtime,
           releaseInfo: item.releaseInfo || item.year,
@@ -330,10 +391,11 @@ export const RemoteVodDetailModal: React.FC<RemoteVodDetailModalProps> = ({
           cast: item.cast,
           director: item.director,
           resolvedImdbId: imdbId || undefined,
+          resolvedKpId: item.kpId,
           seasons: {},
         };
 
-        // 1. Kinopoisk / iEdem enrichment for Russian films/series/shows
+        // 1. Kinopoisk + TMDB ru-RU / iEdem enrichment for Russian films/series/shows (EVEN when imdbId already exists!)
         if (item.iedemFid && item.iedemFid > 0) {
           const iedemRes = await fetchIedemItemDetail(item.iedemFid).catch(() => null);
           if (iedemRes) {
@@ -349,44 +411,68 @@ export const RemoteVodDetailModal: React.FC<RemoteVodDetailModalProps> = ({
           }
         }
 
-        if (!imdbId && item.kpId && /^\d+$/.test(String(item.kpId))) {
-          const kpData = await fetch(
-            `https://kinopoiskapiunofficial.tech/api/v2.2/films/${encodeURIComponent(String(item.kpId))}`,
-            { headers: { 'X-API-KEY': '8c8e1a50-6322-4135-8875-5d40a5420d86' } }
-          )
-            .then((r) => (r.ok ? r.json() : null))
-            .catch(() => null);
-          if (kpData) {
-            if (kpData.imdbId && String(kpData.imdbId).startsWith('tt')) {
-              imdbId = String(kpData.imdbId);
+        let ruOriginalEpisodes: RemoteDetailEpisode[] = [];
+        if (isRuVod || (!imdbId && item.kpId && /^\d+$/.test(String(item.kpId)))) {
+          const ruMeta = await fetchRussianOriginalMetadata({
+            kpId: item.kpId || (String(item.id || '').startsWith('kp_') ? String(item.id).replace(/^kp_/, '') : undefined),
+            imdbId: imdbId || undefined,
+            type: item.type,
+            seasonHint: effectiveSeason || 1,
+          }).catch(() => null);
+
+          if (ruMeta) {
+            if (ruMeta.kpId) result.resolvedKpId = ruMeta.kpId;
+            if (ruMeta.imdbId && ruMeta.imdbId.startsWith('tt')) {
+              imdbId = ruMeta.imdbId;
               result.resolvedImdbId = imdbId;
             }
-            if (!result.description && (kpData.description || kpData.shortDescription)) {
-              result.description = String(kpData.description || kpData.shortDescription);
+            if (isRuVod && ruMeta.title) {
+              result.title = ruMeta.title;
             }
-            if (!result.imdbRating && (kpData.ratingImdb || kpData.ratingKinopoisk)) {
-              result.imdbRating = String(kpData.ratingImdb || kpData.ratingKinopoisk);
+            if (isRuVod ? ruMeta.description : !result.description && ruMeta.description) {
+              result.description = ruMeta.description;
             }
-            if (!result.runtime && kpData.filmLength) {
-              result.runtime = `${kpData.filmLength} min`;
+            if (isRuVod && ruMeta.poster) {
+              result.poster = ruMeta.poster;
             }
-            if (!result.releaseInfo && kpData.year) {
-              result.releaseInfo = String(kpData.year);
+            if (isRuVod ? ruMeta.background : !result.backdrop && ruMeta.background) {
+              result.backdrop = ruMeta.background;
             }
-            if (!result.backdrop && kpData.coverUrl) {
-              result.backdrop = kpData.coverUrl;
+            if (ruMeta.ratingKinopoisk) {
+              result.ratingKinopoisk = ruMeta.ratingKinopoisk;
             }
-            if ((!result.genres || result.genres.length === 0) && Array.isArray(kpData.genres)) {
-              result.genres = kpData.genres
-                .map((g: { genre?: string }) => g?.genre)
-                .filter(Boolean)
-                .slice(0, 4);
+            if (!result.imdbRating && (ruMeta.ratingKinopoisk || ruMeta.imdbRating)) {
+              result.imdbRating = ruMeta.ratingKinopoisk || ruMeta.imdbRating;
+            }
+            if (!result.runtime && ruMeta.runtime) {
+              result.runtime = ruMeta.runtime;
+            }
+            if (!result.releaseInfo && ruMeta.releaseInfo) {
+              result.releaseInfo = ruMeta.releaseInfo;
+            }
+            if (isRuVod && ruMeta.genres && ruMeta.genres.length > 0) {
+              result.genres = ruMeta.genres.slice(0, 4);
+            } else if ((!result.genres || result.genres.length === 0) && ruMeta.genres?.length) {
+              result.genres = ruMeta.genres.slice(0, 4);
+            }
+            if (item.type === 'series' && Array.isArray(ruMeta.episodes) && ruMeta.episodes.length > 0) {
+              const nowMs = Date.now();
+              ruOriginalEpisodes = ruMeta.episodes
+                .filter((ep) => !(ep.released && isEpisodeFutureAirDate(ep.released, nowMs)))
+                .map((ep) => ({
+                  season: ep.season,
+                  episode: ep.episode,
+                  title: ep.title || ep.name || undefined,
+                  overview: ep.overview ? ep.overview.slice(0, 200) : undefined,
+                  thumbnail: ep.thumbnail,
+                  released: ep.released,
+                }));
             }
           }
         }
 
         // 2. Fallback title lookup on Cinemeta when IMDb ID is still unknown (e.g. Kinozal/FileList titles)
-        if (!imdbId && item.name && item.name.trim().length >= 2) {
+        if (!imdbId && !isRuVod && item.name && item.name.trim().length >= 2) {
           const cmSearch = await fetch(
             `https://v3-cinemeta.strem.io/catalog/${item.type}/top/search=${encodeURIComponent(item.name.trim())}.json`
           )
@@ -403,7 +489,8 @@ export const RemoteVodDetailModal: React.FC<RemoteVodDetailModalProps> = ({
           }
         }
 
-        // 3. Canonical Cinemeta meta (backdrop, overview, IMDb score, runtime, cast, director, episodes)
+        // 3. Canonical Cinemeta meta (episodes, cast, director; for Russian items NEVER overwrite Russian poster/backdrop/description/genres/episode text!)
+        const cmEpisodesFlat: RemoteDetailEpisode[] = [];
         if (imdbId) {
           const cmMeta = await fetch(
             `https://v3-cinemeta.strem.io/meta/${item.type}/${encodeURIComponent(imdbId)}.json`
@@ -413,12 +500,20 @@ export const RemoteVodDetailModal: React.FC<RemoteVodDetailModalProps> = ({
 
           const m = cmMeta?.meta;
           if (m) {
-            if (!result.description && m.description) result.description = String(m.description);
+            if (!result.description && !isRuVod && m.description) {
+              result.description = String(m.description);
+            } else if (!result.description && m.description) {
+              result.description = String(m.description);
+            }
             if (!result.backdrop && (m.background || m.poster)) {
               result.backdrop = m.background || m.poster;
             }
             if (!result.poster && m.poster) result.poster = m.poster;
-            if (m.imdbRating) result.imdbRating = String(m.imdbRating);
+            if (!isRuVod && m.imdbRating) {
+              result.imdbRating = String(m.imdbRating);
+            } else if (!result.imdbRating && m.imdbRating) {
+              result.imdbRating = String(m.imdbRating);
+            }
             if (!result.runtime && m.runtime) result.runtime = String(m.runtime);
             if (!result.releaseInfo && (m.releaseInfo || m.year)) {
               result.releaseInfo = String(m.releaseInfo || m.year);
@@ -434,7 +529,6 @@ export const RemoteVodDetailModal: React.FC<RemoteVodDetailModalProps> = ({
             }
 
             if (item.type === 'series' && Array.isArray(m.videos)) {
-              const seasons: Record<number, RemoteDetailEpisode[]> = {};
               const nowMs = Date.now();
               for (const v of m.videos) {
                 const s = Number(v.season || 0);
@@ -442,8 +536,7 @@ export const RemoteVodDetailModal: React.FC<RemoteVodDetailModalProps> = ({
                 if (s <= 0 || e <= 0) continue;
                 const relStr = v.released ? String(v.released).slice(0, 10) : undefined;
                 if (relStr && isEpisodeFutureAirDate(relStr, nowMs)) continue;
-                if (!seasons[s]) seasons[s] = [];
-                seasons[s].push({
+                cmEpisodesFlat.push({
                   season: s,
                   episode: e,
                   title: v.name || v.title || undefined,
@@ -454,12 +547,31 @@ export const RemoteVodDetailModal: React.FC<RemoteVodDetailModalProps> = ({
                   released: relStr,
                 });
               }
-              for (const sKey of Object.keys(seasons)) {
-                seasons[Number(sKey)].sort((a, b) => a.episode - b.episode);
-              }
-              result.seasons = seasons;
             }
           }
+        }
+
+        if (item.type === 'series' && (cmEpisodesFlat.length > 0 || ruOriginalEpisodes.length > 0)) {
+          const mergedEpisodes =
+            ruOriginalEpisodes.length > 0
+              ? mergeRussianSeriesEpisodes({
+                  existingEpisodes: cmEpisodesFlat,
+                  russianEpisodes: ruOriginalEpisodes,
+                  preferRussianText: isRuVod,
+                })
+              : cmEpisodesFlat;
+          const seasons: Record<number, RemoteDetailEpisode[]> = {};
+          for (const ep of mergedEpisodes) {
+            if (!seasons[ep.season]) seasons[ep.season] = [];
+            seasons[ep.season].push({
+              ...ep,
+              overview: ep.overview ? ep.overview.slice(0, 200) : undefined,
+            });
+          }
+          for (const sKey of Object.keys(seasons)) {
+            seasons[Number(sKey)].sort((a, b) => a.episode - b.episode);
+          }
+          result.seasons = seasons;
         }
 
         if (cancelled) return;
@@ -514,27 +626,52 @@ export const RemoteVodDetailModal: React.FC<RemoteVodDetailModalProps> = ({
   const displayedEpisodes = useMemo(() => {
     if (!item || item.type !== 'series') return [];
     const cmEps = meta?.seasons?.[selectedSeason] || [];
-    const tvEps =
+    const rawTvEps =
       isCurrentlyPlayingThis &&
       activeVod &&
       selectedSeason === (activeVod.season || 1) &&
       Array.isArray(activeVod.episodesInSeason)
         ? activeVod.episodesInSeason
         : [];
+    const isKstatiSelf =
+      item.id === 'tt27998787' ||
+      item.imdbId === 'tt27998787' ||
+      String(item.kpId || '') === '5318639' ||
+      /кстати/i.test(String(item.name || ''));
+    const tvEpsLooksPoisoned =
+      rawTvEps.length > 0 &&
+      ((!isKstatiSelf &&
+        rawTvEps.some((ep) => /кстати\s*#\d+/i.test(String(ep.title || '')))) ||
+        (cmEps.length > 0 &&
+          !isRussianTvShowItem(item) &&
+          rawTvEps.length > Math.max(25, cmEps.length * 4)));
+    const tvEps = tvEpsLooksPoisoned ? [] : rawTvEps;
 
     const cmByEp = new Map(cmEps.map((e) => [e.episode, e]));
     const fallbackBackdrop = meta?.backdrop || item.backdrop || item.poster || '';
+
+    const isRuDisplay =
+      isRussianVodItem(item as unknown as Partial<CinemetaItem>) ||
+      isRussianTvShowItem(item as unknown as Partial<CinemetaItem>);
 
     const merged: RemoteDetailEpisode[] =
       tvEps.length > 0
         ? tvEps.map((ep) => {
             const cm = cmByEp.get(ep.episode);
+            const preferCmTitle =
+              isRuDisplay &&
+              Boolean(cm?.title && /[а-яёА-ЯЁ]/.test(cm.title)) &&
+              !(ep.title && /[а-яёА-ЯЁ]/.test(ep.title));
+            const preferCmOverview =
+              isRuDisplay &&
+              Boolean(cm?.overview && /[а-яёА-ЯЁ]/.test(cm.overview)) &&
+              !(ep.overview && /[а-яёА-ЯЁ]/.test(ep.overview));
             return {
               season: selectedSeason,
               episode: ep.episode,
-              title: ep.title || cm?.title,
+              title: preferCmTitle ? cm?.title : ep.title || cm?.title,
               thumbnail: ep.thumbnail || cm?.thumbnail || fallbackBackdrop || undefined,
-              overview: ep.overview || cm?.overview,
+              overview: preferCmOverview ? cm?.overview : ep.overview || cm?.overview,
               released: ep.released || cm?.released,
               tvWatched: ep.watched,
               tvProgressPct: ep.progressPct,
@@ -576,9 +713,28 @@ export const RemoteVodDetailModal: React.FC<RemoteVodDetailModalProps> = ({
 
   if (!item) return null;
 
-  const posterUrl = resolveSafeVodPosterUrl(item) || meta?.poster || item.poster;
+  const isRuVodCard =
+    isRussianVodItem(item as unknown as Partial<CinemetaItem>) ||
+    isRussianTvShowItem(item as unknown as Partial<CinemetaItem>);
+  const displayTitle =
+    meta?.title ||
+    resolveRussianCardDisplayTitle(item as unknown as Partial<CinemetaItem>) ||
+    item.name;
+  const posterUrl =
+    resolveSafeVodPosterUrl({
+      ...(item as unknown as Partial<CinemetaItem>),
+      kpId: meta?.resolvedKpId || item.kpId,
+      poster: meta?.poster || item.poster,
+    }) ||
+    meta?.poster ||
+    item.poster;
   const backdropUrl = meta?.backdrop || item.backdrop || posterUrl;
-  const ratingText = meta?.imdbRating || item.imdbRating || item.rating;
+  const ratingText =
+    (isRuVodCard ? meta?.ratingKinopoisk : undefined) ||
+    meta?.imdbRating ||
+    item.imdbRating ||
+    item.rating;
+  const ratingSourceLabel = isRuVodCard && meta?.ratingKinopoisk ? 'KP' : 'IMDb';
   const yearText = meta?.releaseInfo || item.releaseInfo || item.year;
   const runtimeText = meta?.runtime || item.runtime;
   const genresList = (meta?.genres && meta.genres.length > 0 ? meta.genres : item.genres) || [];
@@ -586,9 +742,24 @@ export const RemoteVodDetailModal: React.FC<RemoteVodDetailModalProps> = ({
   const castList = meta?.cast || item.cast || [];
   const directorList = meta?.director || item.director || [];
 
+  const {
+    season: _dropSeason,
+    episode: _dropEp,
+    currentTime: _dropCur,
+    duration: _dropDur,
+    updatedAt: _dropUpd,
+    watched: _dropWatched,
+    isNextUp: _dropNextUp,
+    totalEpisodesInSeason: _dropTotEp,
+    totalSeasons: _dropTotS,
+    episodeProgressMap: _dropEpMap,
+    ...cleanBaseItem
+  } = item;
   const enrichedLaunchItem: RemoteDetailItem = {
-    ...item,
+    ...cleanBaseItem,
+    name: displayTitle,
     imdbId: meta?.resolvedImdbId || item.imdbId,
+    kpId: meta?.resolvedKpId || item.kpId,
     poster: posterUrl || item.poster,
     backdrop: backdropUrl || item.backdrop,
     description: descriptionText,
@@ -613,7 +784,9 @@ export const RemoteVodDetailModal: React.FC<RemoteVodDetailModalProps> = ({
       ? item.type === 'series' && effectiveSeason && effectiveEpisode
         ? `Continuă S${effectiveSeason}:E${effectiveEpisode} · ${formatRemoteTime(effectiveCurrentTime)}`
         : `Continuă de la ${formatRemoteTime(effectiveCurrentTime)}`
-      : `Redă pe ${targetDeviceName}`;
+      : item.type === 'series' && effectiveSeason && effectiveEpisode && (resolvedSeriesResume?.isNextUp || resumeProgress?.isNextUp || item.isNextUp)
+        ? `Redă S${effectiveSeason}:E${effectiveEpisode} pe ${targetDeviceName}`
+        : `Redă pe ${targetDeviceName}`;
 
   const triggerPlay = async (opts?: { season?: number; episode?: number; startSec?: number }) => {
     if (isLaunching) return;
@@ -673,8 +846,16 @@ export const RemoteVodDetailModal: React.FC<RemoteVodDetailModalProps> = ({
               {posterUrl ? (
                 <img
                   src={posterUrl}
-                  alt={item.name}
+                  alt={displayTitle}
                   referrerPolicy="no-referrer"
+                  onError={(e) =>
+                    handleVodPosterImgError(e, {
+                      ...(item as unknown as Partial<CinemetaItem>),
+                      kpId: meta?.resolvedKpId || item.kpId,
+                      poster: item.poster,
+                      background: backdropUrl,
+                    })
+                  }
                   className="w-[96px] h-[144px] sm:w-[116px] sm:h-[174px] rounded-2xl object-cover shrink-0 border border-white/20 shadow-2xl bg-zinc-900"
                 />
               ) : (
@@ -697,7 +878,7 @@ export const RemoteVodDetailModal: React.FC<RemoteVodDetailModalProps> = ({
                       className="px-2.5 py-0.5 rounded-full text-xs font-bold tabular-nums inline-flex items-center gap-1 border border-white/15"
                     >
                       <Star className="w-3 h-3 fill-current" />
-                      <span>IMDb {ratingText}</span>
+                      <span>{ratingSourceLabel} {ratingText}</span>
                     </span>
                   )}
                   {item.networkBadge && (
@@ -722,7 +903,7 @@ export const RemoteVodDetailModal: React.FC<RemoteVodDetailModalProps> = ({
                   style={{ color: '#ffffff' }}
                   className="text-xl sm:text-2xl font-bold leading-tight line-clamp-2 drop-shadow"
                 >
-                  {item.name}
+                  {displayTitle}
                 </h2>
 
                 <div
@@ -1061,9 +1242,11 @@ export const RemoteVodDetailModal: React.FC<RemoteVodDetailModalProps> = ({
                       const cleanEpTitle =
                         ep.title &&
                         !/^episod(?:ul|e)?\s*\d+$/i.test(ep.title.trim()) &&
-                        !/^серия\s*\d+$/i.test(ep.title.trim())
+                        (isRuVodCard || !/^серия\s*\d+$/i.test(ep.title.trim()))
                           ? ep.title.trim()
-                          : `Episodul ${ep.episode}`;
+                          : isRuVodCard
+                            ? `Серия ${ep.episode}`
+                            : `Episodul ${ep.episode}`;
                       return (
                         <button
                           key={`${selectedSeason}_${ep.episode}`}

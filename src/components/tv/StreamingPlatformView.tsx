@@ -18,6 +18,8 @@ import {
   formatSeriesCardBadgeText,
   formatSeriesCardSubtitleText,
   findWatchProgressEntry,
+  handleVodPosterImgError,
+  resolveSafeVodPosterUrl,
 } from '../../views/smartTvLampaHelpers';
 import { StreamingPlatformLogo } from '../common/StreamingPlatformLogo';
 import { VodCardProducerBadge } from '../common/VodCardProducerBadge';
@@ -210,9 +212,7 @@ export const StreamingPlatformView: React.FC<StreamingPlatformViewProps> = React
   // Card render helper with full Favorite heart support & TV remote Red button handling
   const renderCard = (item: CinemetaItem, index?: number, showRankNumber = false) => {
     const isFav = savedVodItems.some((x) => x.id === item.id);
-    const posterUrl =
-      item.poster ||
-      `https://images.metahub.space/poster/medium/${item.id}/img`;
+    const posterUrl = resolveSafeVodPosterUrl(item);
     const rInfo = getVodCardRatingInfo(item);
 
     return (
@@ -255,12 +255,7 @@ export const StreamingPlatformView: React.FC<StreamingPlatformViewProps> = React
               src={posterUrl}
               alt={item.name}
               loading="lazy"
-              onError={(e) => {
-                const fallback = `https://images.metahub.space/poster/medium/${item.id}/img`;
-                if (e.currentTarget.src !== fallback) {
-                  e.currentTarget.src = fallback;
-                }
-              }}
+              onError={(e) => handleVodPosterImgError(e, item)}
               className="w-full h-full object-cover"
             />
 

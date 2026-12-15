@@ -210,6 +210,11 @@ import {
   resolveVodArrowKeyBehavior,
   resolveSeriesEpisodeDurationHintSec,
   shouldShowVodTopBar,
+  resolveVodDirectQueryTitle,
+  collectVodTitleSubtitleKeys,
+  resolveVodTitleSubtitlePref,
+  normalizeVodSubtitlePref,
+  type VodSubtitlePrefValue,
 } from '../utils/vodSeekHelpers';
 import { OnlineSubtitleFinderModal } from '../components/tv/OnlineSubtitleFinderModal';
 import { HomeHeroBillboard } from '../components/tv/HomeHeroBillboard';
@@ -371,6 +376,11 @@ import {
   sanitizeDeviceName,
   resolveSafeVodPosterUrl,
   handleVodPosterImgError,
+  fetchRussianOriginalMetadata,
+  pickKinopoiskCardFields,
+  mergeRussianSeriesEpisodes,
+  resolveRussianCardDisplayTitle,
+  isEnglishMetahubImageUrl,
   loadWatchProgressMap,
   saveWatchProgressMap,
   loadSeriesEpisodeSortDesc,
@@ -387,6 +397,9 @@ import {
   getSeriesWatchedEpisodesCount,
   isVodEntryWatched,
   MOVIE_WATCHED_PROGRESS_THRESHOLD,
+  EPISODE_WATCHED_PROGRESS_THRESHOLD,
+  resolveSeriesContinueTarget,
+  isExactZvyozdyShowItem,
   SMART_TV_SETTINGS_STORAGE_KEY,
   SmartTvSettings,
   DEFAULT_SMART_TV_SETTINGS,
@@ -420,6 +433,8 @@ import {
   getVodCardRatingInfo,
   deduplicateVodItems,
   deduplicateFileListItems,
+  loadVodTitleSubtitlePrefMap,
+  saveVodTitleSubtitlePref,
 } from "./smartTvLampaHelpers";
 import {
   computeSeasonReleaseStatus,
@@ -3131,6 +3146,110 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
   const [useManualOnlineSub, setUseManualOnlineSub] = useState<boolean>(false);
   const usingMkvLiveSubRef = useRef<boolean>(false);
   const userDisabledSubRef = useRef<boolean>(false);
+  const [titleSubPrefMap, setTitleSubPrefMap] = useState<Record<string, string>>(
+    () => loadVodTitleSubtitlePrefMap()
+  );
+  const effectiveTitleSubLang = useMemo<VodSubtitlePrefValue>(() => {
+    if (!activeVodItem) return tvSettings.defaultSubLang;
+    const savedEntry =
+      findWatchProgressEntry(watchProgressMapRef.current, activeVodItem) ||
+      findWatchProgressEntry(watchProgressMap, activeVodItem);
+    const keys = collectVodTitleSubtitleKeys(activeVodItem, detailedMeta);
+    return resolveVodTitleSubtitlePref({
+      keys,
+      savedSubLang: savedEntry?.subLang,
+      localSubPrefMap: titleSubPrefMap,
+      defaultSubLang: tvSettings.defaultSubLang,
+    });
+  }, [activeVodItem, detailedMeta, titleSubPrefMap, tvSettings.defaultSubLang, watchProgressMap]);
+  const effectiveTitleSubLangRef = useRef<VodSubtitlePrefValue>(effectiveTitleSubLang);
+  effectiveTitleSubLangRef.current = effectiveTitleSubLang;
+
+  useEffect(() => {
+    if (effectiveTitleSubLang === 'off') {
+      userDisabledSubRef.current = true;
+      usingMkvLiveSubRef.current = false;
+      setActiveSubVttUrl(null);
+      setActiveSubLabel('');
+      setActiveSubCues([]);
+    }
+  }, [effectiveTitleSubLang]);
+
+  const persistTitleSubtitlePref = useCallback(
+    (
+      item: CinemetaItem | null | undefined,
+      pref: VodSubtitlePrefValue,
+      options?: { keepCurrentSub?: boolean }
+    ) => {
+      if (pref === 'off') {
+        usingMkvLiveSubRef.current = false;
+        userDisabledSubRef.current = true;
+        setUseManualOnlineSub(true);
+        setActiveSubVttUrl(null);
+        setActiveSubLabel('');
+        setActiveSubCues([]);
+      } else {
+        userDisabledSubRef.current = false;
+        setPreferredSubLang(pref);
+      }
+      if (!item) return;
+      const keys = collectVodTitleSubtitleKeys(
+        item,
+        activeVodItem && areVodItemsSame(activeVodItem, item) ? detailedMeta : null
+      );
+      if (keys.length > 0) {
+        const nextPrefMap = saveVodTitleSubtitlePref(keys, pref);
+        setTitleSubPrefMap(nextPrefMap);
+      }
+      const prevMap = watchProgressMapRef.current;
+      const existing = findWatchProgressEntry(prevMap, item);
+      if (existing && existing.subLang !== pref) {
+        const canonicalKey = getVodCanonicalKey(existing.item) || getVodCanonicalKey(item) || item.id;
+        const nextMap: Record<string, VodWatchProgressEntry> = { ...prevMap };
+        for (const [k, v] of Object.entries(prevMap)) {
+          if (k !== canonicalKey && v && areVodItemsSame(v.item, item)) {
+            delete nextMap[k];
+          }
+        }
+        nextMap[canonicalKey] = {
+          ...existing,
+          subLang: pref,
+          updatedAt: Date.now(),
+        };
+        const cleanMap = deduplicateProgressMap(nextMap);
+        watchProgressMapRef.current = cleanMap;
+        setWatchProgressMap(cleanMap);
+        saveWatchProgressMap(cleanMap, activeProfileId, {
+          immediateCloud: true,
+          changedKey: canonicalKey,
+        });
+      }
+      void options;
+    },
+    [activeVodItem, detailedMeta, activeProfileId]
+  );
+
+  // Snapshot FileList stream URL per episode/torrent/explicit-MKV-track so turning subtitles OFF mid-playback never reloads the video stream
+  const fileListPlayerHlsUrl = useMemo(() => {
+    const base = resolvedFileListStream?.streamUrl || '';
+    if (!base) return base;
+    const effSubLang =
+      effectiveTitleSubLangRef.current === 'off' && selectedMkvSubIdx === null
+        ? 'off'
+        : preferredSubLang || effectiveTitleSubLangRef.current || 'ro';
+    const sep = base.includes('?') ? '&' : '?';
+    return `${base}${sep}subLang=${encodeURIComponent(effSubLang)}${
+      selectedMkvSubIdx !== null ? `&subIdx=${selectedMkvSubIdx}` : ''
+    }`;
+  }, [
+    resolvedFileListStream?.streamUrl,
+    resolvedFileListStream?.torrentId,
+    resolvedFileListStream?.selectedFileIdx,
+    selectedSeason,
+    selectedEpisode,
+    selectedMkvSubIdx,
+    preferredSubLang,
+  ]);
   const failedFlTorrentsRef = useRef<{ key: string; ids: Set<number> }>({
     key: '',
     ids: new Set(),
@@ -3273,16 +3392,7 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
 
   const effectivePlayerPoster = useMemo(() => {
     const isZvyozdyItem =
-      activeVodItem?.id === 'tt31712367' ||
-      activeVodItem?.id === 'kp_5508530' ||
-      String(activeVodItem?.kpId) === '5508530' ||
-      detailedMeta?.id === 'tt31712367' ||
-      detailedMeta?.id === 'kp_5508530' ||
-      String(detailedMeta?.kpId) === '5508530' ||
-      activeVodItem?.name?.toLowerCase().includes('zvyozdy') ||
-      activeVodItem?.name?.toLowerCase().includes('звёзд') ||
-      detailedMeta?.name?.toLowerCase().includes('zvyozdy') ||
-      detailedMeta?.name?.toLowerCase().includes('звёзд');
+      isExactZvyozdyShowItem(activeVodItem) || isExactZvyozdyShowItem(detailedMeta);
 
     if (isZvyozdyItem) return '/posters/zvyozdy.jpg';
 
@@ -4145,9 +4255,11 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
           if (
             isSeries &&
             epSubCues.length === 0 &&
-            tvSettings.defaultSubLang !== 'off'
+            effectiveTitleSubLangRef.current !== 'off' &&
+            !userDisabledSubRef.current
           ) {
             try {
+              const effDlSubLang = effectiveTitleSubLangRef.current;
               const autoSub = await autoResolveAndFetchBestRoRuSubtitle({
                 imdbId,
                 title: detailedMeta?.name || activeVodItem.name,
@@ -4156,9 +4268,9 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                 season: targetSeason,
                 episode: epNum,
                 preferredLang:
-                  tvSettings.defaultSubLang === 'ru'
+                  effDlSubLang === 'ru'
                     ? 'ru'
-                    : tvSettings.defaultSubLang === 'en'
+                    : effDlSubLang === 'en'
                       ? 'en'
                       : 'ro',
               });
@@ -4607,52 +4719,69 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
         item.kpId ||
         (item.id.startsWith('kp_') ? item.id.replace(/^kp_/, '') : '');
       const mType = item.type === 'series' ? 'series' : 'movie';
+      const isRuFocus = isRussianVodItem(item) || isRussianTvShowItem(item);
 
       void (async () => {
-        let desc = item.description || '';
+        let desc =
+          isRuFocus && item.description && !/[а-яёА-ЯЁ]/.test(item.description)
+            ? ''
+            : item.description || '';
         let runtime = '';
         let country = '';
 
         try {
-          if (imdbId) {
-            const res = await fetch(
-              `https://v3-cinemeta.strem.io/meta/${mType}/${imdbId}.json`
-            );
-            if (res.ok) {
-              const data = (await res.json()) as { meta?: DetailedMeta };
-              if (data.meta) {
-                desc = data.meta.description || desc;
-                runtime = data.meta.runtime || '';
-                country = data.meta.country || '';
+          if (isRuFocus && (kpId || imdbId)) {
+            const ruMeta = await fetchRussianOriginalMetadata({
+              kpId: kpId || undefined,
+              imdbId: imdbId || undefined,
+              type: mType,
+            }).catch(() => null);
+            if (ruMeta) {
+              desc = ruMeta.description || desc;
+              runtime = ruMeta.runtime || runtime;
+              country = ruMeta.country || country;
+            }
+          } else {
+            if (imdbId) {
+              const res = await fetch(
+                `https://v3-cinemeta.strem.io/meta/${mType}/${imdbId}.json`
+              );
+              if (res.ok) {
+                const data = (await res.json()) as { meta?: DetailedMeta };
+                if (data.meta) {
+                  desc = data.meta.description || desc;
+                  runtime = data.meta.runtime || '';
+                  country = data.meta.country || '';
+                }
               }
             }
-          }
-          if (kpId && (!desc || !runtime)) {
-            const kpRes = await fetch(
-              `https://kinopoiskapiunofficial.tech/api/v2.2/films/${kpId}`,
-              {
-                headers: {
-                  'X-API-KEY': '8c8e1a50-6322-4135-8875-5d40a5420d86',
-                },
-              }
-            );
-            if (kpRes.ok) {
-              const kpData = (await kpRes.json()) as {
-                description?: string | null;
-                shortDescription?: string | null;
-                filmLength?: number | null;
-                countries?: Array<{ country: string }>;
-              };
-              desc =
-                desc || kpData.description || kpData.shortDescription || '';
-              if (!runtime && kpData.filmLength) {
-                runtime = `${kpData.filmLength} min`;
-              }
-              if (!country && kpData.countries?.length && uiLang === 'ru') {
-                country = kpData.countries
-                  .map((c) => c.country)
-                  .slice(0, 2)
-                  .join(', ');
+            if (kpId && (!desc || !runtime)) {
+              const kpRes = await fetch(
+                `https://kinopoiskapiunofficial.tech/api/v2.2/films/${kpId}`,
+                {
+                  headers: {
+                    'X-API-KEY': '8c8e1a50-6322-4135-8875-5d40a5420d86',
+                  },
+                }
+              );
+              if (kpRes.ok) {
+                const kpData = (await kpRes.json()) as {
+                  description?: string | null;
+                  shortDescription?: string | null;
+                  filmLength?: number | null;
+                  countries?: Array<{ country: string }>;
+                };
+                desc =
+                  desc || kpData.description || kpData.shortDescription || '';
+                if (!runtime && kpData.filmLength) {
+                  runtime = `${kpData.filmLength} min`;
+                }
+                if (!country && kpData.countries?.length && uiLang === 'ru') {
+                  country = kpData.countries
+                    .map((c) => c.country)
+                    .slice(0, 2)
+                    .join(', ');
+                }
               }
             }
           }
@@ -5329,13 +5458,26 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
           }
           if (targetItem) {
             const progress = findWatchProgressEntry(watchProgressMapRef.current, targetItem) || findWatchProgressEntry(watchProgressMap, targetItem);
+            const seriesTarget =
+              targetItem.type === 'series' && progress
+                ? resolveSeriesContinueTarget({
+                    season: progress.season,
+                    episode: progress.episode,
+                    currentTime: progress.currentTime,
+                    duration: progress.duration,
+                    episodeProgressMap: progress.episodeProgressMap,
+                    totalEpisodesInSeason: progress.totalEpisodesInSeason,
+                    totalSeasons: progress.totalSeasons,
+                    isWatched: progress.isWatched,
+                  })
+                : null;
             const resumeSeason =
               targetItem.type === 'series'
-                ? Math.max(1, Number(progress?.season) || 1)
+                ? Math.max(1, Number(seriesTarget?.season ?? progress?.season) || 1)
                 : 1;
             const resumeEpisode =
               targetItem.type === 'series'
-                ? Math.max(1, Number(progress?.episode) || 1)
+                ? Math.max(1, Number(seriesTarget?.episode ?? progress?.episode) || 1)
                 : 1;
             handleOpenVod(targetItem, true, resumeSeason, resumeEpisode);
             return;
@@ -7682,15 +7824,23 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                 const countryStr = Array.isArray(f.countries)
                   ? f.countries.map((c) => c.country).filter(Boolean).join(', ')
                   : undefined;
+                const cardFields = pickKinopoiskCardFields({
+                  isRussian: true,
+                  uiLang,
+                  kinopoiskId: f.kinopoiskId,
+                  imdbId: validImdb,
+                  nameRu: f.nameRu,
+                  nameOriginal: f.nameOriginal,
+                  nameEn: f.nameEn,
+                  posterUrl: f.posterUrl,
+                  posterUrlPreview: f.posterUrlPreview,
+                  genres: f.genres?.map((g) => g.genre).filter(Boolean),
+                });
                 return {
                   id: validImdb || `kp_${f.kinopoiskId}`,
                   kpId: String(f.kinopoiskId),
                   type: isSeries ? 'series' : 'movie',
-                  name:
-                    f.nameOriginal ||
-                    f.nameEn ||
-                    f.nameRu ||
-                    `Film #${f.kinopoiskId}`,
+                  name: cardFields.name,
                   nameOriginal: f.nameOriginal || f.nameEn || undefined,
                   releaseInfo:
                     f.year && String(f.year) !== 'null'
@@ -7699,18 +7849,9 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                   imdbRating: ratingVal ? String(ratingVal) : undefined,
                   ratingKinopoisk: f.ratingKinopoisk ? String(f.ratingKinopoisk) : undefined,
                   country: countryStr,
-                  poster:
-                    uiLang !== 'ru' && validImdb
-                      ? `https://images.metahub.space/poster/medium/${validImdb}/img`
-                      : f.posterUrlPreview || f.posterUrl,
-                  background:
-                    uiLang !== 'ru' && validImdb
-                      ? `https://images.metahub.space/background/medium/${validImdb}/img`
-                      : f.posterUrl || f.posterUrlPreview,
-                  genres:
-                    uiLang === 'ru'
-                      ? f.genres?.map((g) => g.genre).filter(Boolean)
-                      : undefined,
+                  poster: cardFields.poster,
+                  background: cardFields.background,
+                  genres: cardFields.genres,
                 };
               }
             )
@@ -7885,11 +8026,7 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
             }>;
           };
 
-          const preferRu = originCountry === 'RU' && uiLang === 'ru';
           const mapped: CinemetaItem[] = (data.items || []).map((f) => {
-            const title = preferRu
-              ? f.nameRu || f.nameOriginal || f.nameEn || `Film #${f.kinopoiskId}`
-              : f.nameOriginal || f.nameEn || f.nameRu || `Film #${f.kinopoiskId}`;
             const validImdb =
               f.imdbId && /^tt\d+$/.test(f.imdbId) ? f.imdbId : '';
             const ratingVal = f.ratingImdb || f.ratingKinopoisk;
@@ -7898,29 +8035,40 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
               : originCountry === 'RU'
                 ? 'Россия'
                 : undefined;
+            const isRuCatalogItem =
+              originCountry === 'RU' ||
+              isRussianVodItem({
+                country: countryStr,
+                name: f.nameRu || f.nameOriginal || undefined,
+                nameOriginal: f.nameOriginal || f.nameEn || undefined,
+                kpId: String(f.kinopoiskId),
+              });
+            const cardFields = pickKinopoiskCardFields({
+              isRussian: isRuCatalogItem,
+              uiLang,
+              kinopoiskId: f.kinopoiskId,
+              imdbId: validImdb,
+              nameRu: f.nameRu,
+              nameOriginal: f.nameOriginal,
+              nameEn: f.nameEn,
+              posterUrl: f.posterUrl,
+              posterUrlPreview: f.posterUrlPreview,
+              genres: f.genres?.map((g) => g.genre).filter(Boolean),
+            });
             return {
               id: validImdb || `kp_${f.kinopoiskId}`,
               kpId: String(f.kinopoiskId),
               type: mediaType,
-              name: title,
+              name: cardFields.name,
               nameOriginal: f.nameOriginal || f.nameEn || undefined,
               releaseInfo:
                 f.year && String(f.year) !== 'null' ? String(f.year) : undefined,
               imdbRating: ratingVal ? String(ratingVal) : undefined,
               ratingKinopoisk: f.ratingKinopoisk ? String(f.ratingKinopoisk) : undefined,
               country: countryStr,
-              poster:
-                !preferRu && validImdb
-                  ? `https://images.metahub.space/poster/medium/${validImdb}/img`
-                  : f.posterUrlPreview || f.posterUrl,
-              background:
-                !preferRu && validImdb
-                  ? `https://images.metahub.space/background/medium/${validImdb}/img`
-                  : f.posterUrl || f.posterUrlPreview,
-              genres:
-                uiLang === 'ru'
-                  ? f.genres?.map((g) => g.genre).filter(Boolean)
-                  : undefined,
+              poster: cardFields.poster,
+              background: cardFields.background,
+              genres: cardFields.genres,
             };
           });
 
@@ -8357,22 +8505,31 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
             const genresArr = Array.isArray(f.genres)
               ? f.genres.map((g: any) => g.genre).filter(Boolean)
               : undefined;
+            const cardFields = pickKinopoiskCardFields({
+              isRussian: true,
+              uiLang,
+              kinopoiskId: kpId,
+              imdbId: validImdb,
+              nameRu: f.nameRu,
+              nameOriginal: f.nameOriginal,
+              nameEn: f.nameEn,
+              posterUrl: f.posterUrl,
+              posterUrlPreview: f.posterUrlPreview,
+              genres: genresArr,
+            });
             combined.push({
               id: validImdb || `kp_${kpId}`,
               kpId,
               type: isSeries ? 'series' : 'movie',
-              name:
-                f.nameOriginal ||
-                f.nameEn ||
-                f.nameRu ||
-                `Film #${kpId}`,
+              name: cardFields.name,
               nameOriginal: f.nameOriginal || f.nameEn || undefined,
               releaseInfo: yearStr,
               imdbRating: ratingNum,
               ratingKinopoisk: kpRatingNum,
               country: countryStr,
-              genres: genresArr,
-              poster: f.posterUrlPreview || f.posterUrl,
+              genres: cardFields.genres || genresArr,
+              poster: cardFields.poster,
+              background: cardFields.background,
               description: f.description,
             });
           }
@@ -8562,12 +8719,26 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
         ? String(item.releaseTitle || item.name || '').match(/\bS(\d{1,2})\b/i)
         : null;
       const useExplicitTorrentEp = Boolean(relMatch && section === 'torrents');
+      const savedSeriesTarget =
+        item.type === 'series' && saved
+          ? resolveSeriesContinueTarget({
+              season: saved.season,
+              episode: saved.episode,
+              currentTime: saved.currentTime,
+              duration: saved.duration,
+              episodeProgressMap: saved.episodeProgressMap,
+              totalEpisodesInSeason: saved.totalEpisodesInSeason,
+              totalSeasons: saved.totalSeasons,
+              isWatched: saved.isWatched,
+            })
+          : null;
       const targetSeason =
         typeof explicitSeason === 'number' && explicitSeason > 0
           ? explicitSeason
           : useExplicitTorrentEp
             ? Number(relMatch![1])
-            : saved?.season ||
+            : savedSeriesTarget?.season ||
+              saved?.season ||
             (relMatch
               ? Number(relMatch[1])
               : seasonPackOnlyMatch
@@ -8578,12 +8749,14 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
           ? explicitEpisode
           : useExplicitTorrentEp
             ? Number(relMatch![2])
-            : saved?.episode || (relMatch ? Number(relMatch[2]) : 1);
+            : savedSeriesTarget?.episode ||
+              saved?.episode ||
+              (relMatch ? Number(relMatch[2]) : 1);
       const epKey = `S${targetSeason}E${targetEpisode}`;
       const epSaved = saved?.episodeProgressMap?.[epKey];
       const topMatchesTargetEp =
         saved?.season === targetSeason && saved?.episode === targetEpisode;
-      const startSec =
+      const rawStartSec =
         item.type === 'series'
           ? topMatchesTargetEp
             ? (saved?.updatedAt || 0) >= (epSaved?.updatedAt || 0) &&
@@ -8592,6 +8765,18 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
               : (epSaved?.currentTime ?? saved?.currentTime ?? 0)
             : (epSaved?.currentTime ?? 0)
           : (saved?.currentTime ?? 0);
+      const targetEpDur =
+        item.type === 'series'
+          ? (epSaved?.duration && epSaved.duration > 60
+              ? epSaved.duration
+              : saved?.duration && saved.duration > 60
+                ? saved.duration
+                : 0)
+          : (saved?.duration && saved.duration > 60 ? saved.duration : 0);
+      const startSec =
+        targetEpDur > 60 && rawStartSec >= targetEpDur * EPISODE_WATCHED_PROGRESS_THRESHOLD
+          ? 0
+          : rawStartSec;
 
       const relTitleInit = String(item.releaseTitle || item.name || '');
       const isSeasonPackInit =
@@ -8671,11 +8856,26 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
         delete normalizedItem.imdbId;
         delete normalizedItem.nameOriginal;
       }
+      // Scrub poisoned 'By the Way' (Кстати's English title) that leaked onto other shows via stale detailedMeta
+      if (
+        typeof normalizedItem.nameOriginal === 'string' &&
+        /^by\s+the\s+way$/i.test(normalizedItem.nameOriginal.trim()) &&
+        normalizedItem.id !== 'tt27998787' &&
+        normalizedItem.imdbId !== 'tt27998787' &&
+        String(normalizedItem.kpId || '') !== '5318639' &&
+        !/кстати/i.test(String(normalizedItem.name || ''))
+      ) {
+        delete normalizedItem.nameOriginal;
+      }
       setIsDirectStreamLoading(true);
       setResolvedDirectStream(null);
       setResolvedFileListStream(null);
       if (isPlayingVodRef.current) {
         flushPlaybackOnCloseRef.current();
+      }
+      if (!activeVodItem || !areVodItemsSame(activeVodItem, normalizedItem)) {
+        setDetailedMeta(null);
+        cachedSeriesSeasonsRef.current = { itemKey: '', seasons: [] };
       }
       lastPlaybackTimeRef.current = null;
       setActiveVodItem(normalizedItem);
@@ -8738,8 +8938,17 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                   ? 'filelist_torrent'
                   : savedSrv || defaultSrv
       );
-      if (tvSettings.defaultSubLang !== 'off') {
-        setPreferredSubLang(tvSettings.defaultSubLang);
+      const openedSubPref = resolveVodTitleSubtitlePref({
+        keys: collectVodTitleSubtitleKeys(normalizedItem),
+        savedSubLang: saved?.subLang,
+        localSubPrefMap: loadVodTitleSubtitlePrefMap(),
+        defaultSubLang: tvSettings.defaultSubLang,
+      });
+      userDisabledSubRef.current = openedSubPref === 'off';
+      usingMkvLiveSubRef.current = false;
+      setUseManualOnlineSub(openedSubPref === 'off');
+      if (openedSubPref !== 'off') {
+        setPreferredSubLang(openedSubPref);
       }
       setActiveSubVttUrl(null);
       setActiveSubLabel('');
@@ -8969,12 +9178,25 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
           stopRadio();
         }
         const prog = (findWatchProgressEntry(watchProgressMapRef.current, item) || findWatchProgressEntry(watchProgressMap, item) || {}) as Partial<VodWatchProgressEntry>;
+        const progTarget =
+          item.type === 'series' && prog.season && prog.episode
+            ? resolveSeriesContinueTarget({
+                season: prog.season,
+                episode: prog.episode,
+                currentTime: prog.currentTime,
+                duration: prog.duration,
+                episodeProgressMap: prog.episodeProgressMap,
+                totalEpisodesInSeason: prog.totalEpisodesInSeason,
+                totalSeasons: prog.totalSeasons,
+                isWatched: prog.isWatched,
+              })
+            : null;
         const s =
           explicitSeason ??
-          (item.type === 'series' ? Math.max(1, Number(prog.season) || 1) : 1);
+          (item.type === 'series' ? Math.max(1, Number(progTarget?.season ?? prog.season) || 1) : 1);
         const ep =
           explicitEpisode ??
-          (item.type === 'series' ? Math.max(1, Number(prog.episode) || 1) : 1);
+          (item.type === 'series' ? Math.max(1, Number(progTarget?.episode ?? prog.episode) || 1) : 1);
         handleOpenVod(item, true, s, ep);
       }
     },
@@ -9258,16 +9480,11 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
   const handleQuickSubLangSwitch = useCallback(
     async (lang: 'off' | SubtitleLangId) => {
       if (lang === 'off') {
-        usingMkvLiveSubRef.current = false;
-        userDisabledSubRef.current = true;
-        setUseManualOnlineSub(true);
-        setActiveSubVttUrl(null);
-        setActiveSubLabel('');
-        setActiveSubCues([]);
+        persistTitleSubtitlePref(activeVodItem, 'off');
         return;
       }
 
-      setPreferredSubLang(lang);
+      persistTitleSubtitlePref(activeVodItem, lang);
       if (!activeVodItem) return;
 
       const imdbId = activeVodItem.id.startsWith('tt')
@@ -9308,7 +9525,7 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
         setIsLoadingQuickSub(null);
       }
     },
-    [activeVodItem, selectedSeason, selectedEpisode]
+    [activeVodItem, detailedMeta?.imdbId, selectedSeason, selectedEpisode, persistTitleSubtitlePref]
   );
 
   const userManuallySelectedServerRef = useRef<boolean>(false);
@@ -9994,7 +10211,11 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
             resolveDirectVodStreamClient({
               kp: foundKpId,
               imdb: resolvedImdb,
-              title: origName || searchCleanTitle,
+              title: resolveVodDirectQueryTitle({
+                isForeign: isForeignIedemItem,
+                name: searchCleanTitle,
+                nameOriginal: origName,
+              }),
               type: activeVodItem.type,
               year: targetYear,
               season: selectedSeason,
@@ -10235,22 +10456,23 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
               });
           }
 
-          // 3) Auto-fetch Romanian / English subtitles for Original audio playback
-          if (resolvedImdb && tvSettings.defaultSubLang !== 'off') {
+          // 3) Auto-fetch Romanian / English subtitles for Original audio playback (unless disabled for this title)
+          const effForeignSubLang = effectiveTitleSubLangRef.current;
+          if (resolvedImdb && effForeignSubLang !== 'off' && !userDisabledSubRef.current) {
             autoResolveAndFetchBestRoRuSubtitle({
               imdbId: resolvedImdb,
               type: activeVodItem.type,
               season: selectedSeason,
               episode: selectedEpisode,
               preferredLang:
-                tvSettings.defaultSubLang === 'en'
+                effForeignSubLang === 'en'
                   ? 'en'
-                  : tvSettings.defaultSubLang === 'ru'
+                  : effForeignSubLang === 'ru'
                     ? 'ru'
                     : 'ro',
             })
               .then((subRes) => {
-                if (cancelled || !subRes || usingMkvLiveSubRef.current || userDisabledSubRef.current) return;
+                if (cancelled || !subRes || usingMkvLiveSubRef.current || userDisabledSubRef.current || effectiveTitleSubLangRef.current === 'off') return;
                 setActiveSubVttUrl(subRes.vttBlobUrl);
                 setActiveSubLabel(subRes.track.langLabel);
                 setActiveSubCues(subRes.cues);
@@ -10282,7 +10504,8 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
         : '';
 
     if (imdb) {
-      const isRuItemForCinemeta = isRussianVodItem(sanitizedVodItem);
+      const isRuItemForCinemeta =
+        isRussianVodItem(sanitizedVodItem) || isRussianTvShowItem(sanitizedVodItem);
       fetch(
         `https://v3-cinemeta.strem.io/meta/${activeVodItem.type}/${imdb}.json`
       )
@@ -10293,9 +10516,36 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
               isRuItemForCinemeta
                 ? {
                   ...prev,
-                  poster: prev?.poster || d.meta.poster,
-                  background: prev?.background || d.meta.background,
+                  name: resolveRussianCardDisplayTitle(prev || sanitizedVodItem) || prev?.name || d.meta.name,
+                  poster:
+                    prev?.poster && !isEnglishMetahubImageUrl(prev.poster)
+                      ? prev.poster
+                      : resolveSafeVodPosterUrl(prev || sanitizedVodItem) || d.meta.poster,
+                  background:
+                    prev?.background && !isEnglishMetahubImageUrl(prev.background)
+                      ? prev.background
+                      : d.meta.background,
                   imdbRating: prev?.imdbRating || d.meta.imdbRating,
+                  cast: prev?.cast?.length ? prev.cast : d.meta.cast,
+                  director: prev?.director?.length ? prev.director : d.meta.director,
+                  videos:
+                    Array.isArray(d.meta.videos) && d.meta.videos.length > 0
+                      ? mergeRussianSeriesEpisodes({
+                          existingEpisodes: d.meta.videos.map((v: SeriesEpisode) => ({
+                            ...v,
+                            season: Number(v.season || 0),
+                            episode: Number(v.episode ?? v.number ?? 0),
+                          })),
+                          russianEpisodes: Array.isArray(prev?.videos)
+                            ? prev.videos.map((v) => ({
+                                ...v,
+                                season: Number(v.season || 0),
+                                episode: Number(v.episode ?? v.number ?? 0),
+                              }))
+                            : [],
+                          preferRussianText: true,
+                        })
+                      : prev?.videos,
                   imdbId: imdb,
                   kpId: kp || prev?.kpId,
                 }
@@ -10309,6 +10559,55 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
           }
         })
         .catch(() => { });
+
+      if (isRuItemForCinemeta) {
+        void fetchRussianOriginalMetadata({
+          kpId: kp || undefined,
+          imdbId: imdb,
+          type: activeVodItem.type,
+          seasonHint: selectedSeason,
+        }).then((ruMeta) => {
+          if (cancelled || !ruMeta) return;
+          setDetailedMeta((prev) => {
+            const base = prev || { ...sanitizedVodItem };
+            const baseVideos = Array.isArray(base.videos) ? base.videos : [];
+            const mergedVideos =
+              activeVodItem.type === 'series' && ruMeta.episodes.length > 0
+                ? mergeRussianSeriesEpisodes({
+                    existingEpisodes: baseVideos.map((v) => ({
+                      ...v,
+                      season: Number(v.season || 0),
+                      episode: Number(v.episode ?? v.number ?? 0),
+                    })),
+                    russianEpisodes: ruMeta.episodes,
+                    preferRussianText: true,
+                  }).map((ep) => ({
+                    ...ep,
+                    id: (ep as SeriesEpisode).id || `ru_ep_${ep.season}_${ep.episode}`,
+                    name: ep.name || ep.title || '',
+                  }))
+                : base.videos;
+            return {
+              ...base,
+              kpId: ruMeta.kpId || base.kpId,
+              imdbId: ruMeta.imdbId || base.imdbId || imdb,
+              name: ruMeta.title || resolveRussianCardDisplayTitle(base) || base.name,
+              description: ruMeta.description || base.description,
+              slogan: ruMeta.slogan || base.slogan,
+              poster: ruMeta.poster || base.poster,
+              background: ruMeta.background || base.background,
+              genres: ruMeta.genres?.length ? ruMeta.genres : base.genres,
+              country: ruMeta.country || base.country,
+              runtime: ruMeta.runtime || base.runtime,
+              releaseInfo: ruMeta.releaseInfo || base.releaseInfo,
+              ratingKinopoisk: ruMeta.ratingKinopoisk || base.ratingKinopoisk,
+              imdbRating: ruMeta.imdbRating || base.imdbRating,
+              ageRating: ruMeta.ageRating || base.ageRating,
+              videos: mergedVideos,
+            };
+          });
+        });
+      }
     } else if (!kp && activeVodItem.name && isRussianVodItem(activeVodItem)) {
       void resolveIedemKinopoiskMeta({
         fid: 0,
@@ -10554,12 +10853,18 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                 country: countriesStr,
                 nameOriginal: origName,
               });
+              const preferRuMeta = isRuKpForTitle || uiLang === 'ru';
+              const kpPosterBest =
+                (kpData.posterUrl && !/no-poster/i.test(String(kpData.posterUrl))
+                  ? String(kpData.posterUrl)
+                  : '') ||
+                (kpData.posterUrlPreview && !/no-poster/i.test(String(kpData.posterUrlPreview))
+                  ? String(kpData.posterUrlPreview).replace('/posters/kp_small/', '/posters/kp/')
+                  : '');
               return {
                 ...base,
                 name: isRuKpForTitle
-                  ? kpData.nameRu && !/[а-яёА-ЯЁ]/i.test(base.name || '')
-                    ? kpData.nameRu
-                    : base.name || kpData.nameRu
+                  ? kpData.nameRu || resolveRussianCardDisplayTitle(base) || base.name
                   : !base.id.startsWith('kp_') &&
                       !base.id.startsWith('kinozal_') &&
                       uiLang !== 'ru' &&
@@ -10569,7 +10874,7 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                 imdbId: resolvedImdb,
                 nameOriginal: origName,
                 description:
-                  uiLang === 'ru'
+                  preferRuMeta
                     ? kpData.description ||
                     kpData.shortDescription ||
                     base.description
@@ -10577,7 +10882,7 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                     kpData.description ||
                     kpData.shortDescription,
                 slogan:
-                  uiLang === 'ru'
+                  preferRuMeta
                     ? kpData.slogan || base.slogan
                     : base.slogan,
                 ratingKinopoisk: kpData.ratingKinopoisk
@@ -10587,11 +10892,11 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                   ? String(kpData.ratingImdb)
                   : base.imdbRating,
                 country:
-                  uiLang === 'ru'
+                  preferRuMeta
                     ? countriesStr || base.country
                     : base.country || countriesStr,
                 genres:
-                  uiLang === 'ru'
+                  preferRuMeta
                     ? genresArr?.length
                       ? genresArr
                       : base.genres
@@ -10601,17 +10906,20 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                 ageRating: ageStr,
                 runtime: runtimeStr,
                 poster:
-                  base.id.startsWith('kp_')
-                    ? base.poster || kpData.posterUrl || kpData.posterUrlPreview
-                    : uiLang === 'ru'
-                      ? kpData.posterUrl || kpData.posterUrlPreview || base.poster
+                  preferRuMeta
+                    ? kpPosterBest ||
+                      (base.poster && !isEnglishMetahubImageUrl(base.poster)
+                        ? base.poster
+                        : kpPosterBest) ||
+                      base.poster
+                    : base.id.startsWith('kp_')
+                      ? base.poster || kpPosterBest
                       : resolvedImdb
                         ? `https://images.metahub.space/poster/medium/${resolvedImdb}/img`
-                        : base.poster || kpData.posterUrl || kpData.posterUrlPreview,
+                        : base.poster || kpPosterBest,
                 background:
                   kpData.coverUrl ||
-                  kpData.posterUrl ||
-                  kpData.posterUrlPreview ||
+                  kpPosterBest ||
                   base.background,
               };
             });
@@ -10679,17 +10987,17 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                           : d.meta.poster ||
                           `https://images.metahub.space/poster/medium/${ttId}/img`,
                       description:
-                        uiLang !== 'ru'
-                          ? d.meta.description || prev?.description
-                          : prev?.description || d.meta.description,
+                        !isForeignVod || uiLang === 'ru'
+                          ? prev?.description || d.meta.description
+                          : d.meta.description || prev?.description,
                       country:
-                        uiLang !== 'ru'
-                          ? d.meta.country || prev?.country
-                          : prev?.country || d.meta.country,
+                        !isForeignVod || uiLang === 'ru'
+                          ? prev?.country || d.meta.country
+                          : d.meta.country || prev?.country,
                       genres:
-                        uiLang !== 'ru'
-                          ? d.meta.genres || prev?.genres
-                          : prev?.genres || d.meta.genres,
+                        !isForeignVod || uiLang === 'ru'
+                          ? prev?.genres || d.meta.genres
+                          : d.meta.genres || prev?.genres,
                       videos: d.meta.videos || prev?.videos,
                       cast: d.meta.cast || prev?.cast,
                       director: d.meta.director || prev?.director,
@@ -10853,7 +11161,8 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                   });
               }
 
-              if (tvSettings.defaultSubLang !== 'off') {
+              const effKpSubLang = effectiveTitleSubLangRef.current;
+              if (effKpSubLang !== 'off' && !userDisabledSubRef.current) {
                 autoResolveAndFetchBestRoRuSubtitle({
                   imdbId: resolvedTt || undefined,
                   title: resolvedLatinTitle || activeVodItem.name,
@@ -10861,10 +11170,10 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                   type: activeVodItem.type,
                   season: selectedSeason,
                   episode: selectedEpisode,
-                  preferredLang: tvSettings.defaultSubLang,
+                  preferredLang: effKpSubLang,
                 })
                   .then((subRes) => {
-                    if (cancelled || !subRes || usingMkvLiveSubRef.current || userDisabledSubRef.current) return;
+                    if (cancelled || !subRes || usingMkvLiveSubRef.current || userDisabledSubRef.current || effectiveTitleSubLangRef.current === 'off') return;
                     setActiveSubVttUrl(subRes.vttBlobUrl);
                     setActiveSubLabel(subRes.track.langLabel);
                     setActiveSubCues(subRes.cues);
@@ -10907,28 +11216,26 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
               setDetailedMeta((prev) => {
                 const base = prev || { ...activeVodItem };
                 const existingVids = Array.isArray(base.videos) ? base.videos : [];
-                const mergedMap = new Map<string, SeriesEpisode>();
-                for (const kv of kpVideos) {
-                  mergedMap.set(`${kv.season}_${kv.episode}`, kv);
-                }
-                for (const ev of existingVids) {
-                  const sN = Number(ev.season);
-                  const eN = Number(ev.episode ?? ev.number);
-                  if (!sN || !eN) continue;
-                  const key = `${sN}_${eN}`;
-                  const prevKp = mergedMap.get(key);
-                  mergedMap.set(key, {
-                    ...prevKp,
+                const mergedVids = mergeRussianSeriesEpisodes({
+                  existingEpisodes: existingVids.map((ev) => ({
                     ...ev,
-                    season: sN,
-                    episode: eN,
-                    name: ev.name || prevKp?.name || '',
-                    overview: ev.overview || ev.description || prevKp?.overview,
-                  });
-                }
+                    season: Number(ev.season || 0),
+                    episode: Number(ev.episode ?? ev.number ?? 0),
+                  })),
+                  russianEpisodes: kpVideos.map((kv) => ({
+                    ...kv,
+                    season: Number(kv.season || 0),
+                    episode: Number(kv.episode ?? kv.number ?? 0),
+                  })),
+                  preferRussianText: !isForeignVod || uiLang === 'ru',
+                }).map((ep) => ({
+                  ...ep,
+                  id: (ep as SeriesEpisode).id || `kp_ep_${ep.season}_${ep.episode}`,
+                  name: ep.name || ep.title || '',
+                }));
                 return {
                   ...base,
-                  videos: Array.from(mergedMap.values()),
+                  videos: mergedVids,
                 };
               });
             }
@@ -10937,8 +11244,9 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
       }
     }
 
-    // Automatically fetch & activate subtitle according to Smart TV Settings (unless 'off')
-    if (tvSettings.defaultSubLang === 'off') {
+    // Automatically fetch & activate subtitle according to per-title preference & Smart TV Settings (never when 'off')
+    const effDirectSubLang = effectiveTitleSubLangRef.current;
+    if (effDirectSubLang === 'off' || userDisabledSubRef.current) {
       setActiveSubVttUrl(null);
       setActiveSubLabel('');
       setActiveSubCues([]);
@@ -10950,10 +11258,10 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
         type: activeVodItem.type,
         season: selectedSeason,
         episode: selectedEpisode,
-        preferredLang: tvSettings.defaultSubLang,
+        preferredLang: effDirectSubLang,
       })
         .then((subRes) => {
-          if (cancelled || !subRes || usingMkvLiveSubRef.current || userDisabledSubRef.current) return;
+          if (cancelled || !subRes || usingMkvLiveSubRef.current || userDisabledSubRef.current || effectiveTitleSubLangRef.current === 'off') return;
           setActiveSubVttUrl(subRes.vttBlobUrl);
           setActiveSubLabel(subRes.track.langLabel);
           setActiveSubCues(subRes.cues);
@@ -10971,7 +11279,11 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
     resolveDirectVodStreamClient({
       imdb,
       kp,
-      title: activeVodItem.nameOriginal || activeVodItem.name,
+      title: resolveVodDirectQueryTitle({
+        isForeign: isForeignVod,
+        name: sanitizedVodItem.name,
+        nameOriginal: sanitizedVodItem.nameOriginal,
+      }),
       type: activeVodItem.type,
       year: (activeVodItem.releaseInfo || '').slice(0, 4),
       season: selectedSeason,
@@ -11259,12 +11571,19 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
     directStreamRetryTick,
   ]);
 
-  // Reset per-episode embedded MKV subtitle selection when item/episode/torrent changes
+  // Reset per-episode embedded MKV subtitle selection when item/episode/torrent changes,
+  // while STRICTLY preserving per-title "subtitles OFF" choice across episodes & reloads!
   useEffect(() => {
+    const isSubDisabledForTitle = effectiveTitleSubLangRef.current === 'off';
     setSelectedMkvSubIdx(null);
-    setUseManualOnlineSub(false);
+    setUseManualOnlineSub(isSubDisabledForTitle);
     usingMkvLiveSubRef.current = false;
-    userDisabledSubRef.current = false;
+    userDisabledSubRef.current = isSubDisabledForTitle;
+    if (isSubDisabledForTitle) {
+      setActiveSubVttUrl(null);
+      setActiveSubLabel('');
+      setActiveSubCues([]);
+    }
     setMkvSubtitleTracks(
       Array.isArray(resolvedFileListStream?.subtitleTracks)
         ? resolvedFileListStream.subtitleTracks
@@ -11296,7 +11615,7 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
       !resolvedFileListStream.torrentId ||
       useManualOnlineSub ||
       userDisabledSubRef.current ||
-      (tvSettings.defaultSubLang === 'off' && selectedMkvSubIdx === null)
+      (effectiveTitleSubLang === 'off' && selectedMkvSubIdx === null)
     ) {
       return;
     }
@@ -11306,7 +11625,10 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
       typeof resolvedFileListStream.selectedFileIdx === 'number'
         ? resolvedFileListStream.selectedFileIdx
         : 0;
-    const subLang = preferredSubLang || tvSettings.defaultSubLang || 'ro';
+    const subLang =
+      effectiveTitleSubLang !== 'off'
+        ? effectiveTitleSubLang
+        : preferredSubLang || 'ro';
 
     let closed = false;
     let activeCtrl: AbortController | null = null;
@@ -11412,7 +11734,7 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
     resolvedFileListStream?.torrentId,
     resolvedFileListStream?.selectedFileIdx,
     preferredSubLang,
-    tvSettings.defaultSubLang,
+    effectiveTitleSubLang,
     selectedMkvSubIdx,
     useManualOnlineSub,
   ]);
@@ -12345,12 +12667,13 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
 
     if (activeVodItem?.type === 'series') {
       const hasAuthoritativeMetaSeasons =
-        (isSyntheticVkShow && map.size > 0) ||
-        (!isRussianTvShowItem(activeVodItem) &&
-          !isRussianVodItem(activeVodItem) &&
-          Array.isArray(detailedMeta?.videos) &&
-          detailedMeta.videos.some((v) => Number(v.season) > 0) &&
-          map.size > 0);
+        map.size > 0 &&
+        (isSyntheticVkShow ||
+          Boolean(resolvedDirectStream?.seasons && resolvedDirectStream.seasons.length > 0) ||
+          Boolean(
+            Array.isArray(detailedMeta?.videos) &&
+              detailedMeta.videos.some((v) => Number(v.season) > 0)
+          ));
       if (!hasAuthoritativeMetaSeasons) {
         const savedProg = findWatchProgressEntry(watchProgressMapRef.current, activeVodItem);
         const progSeasons = Object.keys(savedProg?.episodeProgressMap || {}).map(
@@ -12765,8 +13088,14 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
             ? 2700
             : 5400;
 
-      const seasonEpsCount = seasonsMap.get(season)?.length || 0;
-      const totalSeasonsCount = availableSeasons.length || 0;
+      const isDetailForThisItem = Boolean(
+        detailedMeta &&
+          ((detailedMeta.id && detailedMeta.id === item.id) ||
+            (detailedMeta.imdbId && item.imdbId && detailedMeta.imdbId === item.imdbId) ||
+            areVodItemsSame(detailedMeta as any, item))
+      );
+      const seasonEpsCount = isDetailForThisItem ? seasonsMap.get(season)?.length || 0 : 0;
+      const totalSeasonsCount = isDetailForThisItem ? availableSeasons.length || 0 : 0;
 
       const prev = watchProgressMapRef.current;
       const existing = findWatchProgressEntry(prev, item);
@@ -12775,21 +13104,16 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
         ? resolvedImdb
         : (getVodCanonicalKey(item, prev) || getVodCanonicalKey(existing, prev) || item.id);
       const epKey = `S${season}E${episode}`;
-      const detailMatch =
-        detailedMeta &&
-          (detailedMeta.id === item.id ||
-            detailedMeta.imdbId === item.imdbId ||
-            activeVodItem?.id === item.id ||
-            areVodItemsSame(detailedMeta as any, item))
-          ? {
-            name: detailedMeta.name || item.name,
-            nameOriginal: detailedMeta.nameOriginal || item.nameOriginal,
-            poster: detailedMeta.poster || item.poster,
-            background: detailedMeta.background || item.background,
-            imdbRating: detailedMeta.imdbRating || item.imdbRating,
-            imdbId: detailedMeta.imdbId || item.imdbId,
-          }
-          : {};
+      const detailMatch = isDetailForThisItem && detailedMeta
+        ? {
+          name: detailedMeta.name || item.name,
+          nameOriginal: detailedMeta.nameOriginal || item.nameOriginal,
+          poster: detailedMeta.poster || item.poster,
+          background: detailedMeta.background || item.background,
+          imdbRating: detailedMeta.imdbRating || item.imdbRating,
+          imdbId: item.imdbId || detailedMeta.imdbId,
+        }
+        : {};
       const mergedIsAdult18 = Boolean(
         isAdult18WatchItem(item) || isAdult18WatchItem(existing?.item) || section === 'adult_18'
       );
@@ -12804,6 +13128,26 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
             ? canonicalKey
             : (item.imdbId || existing?.item.imdbId),
       };
+      // Strip stale progress-only fields that belong on the outer entry, never nested inside item
+      const dirtyItem = mergedItem as unknown as Record<string, unknown>;
+      delete dirtyItem.season;
+      delete dirtyItem.episode;
+      delete dirtyItem.currentTime;
+      delete dirtyItem.duration;
+      delete dirtyItem.updatedAt;
+      delete dirtyItem.watched;
+      delete dirtyItem.isWatched;
+      delete dirtyItem.episodeProgressMap;
+      if (
+        typeof mergedItem.nameOriginal === 'string' &&
+        /^by\s+the\s+way$/i.test(mergedItem.nameOriginal.trim()) &&
+        mergedItem.id !== 'tt27998787' &&
+        mergedItem.imdbId !== 'tt27998787' &&
+        String(mergedItem.kpId || '') !== '5318639' &&
+        !/кстати/i.test(String(mergedItem.name || ''))
+      ) {
+        delete mergedItem.nameOriginal;
+      }
       if (mergedItem.type === 'series') {
         mergedItem.name =
           mergedItem.name.replace(/\s*\(S\d+[^)]*\)\s*/gi, '').trim() ||
@@ -12822,7 +13166,9 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
         mergedItem.kpId = '5354824';
         delete mergedItem.nameOriginal;
       }
-      const isEpDoneNow = cleanDur > 60 && cleanTime >= cleanDur * 0.85;
+      const isEpDoneNow =
+        Boolean(markWatched) ||
+        (cleanDur > 60 && cleanTime >= cleanDur * EPISODE_WATCHED_PROGRESS_THRESHOLD);
       const isMovieDoneNow =
         Boolean(markWatched) ||
         (cleanDur > 60 && cleanTime >= cleanDur * MOVIE_WATCHED_PROGRESS_THRESHOLD);
@@ -12851,12 +13197,14 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
         },
       };
       let nextWholeWatched: boolean | undefined = existing?.isWatched;
-      if (mergedItem.type === 'series') {
-        if (
+      const isDetailedMatchForSeries = Boolean(
+        mergedItem.type === 'series' &&
           seasonsMap.size > 0 &&
           detailedMeta &&
           (detailedMeta.id === mergedItem.id || areVodItemsSame(detailedMeta as any, mergedItem))
-        ) {
+      );
+      if (mergedItem.type === 'series') {
+        if (isDetailedMatchForSeries) {
           let totalKnown = 0;
           let watchedKnown = 0;
           seasonsMap.forEach((epsList, sN) => {
@@ -12881,25 +13229,66 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
               : existing?.isWatched;
       }
 
+      const isStillPlaying =
+        typeof forcePlayingState === 'boolean' ? forcePlayingState : isPlayingVodRef.current;
+      let storedSeason = season;
+      let storedEpisode = episode;
+      let storedCurrentTime = cleanTime;
+      let storedDuration = cleanDur;
+      const resolvedTotalEpInSeason =
+        seasonEpsCount > 0 ? seasonEpsCount : existing?.totalEpisodesInSeason;
+      const resolvedTotalSeasons =
+        totalSeasonsCount > 0 ? totalSeasonsCount : existing?.totalSeasons;
+      // When closing/finishing a series episode (>= 95% or end credits), advance the top-level Continue pointer
+      // directly to the next unwatched episode (preserving SxEy watched state in episodeProgressMap).
+      if (!isStillPlaying && mergedItem.type === 'series' && isEpDoneNow) {
+        const seasonsBounds: Record<number, number> = {};
+        if (isDetailedMatchForSeries) {
+          seasonsMap.forEach((epsList, sN) => {
+            if (epsList.length > 0) seasonsBounds[sN] = epsList.length;
+          });
+        }
+        const nextTarget = resolveSeriesContinueTarget({
+          season,
+          episode,
+          currentTime: cleanTime,
+          duration: cleanDur,
+          episodeProgressMap: updatedEpProgressMap,
+          totalEpisodesInSeason: resolvedTotalEpInSeason,
+          totalSeasons: resolvedTotalSeasons,
+          episodesBySeason: Object.keys(seasonsBounds).length > 0 ? seasonsBounds : undefined,
+          isWatched: nextWholeWatched,
+        });
+        if (nextTarget.advancedToNext) {
+          storedSeason = nextTarget.season;
+          storedEpisode = nextTarget.episode;
+          storedCurrentTime = nextTarget.currentTime;
+          storedDuration = nextTarget.duration;
+        } else if (nextTarget.allCompleted) {
+          nextWholeWatched = true;
+        }
+      }
+
       const nextEntry: VodWatchProgressEntry = {
         item: mergedItem,
-        season,
-        episode,
-        currentTime: cleanTime,
-        duration: cleanDur,
+        season: storedSeason,
+        episode: storedEpisode,
+        currentTime: storedCurrentTime,
+        duration: storedDuration,
         server: activeServer,
-        subLang: preferredSubLang,
+        subLang:
+          activeVodItem && areVodItemsSame(activeVodItem, item)
+            ? userDisabledSubRef.current || effectiveTitleSubLangRef.current === 'off'
+              ? 'off'
+              : preferredSubLang
+            : existing?.subLang || preferredSubLang,
         updatedAt: Date.now(),
         deviceName: detectCurrentDeviceName(),
         deviceId: getOrCreateCurrentDeviceId(),
-        isPlayingNow: typeof forcePlayingState === 'boolean' ? forcePlayingState : isPlayingVodRef.current,
+        isPlayingNow: isStillPlaying,
         ...(typeof nextWholeWatched === 'boolean' ? { isWatched: nextWholeWatched } : {}),
-        totalEpisodesInSeason:
-          seasonEpsCount > 0
-            ? seasonEpsCount
-            : existing?.totalEpisodesInSeason,
-        totalSeasons:
-          totalSeasonsCount > 0 ? totalSeasonsCount : existing?.totalSeasons,
+        totalEpisodesInSeason: resolvedTotalEpInSeason,
+        totalSeasons: resolvedTotalSeasons,
         episodesSortDesc:
           typeof episodesSortDesc === 'boolean'
             ? episodesSortDesc
@@ -12917,11 +13306,10 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
       next[canonicalKey] = nextEntry;
       const cleanMap = deduplicateProgressMap(next);
       watchProgressMapRef.current = cleanMap;
-      const isStillPlaying = typeof forcePlayingState === 'boolean' ? forcePlayingState : isPlayingVodRef.current;
       const episodeChanged = Boolean(
         existing &&
           mergedItem.type === 'series' &&
-          (existing.season !== season || existing.episode !== episode)
+          (existing.season !== storedSeason || existing.episode !== storedEpisode)
       );
       saveWatchProgressMap(cleanMap, activeProfileId, {
         immediateCloud: Boolean(immediateCloud) || !isStillPlaying || episodeChanged,
@@ -13099,12 +13487,21 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
     ];
     return {
       id: activeVodItem.id,
-      imdbId: activeVodItem.imdbId,
-      kpId: activeVodItem.kpId,
+      imdbId: detailedMeta?.imdbId || activeVodItem.imdbId,
+      kpId: detailedMeta?.kpId || activeVodItem.kpId,
       iedemFid: activeVodItem.iedemFid,
-      name: activeVodItem.name,
+      name:
+        (isRussianVodItem(detailedMeta || activeVodItem) ? detailedMeta?.name : undefined) ||
+        resolveRussianCardDisplayTitle(activeVodItem) ||
+        activeVodItem.name,
       type: activeVodItem.type,
-      poster: activeVodItem.poster || detailedMeta?.poster,
+      poster: resolveSafeVodPosterUrl({
+        ...activeVodItem,
+        kpId: detailedMeta?.kpId || activeVodItem.kpId,
+        country: detailedMeta?.country || activeVodItem.country,
+        poster: detailedMeta?.poster || activeVodItem.poster,
+        background: detailedMeta?.background || activeVodItem.background,
+      }),
       backdrop: detailedMeta?.background || activeVodItem.background,
       year: String(activeVodItem.releaseInfo || detailedMeta?.releaseInfo || '').slice(0, 16) || undefined,
       season: activeVodItem.type === 'series' ? selectedSeason : undefined,
@@ -13492,7 +13889,7 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
       if (effCurTime > 1) {
         const isDoneNow =
           activeVodItem.type === 'series'
-            ? effDur > 60 && effCurTime >= effDur * 0.85
+            ? effDur > 60 && effCurTime >= effDur * EPISODE_WATCHED_PROGRESS_THRESHOLD
             : effDur > 60 && effCurTime >= effDur * MOVIE_WATCHED_PROGRESS_THRESHOLD;
         const nextEpWatched = isDoneNow
           ? true
@@ -13511,12 +13908,36 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
           ...(typeof nextEpWatched === 'boolean' ? { isWatched: nextEpWatched } : {}),
         };
       }
+      let outSeason = liveSeason;
+      let outEpisode = liveEpisode;
+      let outCurTime = effCurTime;
+      let outDur = effDur;
+      if (!playing && activeVodItem.type === 'series') {
+        const nextTarget = resolveSeriesContinueTarget({
+          season: liveSeason,
+          episode: liveEpisode,
+          currentTime: effCurTime,
+          duration: effDur,
+          episodeProgressMap: nextEpMap,
+          totalEpisodesInSeason: cur.totalEpisodesInSeason,
+          totalSeasons: cur.totalSeasons,
+          isWatched: nextMovieIsWatched,
+        });
+        if (nextTarget.advancedToNext) {
+          outSeason = nextTarget.season;
+          outEpisode = nextTarget.episode;
+          outCurTime = nextTarget.currentTime;
+          outDur = nextTarget.duration;
+        } else if (nextTarget.allCompleted) {
+          nextMovieIsWatched = true;
+        }
+      }
       next[activeId] = {
         ...cur,
-        season: liveSeason,
-        episode: liveEpisode,
-        currentTime: effCurTime,
-        duration: effDur,
+        season: outSeason,
+        episode: outEpisode,
+        currentTime: outCurTime,
+        duration: outDur,
         ...(typeof nextMovieIsWatched === 'boolean' ? { isWatched: nextMovieIsWatched } : {}),
         episodeProgressMap: nextEpMap,
         deviceName: curDevName,
@@ -14311,13 +14732,26 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
     if (playerStatus === 'playing' || playerStatus === 'loading') {
       stopRadio();
     }
+    const latestTarget =
+      latestEntry.item.type === 'series'
+        ? resolveSeriesContinueTarget({
+            season: latestEntry.season,
+            episode: latestEntry.episode,
+            currentTime: latestEntry.currentTime,
+            duration: latestEntry.duration,
+            episodeProgressMap: latestEntry.episodeProgressMap,
+            totalEpisodesInSeason: latestEntry.totalEpisodesInSeason,
+            totalSeasons: latestEntry.totalSeasons,
+            isWatched: latestEntry.isWatched,
+          })
+        : null;
     const resumeSeason =
       latestEntry.item.type === 'series'
-        ? Math.max(1, Number(latestEntry.season) || 1)
+        ? Math.max(1, Number(latestTarget?.season ?? latestEntry.season) || 1)
         : 1;
     const resumeEpisode =
       latestEntry.item.type === 'series'
-        ? Math.max(1, Number(latestEntry.episode) || 1)
+        ? Math.max(1, Number(latestTarget?.episode ?? latestEntry.episode) || 1)
         : 1;
     handleOpenVod(latestEntry.item, true, resumeSeason, resumeEpisode);
     return true;
@@ -15324,6 +15758,52 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                 ? kpData.imdbId
                 : '';
             const origName = kpData.nameOriginal || kpData.nameEn || '';
+            const kpCountriesStr = Array.isArray(kpData.countries)
+              ? kpData.countries
+                  .map((c: { country?: string }) => c?.country)
+                  .filter(Boolean)
+                  .join(', ')
+              : entry.item.country;
+            const isRuKpCard = isRussianVodItem({
+              ...entry.item,
+              kpId: kpNum,
+              country: kpCountriesStr,
+              nameOriginal: origName || undefined,
+            });
+            if (isRuKpCard) {
+              setWatchProgressMap((prev) => {
+                const latestRef = watchProgressMapRef.current;
+                const baseMap = latestRef && Object.keys(latestRef).length > 0 ? latestRef : prev;
+                const cur = baseMap[id];
+                if (!cur) return prev;
+                const kpPosterClean =
+                  kpData.posterUrl && !/no-poster/i.test(String(kpData.posterUrl))
+                    ? String(kpData.posterUrl)
+                    : kpData.posterUrlPreview && !/no-poster/i.test(String(kpData.posterUrlPreview))
+                      ? String(kpData.posterUrlPreview).replace('/posters/kp_small/', '/posters/kp/')
+                      : cur.item.poster;
+                const next: Record<string, VodWatchProgressEntry> = {
+                  ...baseMap,
+                  [id]: {
+                    ...cur,
+                    item: {
+                      ...cur.item,
+                      name: kpData.nameRu || cur.item.name,
+                      country: kpCountriesStr || cur.item.country || 'Россия',
+                      poster: kpPosterClean || cur.item.poster,
+                      background: kpData.coverUrl || kpPosterClean || cur.item.background,
+                      imdbRating: kpData.ratingImdb ? String(kpData.ratingImdb) : cur.item.imdbRating,
+                      ratingKinopoisk: kpData.ratingKinopoisk ? String(kpData.ratingKinopoisk) : cur.item.ratingKinopoisk,
+                      imdbId: resolvedTt || cur.item.imdbId,
+                    },
+                  },
+                };
+                watchProgressMapRef.current = next;
+                saveWatchProgressMap(next, activeProfileId, { skipCloud: true });
+                return next;
+              });
+              return;
+            }
             if (resolvedTt) {
               return fetch(
                 `https://v3-cinemeta.strem.io/meta/${entry.item.type}/${resolvedTt}.json`
@@ -15416,14 +15896,19 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                 healedItem.name = 'Шоу Воли (ТНТ)';
                 healedItem.kpId = '5354824';
                 delete healedItem.nameOriginal;
+              } else if (isRuEntry) {
+                const healedRuName = resolveRussianCardDisplayTitle(healedItem);
+                if (healedRuName) healedItem.name = healedRuName;
               } else if (!isRuEntry && uiLang !== 'ru' && meta.name) {
                 healedItem.name = meta.name || healedItem.name;
               }
               healedItem.poster = isRuEntry
-                ? healedItem.poster || meta.poster
+                ? resolveSafeVodPosterUrl(healedItem) || healedItem.poster || meta.poster
                 : meta.poster || healedItem.poster;
               healedItem.background = isRuEntry
-                ? healedItem.background || meta.background
+                ? (healedItem.background && !isEnglishMetahubImageUrl(healedItem.background)
+                    ? healedItem.background
+                    : healedItem.poster) || meta.background
                 : meta.background || healedItem.background;
               healedItem.imdbRating = meta.imdbRating || healedItem.imdbRating;
               const next: Record<string, VodWatchProgressEntry> = {
@@ -15465,27 +15950,66 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
         <div className="absolute inset-x-0 bottom-0 z-10 h-1 bg-emerald-500/95 shadow-[0_0_8px_rgba(16,185,129,0.65)]" />
       );
     }
-    if (entry.currentTime <= 5) return null;
     const isSeries = entry.item.type === 'series';
+    const seriesTarget = isSeries
+      ? resolveSeriesContinueTarget({
+          season: entry.season,
+          episode: entry.episode,
+          currentTime: entry.currentTime,
+          duration: entry.duration,
+          episodeProgressMap: entry.episodeProgressMap,
+          totalEpisodesInSeason: entry.totalEpisodesInSeason,
+          totalSeasons: entry.totalSeasons,
+          episodesBySeason: entryStats?.episodesBySeason,
+          seasonsCount: entryStats?.seasonsCount,
+          isWatched: entry.isWatched,
+        })
+      : null;
+    if (seriesTarget?.allCompleted && !isLiveActive) {
+      return (
+        <div className="absolute inset-x-0 bottom-0 z-10 h-1 bg-emerald-500/95 shadow-[0_0_8px_rgba(16,185,129,0.65)]" />
+      );
+    }
+    if (seriesTarget?.isNextUp) {
+      return (
+        <div className="absolute inset-x-0 bottom-0 z-10 pt-10 pb-2 px-2.5 bg-gradient-to-t from-black/95 via-black/75 to-transparent flex flex-col gap-1.5">
+          <div className="flex items-center justify-between gap-1.5 flex-nowrap min-w-0">
+            <span className="text-[11px] font-bold tabular-nums tracking-tight whitespace-nowrap truncate drop-shadow text-white">
+              {`S${seriesTarget.season}:E${seriesTarget.episode}`}
+            </span>
+            <span className="text-[10.5px] font-bold tracking-tight text-sky-300 whitespace-nowrap shrink-0 drop-shadow">
+              {tr('Urm.', 'Next', 'След.')}
+            </span>
+          </div>
+          <div className="w-full h-1 rounded-full bg-white/25 overflow-hidden" />
+        </div>
+      );
+    }
+    const displaySeason = seriesTarget ? seriesTarget.season : entry.season;
+    const displayEpisode = seriesTarget ? seriesTarget.episode : entry.episode;
+    const displayTime = seriesTarget ? seriesTarget.currentTime : entry.currentTime;
+    if (displayTime <= 5) return null;
     const epOwnDur =
-      isSeries && entry.season && entry.episode
-        ? entry.episodeProgressMap?.[`S${entry.season}E${entry.episode}`]?.duration || 0
+      isSeries && displaySeason && displayEpisode
+        ? entry.episodeProgressMap?.[`S${displaySeason}E${displayEpisode}`]?.duration || 0
         : 0;
     const rawDur =
       epOwnDur > 60
         ? epOwnDur
-        : entry.duration && entry.duration > 60
-          ? entry.duration
-          : isSeries
-            ? 2700
-            : 5400;
+        : seriesTarget && seriesTarget.duration > 60
+          ? seriesTarget.duration
+          : entry.duration && entry.duration > 60
+            ? entry.duration
+            : isSeries
+              ? 2700
+              : 5400;
     const totalDur =
-      entry.currentTime >= rawDur
-        ? Math.ceil((entry.currentTime + 600) / 900) * 900
+      displayTime >= rawDur
+        ? Math.ceil((displayTime + 600) / 900) * 900
         : rawDur;
     const pct = Math.min(
       100,
-      Math.max(4, Math.round((entry.currentTime / totalDur) * 100))
+      Math.max(4, Math.round((displayTime / totalDur) * 100))
     );
 
     return (
@@ -15497,8 +16021,8 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
             }`}
           >
             {isSeries
-              ? `S${entry.season}:E${entry.episode} · ${formatWatchSeconds(entry.currentTime)}`
-              : `▶ ${formatWatchSeconds(entry.currentTime)}`}
+              ? `S${displaySeason}:E${displayEpisode} · ${formatWatchSeconds(displayTime)}`
+              : `▶ ${formatWatchSeconds(displayTime)}`}
           </span>
           <span className="text-[11px] font-bold tabular-nums text-sky-300 whitespace-nowrap shrink-0 drop-shadow">
             {pct}%
@@ -17652,18 +18176,7 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                         resolvedFileListStream.streamUrl ? (
                         <VodNativeHlsPlayer
                           key={`vod_fl_${activeVodItem.id}_${resolvedFileListStream.torrentId || 0}_${selectedSeason}_${selectedEpisode}`}
-                          hlsUrl={(() => {
-                            const base = resolvedFileListStream.streamUrl || '';
-                            if (!base) return base;
-                            const effSubLang =
-                              tvSettings.defaultSubLang === 'off' && selectedMkvSubIdx === null
-                                ? 'off'
-                                : preferredSubLang || tvSettings.defaultSubLang || 'ro';
-                            const sep = base.includes('?') ? '&' : '?';
-                            return `${base}${sep}subLang=${encodeURIComponent(effSubLang)}${
-                              selectedMkvSubIdx !== null ? `&subIdx=${selectedMkvSubIdx}` : ''
-                            }`;
-                          })()}
+                          hlsUrl={fileListPlayerHlsUrl}
                           durationHintSec={(() => {
                             const wp =
                               findWatchProgressEntry(watchProgressMap, activeVodItem) ||
@@ -17707,7 +18220,7 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                           preferredAudioLang={effectiveVodAudioPref}
                           preferredQuality={tvSettings.defaultVideoQuality}
                           initialSubFontSize={tvSettings.defaultSubFontSize}
-                          preferredSubLang={tvSettings.defaultSubLang}
+                          preferredSubLang={effectiveTitleSubLang}
                           startAtSeconds={resumeStartSeconds}
                           poster={effectivePlayerPoster}
                           backdropUrl={
@@ -17736,24 +18249,38 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                           imdbId={
                             activeVodItem.id.startsWith('tt')
                               ? activeVodItem.id
-                              : detailedMeta?.imdbId ||
+                              : activeVodItem.imdbId ||
+                              detailedMeta?.imdbId ||
                               resolvedFileListStream.selectedTorrent?.imdbId ||
                               activeVodItem.id
                           }
                           tmdbId={
                             detailedMeta?.moviedb_id || activeVodItem.moviedb_id
                           }
+                          mkvChapters={resolvedFileListStream.chapters}
                           mediaType={activeVodItem.type}
                           season={selectedSeason}
                           episode={selectedEpisode}
-                          subtitleVttUrl={activeSubVttUrl}
-                          subtitleLabel={activeSubLabel}
-                          subtitleCues={activeSubCues}
+                          subtitleVttUrl={
+                            effectiveTitleSubLang === 'off' ? null : activeSubVttUrl
+                          }
+                          subtitleLabel={
+                            effectiveTitleSubLang === 'off' ? '' : activeSubLabel
+                          }
+                          subtitleCues={
+                            effectiveTitleSubLang === 'off' ? [] : activeSubCues
+                          }
                           embeddedSubtitleTracks={mkvSubtitleTracks}
                           onSelectEmbeddedSubtitle={(trk) => {
                             const curPos = Math.floor(lastPlaybackTimeRef.current?.cur || 0);
                             if (curPos > 3) setResumeStartSeconds(curPos);
-                            userDisabledSubRef.current = false;
+                            const chosenLang =
+                              normalizeVodSubtitlePref(trk.langCode2) || preferredSubLang || 'ro';
+                            persistTitleSubtitlePref(
+                              activeVodItem,
+                              chosenLang === 'off' ? 'ro' : chosenLang,
+                              { keepCurrentSub: true }
+                            );
                             setUseManualOnlineSub(false);
                             usingMkvLiveSubRef.current = true;
                             setSelectedMkvSubIdx(trk.index);
@@ -17925,7 +18452,22 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                           onRequestOriginalAudio={() =>
                             handleRequestOriginalAudio(false)
                           }
-                          onApplyAutoSubtitle={({ vttBlobUrl, label, cues }) => {
+                          onApplyAutoSubtitle={({ vttBlobUrl, label, cues, isManual, langCode }) => {
+                            if (
+                              !isManual &&
+                              (userDisabledSubRef.current || effectiveTitleSubLangRef.current === 'off')
+                            ) {
+                              return;
+                            }
+                            if (isManual) {
+                              const chosenLang =
+                                normalizeVodSubtitlePref(langCode) || preferredSubLang || 'ro';
+                              persistTitleSubtitlePref(
+                                activeVodItem,
+                                chosenLang === 'off' ? 'ro' : chosenLang,
+                                { keepCurrentSub: true }
+                              );
+                            }
                             userDisabledSubRef.current = false;
                             usingMkvLiveSubRef.current = false;
                             setUseManualOnlineSub(true);
@@ -17935,29 +18477,27 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                           }}
                           onOpenSubtitleFinder={() => setIsSubFinderOpen(true)}
                           onClearSubtitle={() => {
-                            usingMkvLiveSubRef.current = false;
-                            userDisabledSubRef.current = true;
-                            setUseManualOnlineSub(true);
-                            setActiveSubVttUrl(null);
-                            setActiveSubLabel('');
-                            setActiveSubCues([]);
+                            persistTitleSubtitlePref(activeVodItem, 'off');
                           }}
                           onCreditsReached={() => {
-                            if (activeVodItem.type !== 'series') {
-                              const snap = lastPlaybackTimeRef.current;
-                              const curT = snap?.vodId === activeVodItem.id ? snap.cur : 0;
-                              const durT = snap?.vodId === activeVodItem.id ? snap.dur : 5400;
-                              updateWatchProgress(
-                                activeVodItem,
-                                selectedSeason,
-                                selectedEpisode,
-                                curT,
-                                durT,
-                                undefined,
-                                true,
-                                true
-                              );
-                            }
+                            const snap = lastPlaybackTimeRef.current;
+                            const curT = snap?.vodId === activeVodItem.id ? snap.cur : 0;
+                            const durT =
+                              snap?.vodId === activeVodItem.id && snap.dur > 60
+                                ? snap.dur
+                                : activeVodItem.type === 'series'
+                                  ? 2700
+                                  : 5400;
+                            updateWatchProgress(
+                              activeVodItem,
+                              selectedSeason,
+                              selectedEpisode,
+                              curT,
+                              durT,
+                              undefined,
+                              true,
+                              true
+                            );
                           }}
                           onTimeUpdate={(cur, dur, flushNow) => {
                             lastPlaybackTimeRef.current = {
@@ -18020,7 +18560,11 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                                 resolveDirectVodStreamClient({
                                   kp: foundKpId,
                                   imdb: resolvedImdb,
-                                  title: detailedMeta?.nameOriginal || activeVodItem.name,
+                                  title: resolveVodDirectQueryTitle({
+                                    isForeign: isCurrentVodForeign,
+                                    name: activeVodItem.name,
+                                    nameOriginal: detailedMeta?.nameOriginal || activeVodItem.nameOriginal,
+                                  }),
                                   type: 'series',
                                   season: nextEpisodeInfo.season,
                                   episode: nextEpisodeInfo.episode,
@@ -18169,7 +18713,7 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                           preferredAudioLang={effectiveVodAudioPref}
                           preferredQuality={tvSettings.defaultVideoQuality}
                           initialSubFontSize={tvSettings.defaultSubFontSize}
-                          preferredSubLang={tvSettings.defaultSubLang}
+                          preferredSubLang={effectiveTitleSubLang}
                           startAtSeconds={resumeStartSeconds}
                           poster={effectivePlayerPoster}
                           backdropUrl={
@@ -18198,7 +18742,8 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                           imdbId={
                             activeVodItem.id.startsWith('tt')
                               ? activeVodItem.id
-                              : detailedMeta?.imdbId ||
+                              : activeVodItem.imdbId ||
+                              detailedMeta?.imdbId ||
                               resolvedFileListStream?.selectedTorrent?.imdbId ||
                               activeVodItem.id
                           }
@@ -18208,16 +18753,20 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                           mediaType={activeVodItem.type}
                           season={selectedSeason}
                           episode={selectedEpisode}
-                          subtitleVttUrl={activeSubVttUrl}
+                          subtitleVttUrl={
+                            effectiveTitleSubLang === 'off' || userDisabledSubRef.current
+                              ? null
+                              : activeSubVttUrl
+                          }
                           subtitleLabel={
-                            userDisabledSubRef.current
+                            effectiveTitleSubLang === 'off' || userDisabledSubRef.current
                               ? ''
                               : activeSubLabel ||
                                 matchedOfflineVodItem?.savedSubLabel ||
                                 ''
                           }
                           subtitleCues={
-                            userDisabledSubRef.current
+                            effectiveTitleSubLang === 'off' || userDisabledSubRef.current
                               ? []
                               : activeSubCues.length > 0
                                 ? activeSubCues
@@ -18353,7 +18902,22 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                           onRequestOriginalAudio={() =>
                             handleRequestOriginalAudio(false)
                           }
-                          onApplyAutoSubtitle={({ vttBlobUrl, label, cues }) => {
+                          onApplyAutoSubtitle={({ vttBlobUrl, label, cues, isManual, langCode }) => {
+                            if (
+                              !isManual &&
+                              (userDisabledSubRef.current || effectiveTitleSubLangRef.current === 'off')
+                            ) {
+                              return;
+                            }
+                            if (isManual) {
+                              const chosenLang =
+                                normalizeVodSubtitlePref(langCode) || preferredSubLang || 'ro';
+                              persistTitleSubtitlePref(
+                                activeVodItem,
+                                chosenLang === 'off' ? 'ro' : chosenLang,
+                                { keepCurrentSub: true }
+                              );
+                            }
                             userDisabledSubRef.current = false;
                             setActiveSubVttUrl(vttBlobUrl);
                             setActiveSubLabel(label);
@@ -18361,27 +18925,27 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                           }}
                           onOpenSubtitleFinder={() => setIsSubFinderOpen(true)}
                           onClearSubtitle={() => {
-                            userDisabledSubRef.current = true;
-                            setActiveSubVttUrl(null);
-                            setActiveSubLabel('');
-                            setActiveSubCues([]);
+                            persistTitleSubtitlePref(activeVodItem, 'off');
                           }}
                           onCreditsReached={() => {
-                            if (activeVodItem.type !== 'series') {
-                              const snap = lastPlaybackTimeRef.current;
-                              const curT = snap?.vodId === activeVodItem.id ? snap.cur : 0;
-                              const durT = snap?.vodId === activeVodItem.id ? snap.dur : 5400;
-                              updateWatchProgress(
-                                activeVodItem,
-                                selectedSeason,
-                                selectedEpisode,
-                                curT,
-                                durT,
-                                undefined,
-                                true,
-                                true
-                              );
-                            }
+                            const snap = lastPlaybackTimeRef.current;
+                            const curT = snap?.vodId === activeVodItem.id ? snap.cur : 0;
+                            const durT =
+                              snap?.vodId === activeVodItem.id && snap.dur > 60
+                                ? snap.dur
+                                : activeVodItem.type === 'series'
+                                  ? 2700
+                                  : 5400;
+                            updateWatchProgress(
+                              activeVodItem,
+                              selectedSeason,
+                              selectedEpisode,
+                              curT,
+                              durT,
+                              undefined,
+                              true,
+                              true
+                            );
                           }}
                           onTimeUpdate={(cur, dur, flushNow) => {
                             lastPlaybackTimeRef.current = {
@@ -18444,7 +19008,11 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                                 resolveDirectVodStreamClient({
                                   kp: foundKpId,
                                   imdb: resolvedImdb,
-                                  title: detailedMeta?.nameOriginal || activeVodItem.name,
+                                  title: resolveVodDirectQueryTitle({
+                                    isForeign: isCurrentVodForeign,
+                                    name: activeVodItem.name,
+                                    nameOriginal: detailedMeta?.nameOriginal || activeVodItem.nameOriginal,
+                                  }),
                                   type: 'series',
                                   season: nextEpisodeInfo.season,
                                   episode: nextEpisodeInfo.episode,
@@ -21924,6 +22492,26 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                             <div className="flex items-start gap-3 sm:gap-4 overflow-x-auto pt-2 pb-4 px-3 -mx-3 no-scrollbar scroll-smooth">
                               {continueWatchingList.map((entry) => {
                                 const item = entry.item;
+                                const entryStats =
+                                  seriesEpStatsMap[item.id] ||
+                                  (item.imdbId ? seriesEpStatsMap[item.imdbId] : undefined);
+                                const seriesClickTarget =
+                                  item.type === 'series'
+                                    ? resolveSeriesContinueTarget({
+                                        season: entry.season,
+                                        episode: entry.episode,
+                                        currentTime: entry.currentTime,
+                                        duration: entry.duration,
+                                        episodeProgressMap: entry.episodeProgressMap,
+                                        totalEpisodesInSeason: entry.totalEpisodesInSeason,
+                                        totalSeasons: entry.totalSeasons,
+                                        episodesBySeason: entryStats?.episodesBySeason,
+                                        seasonsCount: entryStats?.seasonsCount,
+                                        isWatched: entry.isWatched,
+                                      })
+                                    : null;
+                                const openSeason = seriesClickTarget?.season ?? entry.season;
+                                const openEpisode = seriesClickTarget?.episode ?? entry.episode;
                                 const isLiveCard = false;
                                 const devLabel =
                                   sanitizeDeviceName(entry.deviceName) || 'TV';
@@ -21949,8 +22537,8 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                                         }
                                       }}
                                       onMouseEnter={() => handleFocusVodItem(item)}
-                                      onKeyDown={(e) => handleCardPlayKey(e, item, entry.season, entry.episode)}
-                                      onClick={() => handleOpenVod(item, false, entry.season, entry.episode)}
+                                      onKeyDown={(e) => handleCardPlayKey(e, item, openSeason, openEpisode)}
+                                      onClick={() => handleOpenVod(item, false, openSeason, openEpisode)}
                                       className="group w-full block text-left focus:outline-none cursor-pointer flex-1"
                                     >
                                       <div
@@ -23812,6 +24400,30 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
         setActiveSubLabel={setActiveSubLabel}
         setActiveSubCues={setActiveSubCues}
         setUseManualOnlineSub={setUseManualOnlineSub}
+        onApplyManualSubtitle={({
+          vttBlobUrl,
+          label,
+          langCode2,
+          cues,
+        }: {
+          vttBlobUrl: string;
+          label: string;
+          langCode2?: string;
+          cues: SubtitleCue[];
+        }) => {
+          const chosenLang =
+            normalizeVodSubtitlePref(langCode2) || preferredSubLang || 'ro';
+          persistTitleSubtitlePref(
+            activeVodItem,
+            chosenLang === 'off' ? 'ro' : chosenLang,
+            { keepCurrentSub: true }
+          );
+          usingMkvLiveSubRef.current = false;
+          setUseManualOnlineSub(true);
+          setActiveSubVttUrl(vttBlobUrl);
+          setActiveSubLabel(label);
+          setActiveSubCues(cues);
+        }}
       />
 
       {/* Persistent Spotify Music Background Audio Engine */}

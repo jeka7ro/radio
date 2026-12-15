@@ -25,6 +25,13 @@ import {
   isLocalHomeServer,
 } from '../../services/deviceContinuityService';
 import type { RemoteDetailItem } from './RemoteVodDetailModal';
+import {
+  handleVodPosterImgError,
+  isRussianVodItem,
+  pickKinopoiskCardFields,
+  resolveSafeVodPosterUrl,
+  type CinemetaItem,
+} from '../../views/smartTvLampaHelpers';
 
 export type RemoteBrowseSectionId =
   | 'home'
@@ -430,8 +437,27 @@ export const RemoteCatalogBrowser: React.FC<RemoteCatalogBrowserProps> = ({
 
         if (kpRes.status === 'fulfilled' && Array.isArray(kpRes.value?.items)) {
           for (const f of kpRes.value.items.slice(0, 10)) {
-            const title = f.nameRu || f.nameOriginal || f.nameEn || '';
-            if (!title) continue;
+            const countryStr = Array.isArray(f.countries)
+              ? f.countries.map((c: { country?: string }) => c?.country).filter(Boolean).join(', ')
+              : undefined;
+            const isRuKp = isRussianVodItem({
+              country: countryStr,
+              name: f.nameRu || f.nameOriginal || undefined,
+              nameOriginal: f.nameOriginal || f.nameEn || undefined,
+              kpId: f.kinopoiskId ? String(f.kinopoiskId) : undefined,
+            });
+            const cardFields = pickKinopoiskCardFields({
+              isRussian: isRuKp,
+              uiLang: 'ro',
+              kinopoiskId: f.kinopoiskId,
+              imdbId: f.imdbId,
+              nameRu: f.nameRu,
+              nameOriginal: f.nameOriginal,
+              nameEn: f.nameEn,
+              posterUrl: f.posterUrl,
+              posterUrlPreview: f.posterUrlPreview,
+            });
+            if (!cardFields.name) continue;
             const isSer =
               f.type === 'TV_SERIES' || f.type === 'MINI_SERIES' || f.type === 'TV_SHOW';
             combined.push({
@@ -439,8 +465,10 @@ export const RemoteCatalogBrowser: React.FC<RemoteCatalogBrowserProps> = ({
               imdbId: f.imdbId || undefined,
               kpId: f.kinopoiskId ? String(f.kinopoiskId) : undefined,
               type: isSer ? 'series' : 'movie',
-              name: title,
-              poster: f.posterUrlPreview || f.posterUrl,
+              name: cardFields.name,
+              nameOriginal: f.nameOriginal || f.nameEn || undefined,
+              country: countryStr,
+              poster: cardFields.poster,
               releaseInfo: f.year ? String(f.year) : undefined,
               rating: f.ratingKinopoisk ? String(f.ratingKinopoisk) : undefined,
             });
@@ -691,7 +719,9 @@ export const RemoteCatalogBrowser: React.FC<RemoteCatalogBrowserProps> = ({
       ) : (
         <>
           <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3.5">
-            {displayedItems.map((item) => (
+            {displayedItems.map((item) => {
+              const safePoster = resolveSafeVodPosterUrl(item as unknown as Partial<CinemetaItem>) || item.poster;
+              return (
               <button
                 key={`${item.id}_${item.name}`}
                 type="button"
@@ -701,12 +731,13 @@ export const RemoteCatalogBrowser: React.FC<RemoteCatalogBrowserProps> = ({
                 className="group text-left rounded-2xl bg-[#121318] hover:bg-[#191B23] border border-white/[0.08] overflow-hidden active:scale-[0.98] transition cursor-pointer flex flex-col min-w-0"
               >
                 <div className="relative w-full aspect-[2/3] bg-zinc-900 overflow-hidden">
-                  {item.poster ? (
+                  {safePoster ? (
                     <img
-                      src={item.poster}
+                      src={safePoster}
                       alt={item.name}
                       loading="lazy"
                       referrerPolicy="no-referrer"
+                      onError={(e) => handleVodPosterImgError(e, item as unknown as Partial<CinemetaItem>)}
                       className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-300"
                     />
                   ) : (
@@ -755,7 +786,8 @@ export const RemoteCatalogBrowser: React.FC<RemoteCatalogBrowserProps> = ({
                   </div>
                 </div>
               </button>
-            ))}
+              );
+            })}
           </div>
 
           {!isSearchMode && hasMore && (

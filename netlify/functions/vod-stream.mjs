@@ -2859,13 +2859,17 @@ export async function resolveVodStreamData({
 
   // 1. Check Official VK Video Curated Playlists & Verified Communities first (Russian TV Shows ONLY — never foreign or Romanian!)
   const cleanImdb = String(imdb || '').trim();
+  const matchCuratedShow = (s) => {
+    const kpList = Array.isArray(s.kpIds) ? s.kpIds : [];
+    const imdbList = Array.isArray(s.imdbIds) ? s.imdbIds : [];
+    if (cleanKp && kpList.includes(cleanKp)) return true;
+    if (cleanImdb && imdbList.includes(cleanImdb)) return true;
+    if (cleanImdb && imdbList.length > 0 && !imdbList.includes(cleanImdb)) return false;
+    if (cleanKp && kpList.length > 0 && !kpList.includes(cleanKp)) return false;
+    return Boolean(cleanTitle && s.titleRe && s.titleRe.test(cleanTitle));
+  };
   const matchedVkShow = !forceForeign && !isRomanianShow
-    ? VK_CURATED_SHOWS.find(
-      (s) =>
-        (cleanKp && s.kpIds.includes(cleanKp)) ||
-        (cleanImdb && Array.isArray(s.imdbIds) && s.imdbIds.includes(cleanImdb)) ||
-        (cleanTitle && s.titleRe.test(cleanTitle))
-    )
+    ? VK_CURATED_SHOWS.find(matchCuratedShow)
     : null;
   if (matchedVkShow) {
     const vkSeasons = await matchedVkShow.buildSeasons();
@@ -2942,11 +2946,7 @@ export async function resolveVodStreamData({
   // 2. Check Official RUTUBE Gazprom-Media TV Catalog (ТНТ, Пятница!, PREMIER, СТС — Russian TV Shows ONLY!)
   let rutubeFallbackRes = null;
   const matchedRutubeShow = !forceForeign && !isRomanianShow
-    ? RUTUBE_CURATED_SHOWS.find(
-      (s) =>
-        (cleanKp && s.kpIds.includes(cleanKp)) ||
-        (cleanTitle && s.titleRe.test(cleanTitle))
-    )
+    ? RUTUBE_CURATED_SHOWS.find(matchCuratedShow)
     : null;
   if (matchedRutubeShow) {
     const rutubeRes = await resolveRutubeCuratedShow(

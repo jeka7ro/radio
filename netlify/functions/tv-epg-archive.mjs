@@ -13,7 +13,7 @@ export default async (req) => {
 
     const feedUrls = getEpgFeedUrlsForCountry(country);
     const results = await Promise.allSettled(
-      feedUrls.map((u) => fetchAndParseXmltvFeed(u))
+      feedUrls.map((u) => fetchAndParseXmltvFeed(u, { includeArchive: true }))
     );
 
     const mergedArchive = {};
@@ -21,9 +21,21 @@ export default async (req) => {
 
     for (const r of results) {
       if (r.status !== 'fulfilled') continue;
-      Object.assign(mergedArchive, r.value.archiveChannels);
-      for (const [k, v] of Object.entries(r.value.keyMap)) {
-        if (!mergedKeyMap[k]) mergedKeyMap[k] = v;
+      for (const [cid, entry] of Object.entries(r.value.archiveChannels || {})) {
+        const prev = mergedArchive[cid];
+        if (!prev || (entry?.programmes?.length || 0) > (prev?.programmes?.length || 0)) {
+          mergedArchive[cid] = entry;
+        }
+      }
+      for (const [k, v] of Object.entries(r.value.keyMap || {})) {
+        const prevId = mergedKeyMap[k];
+        if (
+          !prevId ||
+          ((mergedArchive[prevId]?.programmes?.length || 0) === 0 &&
+            (mergedArchive[v]?.programmes?.length || 0) > 0)
+        ) {
+          mergedKeyMap[k] = v;
+        }
       }
     }
 

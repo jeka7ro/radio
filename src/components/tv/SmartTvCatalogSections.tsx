@@ -67,6 +67,8 @@ import {
   formatSeriesCardSubtitleText,
   getVodCardRatingInfo,
   isAdult18WatchItem,
+  isRussianVodItem,
+  pickKinopoiskCardFields,
   resolveSafeVodPosterUrl,
   handleVodPosterImgError,
   isAdminJekaProfile,
@@ -1037,17 +1039,33 @@ export const SmartTvCatalogSections: React.FC<any> = React.memo(({
               const countryStr = Array.isArray(f.countries)
                 ? f.countries.map((c: any) => c.country).filter(Boolean).join(', ')
                 : undefined;
+              const isRuKp = isRussianVodItem({
+                country: countryStr,
+                name: f.nameRu || f.nameEn,
+                nameOriginal: f.nameEn,
+                kpId: String(f.filmId),
+              });
+              const cardFields = pickKinopoiskCardFields({
+                isRussian: isRuKp,
+                uiLang: 'ro',
+                kinopoiskId: f.filmId,
+                nameRu: f.nameRu,
+                nameEn: f.nameEn,
+                posterUrl: f.posterUrl,
+                posterUrlPreview: f.posterUrlPreview,
+              });
               addUnique({
                 id: `kp_${f.filmId}`,
                 kpId: String(f.filmId),
                 type: isSer ? 'series' : 'movie',
-                name: f.nameEn || f.nameRu || `Film #${f.filmId}`,
+                name: cardFields.name,
                 nameOriginal: f.nameEn || undefined,
                 releaseInfo: f.year && f.year !== 'null' ? String(f.year) : '2026',
                 imdbRating: ratingNum > 0 ? String(ratingNum) : undefined,
                 ratingKinopoisk: ratingNum > 0 ? String(ratingNum) : undefined,
                 country: countryStr,
-                poster: f.posterUrlPreview || f.posterUrl,
+                poster: cardFields.poster,
+                background: cardFields.background,
                 qualityBadge: '4K UHD',
               });
             }
@@ -1153,19 +1171,35 @@ export const SmartTvCatalogSections: React.FC<any> = React.memo(({
             const countryStr = Array.isArray(f.countries)
               ? f.countries.map((c: any) => c.country).filter(Boolean).join(', ')
               : undefined;
+            const isRuKp = isRussianVodItem({
+              country: countryStr,
+              name: f.nameRu || f.nameOriginal,
+              nameOriginal: f.nameOriginal || f.nameEn,
+              kpId: String(f.kinopoiskId),
+            });
+            const cardFields = pickKinopoiskCardFields({
+              isRussian: isRuKp,
+              uiLang: 'ro',
+              kinopoiskId: f.kinopoiskId,
+              imdbId: validImdb,
+              nameRu: f.nameRu,
+              nameOriginal: f.nameOriginal,
+              nameEn: f.nameEn,
+              posterUrl: f.posterUrl,
+              posterUrlPreview: f.posterUrlPreview,
+            });
             addUnique({
               id: validImdb || `kp_${f.kinopoiskId}`,
               kpId: String(f.kinopoiskId),
               type: isSer ? 'series' : 'movie',
-              name: f.nameOriginal || f.nameEn || f.nameRu || `Film #${f.kinopoiskId}`,
+              name: cardFields.name,
               nameOriginal: f.nameOriginal || f.nameEn || undefined,
               releaseInfo: f.year && String(f.year) !== 'null' ? String(f.year) : '2026',
               imdbRating: ratingVal ? String(ratingVal) : undefined,
               ratingKinopoisk: f.ratingKinopoisk ? String(f.ratingKinopoisk) : undefined,
               country: countryStr,
-              poster: validImdb
-                ? `https://images.metahub.space/poster/medium/${validImdb}/img`
-                : f.posterUrlPreview || f.posterUrl,
+              poster: cardFields.poster,
+              background: cardFields.background,
               qualityBadge: '4K UHD',
             });
           }

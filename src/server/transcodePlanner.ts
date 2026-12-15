@@ -16,6 +16,7 @@ export interface TranscodeHostCaps {
   platform: string;
   vaapiAvailable: boolean;
   vaapiDevicePath: string;
+  vaapiLowPower?: boolean;
 }
 
 export type TranscodeOutputTarget =
@@ -283,6 +284,9 @@ export function planMediaTranscode(
       ffArgs.push(
         '-c:v',
         'h264_vaapi',
+        ...(host.vaapiLowPower !== false ? ['-low_power', '1'] : []),
+        '-bf',
+        '0',
         '-g',
         '48',
         '-b:v',

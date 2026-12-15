@@ -77,7 +77,15 @@ import {
   resolveVodArrowKeyBehavior,
   resolveStageTapZone,
   evaluateDoubleTapSeek,
+  resolveVodOutroStartSec,
+  recordLearnedSeriesSkipIntro,
+  resolveLearnedSeriesSkipIntro,
+  evaluateMidPlaybackRebufferStorm,
+  SERIES_LEARNED_SKIP_STORAGE_KEY,
   type StageTapZone,
+  type VodSkipSegment,
+  type ParsedMkvChaptersSkip,
+  type LearnedSeriesSkipEntry,
 } from '../../utils/vodSeekHelpers';
 
 export type TvSubFontSize = 'normal' | 'large' | 'xlarge';
@@ -192,6 +200,7 @@ interface VodNativeHlsPlayerProps {
   subtitle?: string;
   imdbId?: string;
   tmdbId?: string | number;
+  mkvChapters?: ParsedMkvChaptersSkip | null;
   mediaType?: 'movie' | 'series';
   season?: number;
   episode?: number;
@@ -205,6 +214,8 @@ interface VodNativeHlsPlayerProps {
     vttBlobUrl: string;
     label: string;
     cues: SubtitleCue[];
+    isManual?: boolean;
+    langCode?: string;
   }) => void;
   onOpenSubtitleFinder?: () => void;
   onClearSubtitle?: () => void;
@@ -291,6 +302,7 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
   subtitle,
   imdbId,
   tmdbId,
+  mkvChapters,
   mediaType = 'movie',
   season = 1,
   episode = 1,
@@ -576,6 +588,21 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
   >(null);
   const [apiNoIntro, setApiNoIntro] = useState<boolean>(false);
   const [isIntroApiSettled, setIsIntroApiSettled] = useState<boolean>(false);
+  const [learnedSkipMap, setLearnedSkipMap] = useState<
+    Record<string, LearnedSeriesSkipEntry>
+  >(() => {
+    try {
+      const raw = window.localStorage.getItem(SERIES_LEARNED_SKIP_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') return parsed;
+      }
+    } catch {
+      // ignore
+    }
+    return {};
+  });
+  const seekBurstOriginSecRef = useRef<number | null>(null);
   const hasAutoFocusedSkipIntroRef = useRef<string | null>(null);
   const lastStablePlaybackSecRef = useRef<number>(startAtSeconds || 0);
 
@@ -616,6 +643,8 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
   }, [season, episode]);
 
   useEffect(() => {
+    const nextMediaKey = normalizeVodMediaKey(season, episode, hlsUrl, dashUrl);
+    const sameEpisode = activeEpisodeMediaKeyRef.current === nextMediaKey;
     setAutoNextDismissed(false);
     setShowNextEpisodePrompt(false);
     hasTriggeredAutoNextRef.current = false;
@@ -624,10 +653,14 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
     watchedTicksInEpisodeRef.current = 0;
     hasAutoFocusedSkipIntroRef.current = null;
     flStallStrikeRef.current = 0;
-    setVideoDurationSec(0);
+    flRebufferStormStampsRef.current = [];
+    if (!sameEpisode) {
+      setVideoDurationSec(0);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hlsUrl, dashUrl]);
 
-  // Query BOTH IntroDB.app (curated consensus Recap + Intro + Outro) and TheIntroDB v2 in parallel for Netflix/Lampa-level accuracy on both Series and Movies
+  // Query IntroDB.app, TheIntroDB v2, and IntroHater in parallel (all with /api/tv-proxy + direct fallback for LG webOS reliability)
   useEffect(() => {
     const cleanImdb =
       imdbId && imdbId.startsWith('tt')
@@ -648,16 +681,15 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
 
     let active = true;
     const ctrl = new AbortController();
-    const timer = window.setTimeout(() => ctrl.abort(), 4500);
+    const timer = window.setTimeout(() => ctrl.abort(), 7000);
 
-    const fetchIntroDbApp = async (): Promise<any | null> => {
-      if (!cleanImdb) return null;
-      const sParam = mediaType === 'series' ? season : 0;
-      const eParam = mediaType === 'series' ? episode : 0;
-      const targetUrl = `https://api.introdb.app/segments?imdb_id=${encodeURIComponent(cleanImdb)}&season=${sParam}&episode=${eParam}`;
+    const fetchJsonWithProxy = async (
+      targetUrl: string,
+      referer: string
+    ): Promise<any | null> => {
       try {
         const res = await fetch(
-          `/api/tv-proxy?raw=1&url=${encodeURIComponent(targetUrl)}&ref=${encodeURIComponent('https://introdb.app/')}`,
+          `/api/tv-proxy?raw=1&url=${encodeURIComponent(targetUrl)}&ref=${encodeURIComponent(referer)}`,
           { signal: ctrl.signal }
         );
         if (res.ok) {
@@ -679,35 +711,49 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
       return null;
     };
 
+    const fetchIntroDbApp = async (): Promise<any | null> => {
+      if (!cleanImdb) return null;
+      const sParam = mediaType === 'series' ? season : 0;
+      const eParam = mediaType === 'series' ? episode : 0;
+      return fetchJsonWithProxy(
+        `https://api.introdb.app/segments?imdb_id=${encodeURIComponent(cleanImdb)}&season=${sParam}&episode=${eParam}`,
+        'https://introdb.app/'
+      );
+    };
+
     const fetchTheIntroDbV2 = async (): Promise<any | null> => {
       const idQuery = cleanImdb
         ? `imdb_id=${encodeURIComponent(cleanImdb)}`
         : `tmdb_id=${encodeURIComponent(cleanTmdb)}`;
       const epQuery =
         mediaType === 'series' ? `&season=${season}&episode=${episode}` : '';
-      try {
-        const res = await fetch(
-          `https://api.theintrodb.org/v2/media?${idQuery}${epQuery}`,
-          { signal: ctrl.signal }
-        );
-        if (!res.ok) return null;
-        const d = await res.json();
-        return d && typeof d === 'object' ? d : null;
-      } catch {
-        return null;
-      }
+      return fetchJsonWithProxy(
+        `https://api.theintrodb.org/v2/media?${idQuery}${epQuery}`,
+        'https://theintrodb.org/'
+      );
+    };
+
+    const fetchIntroHater = async (): Promise<any[] | null> => {
+      if (!cleanImdb || mediaType !== 'series') return null;
+      const data = await fetchJsonWithProxy(
+        `https://introhater.com/api/segments/${encodeURIComponent(`${cleanImdb}:${season}:${episode}`)}`,
+        'https://introhater.com/'
+      );
+      return Array.isArray(data) ? data : null;
     };
 
     void (async () => {
       try {
-        const [resApp, resV2] = await Promise.allSettled([
+        const [resApp, resV2, resHater] = await Promise.allSettled([
           fetchIntroDbApp(),
           fetchTheIntroDbV2(),
+          fetchIntroHater(),
         ]);
         if (!active) return;
 
         const dApp = resApp.status === 'fulfilled' ? resApp.value : null;
         const dV2 = resV2.status === 'fulfilled' ? resV2.value : null;
+        const dHater = resHater.status === 'fulfilled' ? resHater.value : null;
 
         const segments: Array<{
           id: string;
@@ -899,12 +945,67 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
               }
             }
           }
+
+          // 3b. 3rd Consensus Source: IntroHater (Recap / Intro) when neither IntroDB nor TheIntroDB had them
+          if (Array.isArray(dHater) && dHater.length > 0) {
+            for (const hs of dHater) {
+              const s = Number(hs?.start);
+              const e = Number(hs?.end);
+              const lbl = String(hs?.label || '').toLowerCase();
+              if (!Number.isFinite(s) || !Number.isFinite(e) || e <= s + 10) continue;
+              if (!recapAdded && /recap|previously/.test(lbl) && s < 300) {
+                const rs = Math.max(1, Math.floor(s));
+                const re = Math.ceil(e);
+                segments.push({
+                  id: `hater_recap_${rs}_${re}`,
+                  type: 'recap',
+                  startSec: rs,
+                  endSec: re,
+                  label: 'Sari peste Recapitulare',
+                  toastLabel: 'Recapitulare Omisă',
+                });
+                recapAdded = true;
+              } else if (
+                !explicitNoIntro &&
+                !introAdded &&
+                !/credits|outro|ending|recap/.test(lbl) &&
+                s < 1500 &&
+                !(s <= 3 && e - s <= 22)
+              ) {
+                const is = Math.max(2, Math.floor(s));
+                const ie = Math.ceil(e);
+                segments.push({
+                  id: `hater_intro_${is}_${ie}`,
+                  type: 'intro',
+                  startSec: is,
+                  endSec: ie,
+                  label: 'Sari peste Intro',
+                  toastLabel: 'Intro Omis',
+                });
+                introAdded = true;
+              }
+            }
+          }
         }
 
         // 4. OUTRO / CREDITS & POST-CREDITS timestamps (Series & Movies)
         const minValidOutroSec = mediaType === 'series' ? 300 : 1200;
         const outroStartCandidates: number[] = [];
         const outroEndCandidates: number[] = [];
+
+        if (Array.isArray(dHater) && dHater.length > 0) {
+          for (const hs of dHater) {
+            const s = Number(hs?.start);
+            const e = Number(hs?.end);
+            const lbl = String(hs?.label || '').toLowerCase();
+            if (/credits|outro|ending/.test(lbl) && Number.isFinite(s) && s > minValidOutroSec) {
+              outroStartCandidates.push(Math.floor(s));
+              if (Number.isFinite(e) && e > s + 5) {
+                outroEndCandidates.push(Math.ceil(e));
+              }
+            }
+          }
+        }
 
         if (dApp?.outro && typeof dApp.outro === 'object') {
           const oStart =
@@ -1339,6 +1440,7 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
   const flMseReaderDoneRef = useRef<boolean>(false);
   const flRetryCountRef = useRef<number>(0);
   const flStallStrikeRef = useRef<number>(0);
+  const flRebufferStormStampsRef = useRef<number[]>([]);
 
   const loadFileListStreamIntoVideo = (
     video: HTMLVideoElement,
@@ -2087,12 +2189,19 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
               const { vttBlobUrl, cues } = await downloadSubtitleAsVttBlobUrl(
                 autoTrack.url
               );
-              if (!cancelled && cues.length > 0 && !hasActiveSubtitleRef.current) {
+              if (
+                !cancelled &&
+                cues.length > 0 &&
+                !hasActiveSubtitleRef.current &&
+                preferredSubLangRef.current !== 'off'
+              ) {
                 setActiveSubTrackId(autoTrack.id);
                 applyAutoSubCbRef.current?.({
                   vttBlobUrl,
                   label: autoTrack.langLabel,
                   cues,
+                  isManual: false,
+                  langCode: autoTrack.langCode2,
                 });
               }
             } catch {
@@ -2125,6 +2234,8 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
         vttBlobUrl,
         label: track.langLabel,
         cues,
+        isManual: true,
+        langCode: track.langCode2,
       });
       setOpenMenu('none');
       const video = videoRef.current;
@@ -3532,21 +3643,17 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
   // 2) Subtitle Explicit Theme/Opening Marker (or dialogue gap ONLY when backed by an explicit music/theme cue)
   // 3) Explicit long-form reality TV shows fallback ONLY (Asia Express tt10295772, America Express, Survivor, etc.) —
   //    NEVER invent blind fake Intro/Recap timestamps on normal scripted series not indexed in IntroDB!
-  const detectedSkipSegments = useMemo<
-    Array<{
-      id: string;
-      type: 'recap' | 'intro';
-      startSec: number;
-      endSec: number;
-      label: string;
-      toastLabel: string;
-    }>
-  >(() => {
+  const detectedSkipSegments = useMemo<VodSkipSegment[]>(() => {
     if (mediaType !== 'series') return [];
     if (apiSkipSegments.length > 0) return apiSkipSegments;
     if (apiNoIntro) return [];
-    // Wait for IntroDB.app / TheIntroDB v2 before considering subtitle/reality fallbacks
+    // Wait for IntroDB.app / TheIntroDB v2 / IntroHater before considering chapter/subtitle/learned fallbacks
     if ((imdbId || tmdbId) && !isIntroApiSettled) return [];
+
+    // 2. Exact Embedded MKV Chapters (Intro / Opening / Recap / Заставка)
+    if (mkvChapters?.skipSegments && mkvChapters.skipSegments.length > 0) {
+      return mkvChapters.skipSegments;
+    }
 
     if (subtitleCues && subtitleCues.length >= 12) {
       const isExplicitThemeMarker = (text: string): boolean => {
@@ -3562,7 +3669,11 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
           t.includes('[intro') ||
           t.includes('(intro') ||
           t.includes('[generic') ||
-          t.includes('(generic')
+          t.includes('(generic') ||
+          t.includes('заставка') ||
+          t.includes('главная тема') ||
+          t.includes('вступительная') ||
+          t.includes('genericul')
         );
       };
 
@@ -3619,6 +3730,11 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
         return (
           t.includes('[music') ||
           t.includes('(music') ||
+          t.includes('[музык') ||
+          t.includes('(музык') ||
+          t.includes('♪') ||
+          t.includes('♫') ||
+          t.includes('muzic') ||
           isExplicitThemeMarker(t)
         );
       };
@@ -3697,17 +3813,29 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
       ];
     }
 
+    // 5. Smart per-series learned Skip Intro (learned when user deliberately fast-forwards an opening intro on an unindexed series)
+    const learnedKeys = [
+      imdbId && imdbId.startsWith('tt') ? imdbId : '',
+      title ? `title:${title.toLowerCase().trim()}` : '',
+    ].filter(Boolean);
+    const learnedSeg = resolveLearnedSeriesSkipIntro(learnedSkipMap, learnedKeys);
+    if (learnedSeg) {
+      return [learnedSeg];
+    }
+
     return [];
   }, [
     mediaType,
     apiSkipSegments,
     apiNoIntro,
     isIntroApiSettled,
+    mkvChapters,
     subtitleCues,
     title,
     subtitle,
     imdbId,
     tmdbId,
+    learnedSkipMap,
   ]);
 
   const activeSkipSegment = useMemo(() => {
@@ -3794,30 +3922,20 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
 
   // Smart End-of-Episode (Series) & End-of-Movie (Movies) Credits Detection:
   // Compares displayTimeSec >= resolvedOutroStartSec directly (identical to Skip Intro/Recap):
-  // 1) Exact IntroDB.app + TheIntroDB v2 consensus credits/outro start timestamp
-  // 2) Subtitle explicit [end credits] / [closing theme] marker or end-of-dialogue detection
-  // 3) Verified duration fallback (last 90s for series, last 180s for movies)
+  // 1) Exact IntroDB.app + TheIntroDB v2 + IntroHater consensus credits/outro start timestamp
+  // 2) Embedded MKV Credits/Outro chapter
+  // 3) Subtitle explicit [end credits] / [closing theme] / [титры] marker or end-of-dialogue detection
+  // 4) Verified duration OR probed durationHintSec fallback (WORKS on BOTH FileList/Kinozal torrents AND Direct streams!)
   const resolvedOutroStartSec = useMemo<number | null>(() => {
     const minValidSec = mediaType === 'series' ? 300 : 1200;
+    const knownDurationSec =
+      hasVerifiedDuration && videoDurationSec > minValidSec
+        ? videoDurationSec
+        : durationHintSec && durationHintSec > minValidSec
+          ? durationHintSec
+          : 0;
 
-    // 1. Exact API Outro / Credits start timestamp
-    if (apiOutroStartSec && apiOutroStartSec > minValidSec) {
-      if (
-        hasVerifiedDuration &&
-        videoDurationSec > minValidSec &&
-        apiOutroStartSec >= videoDurationSec - 10
-      ) {
-        return Math.max(
-          minValidSec,
-          Math.floor(
-            videoDurationSec - (mediaType === 'series' ? 90 : 180)
-          )
-        );
-      }
-      return apiOutroStartSec;
-    }
-
-    // 2. Subtitle credits marker or end-of-dialogue detection
+    let subtitleCreditsStartSec: number | null = null;
     if (subtitleCues && subtitleCues.length >= 15) {
       const minSubCreditsSec = mediaType === 'series' ? 600 : 1800;
       const isExplicitCreditsMarker = (text: string): boolean => {
@@ -3831,6 +3949,8 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
           t.includes('(ending theme') ||
           t.includes('[credits') ||
           t.includes('(credits') ||
+          t.includes('[титр') ||
+          t.includes('(титр') ||
           t.includes('generic final')
         );
       };
@@ -3838,16 +3958,14 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
       const explicitCreditsCue = subtitleCues.find(
         (c) =>
           c.start >= minSubCreditsSec &&
-          (!hasVerifiedDuration ||
+          (knownDurationSec <= minValidSec ||
             c.start >=
-            videoDurationSec - (mediaType === 'series' ? 360 : 600)) &&
+              knownDurationSec - (mediaType === 'series' ? 360 : 600)) &&
           isExplicitCreditsMarker(c.text)
       );
       if (explicitCreditsCue) {
-        return Math.floor(explicitCreditsCue.start);
-      }
-
-      if (hasVerifiedDuration && videoDurationSec > minValidSec) {
+        subtitleCreditsStartSec = Math.floor(explicitCreditsCue.start);
+      } else if (knownDurationSec > minValidSec) {
         const cleanCues = subtitleCues.filter((c) => {
           const t = (c.text || '').toLowerCase();
           return (
@@ -3861,36 +3979,31 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
         });
         const lastCue = cleanCues[cleanCues.length - 1];
         if (lastCue && lastCue.end > minValidSec) {
-          const remAfterLastCue = videoDurationSec - lastCue.end;
+          const remAfterLastCue = knownDurationSec - lastCue.end;
           const minRem = mediaType === 'series' ? 25 : 35;
           const maxRem = mediaType === 'series' ? 240 : 480;
           if (remAfterLastCue >= minRem && remAfterLastCue <= maxRem) {
-            return Math.ceil(lastCue.end + 2);
+            subtitleCreditsStartSec = Math.ceil(lastCue.end + 2);
           }
         }
       }
     }
 
-    // 3. Verified duration or reliable runtime fallback
-    if (hasVerifiedDuration && videoDurationSec > minValidSec) {
-      return Math.floor(
-        videoDurationSec - (mediaType === 'series' ? 90 : 180)
-      );
-    }
-    if (!isFileListStream && durationHintSec && durationHintSec > minValidSec) {
-      return Math.floor(
-        durationHintSec - (mediaType === 'series' ? 90 : 180)
-      );
-    }
-
-    return null;
+    return resolveVodOutroStartSec({
+      mediaType,
+      apiOutroStartSec,
+      chapterOutroStartSec: mkvChapters?.outroStartSec,
+      subtitleCreditsStartSec,
+      videoDurationSec: hasVerifiedDuration ? videoDurationSec : 0,
+      durationHintSec,
+    });
   }, [
     mediaType,
     apiOutroStartSec,
+    mkvChapters,
     subtitleCues,
     hasVerifiedDuration,
     videoDurationSec,
-    isFileListStream,
     durationHintSec,
   ]);
 
@@ -3950,11 +4063,15 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
       return;
     }
 
+    const hasKnownDuration =
+      hasVerifiedDuration ||
+      (durationHintSec > (mediaType === 'series' ? 300 : 1200));
+
     if (
       displayTimeSec >= resolvedOutroStartSec &&
-      watchedTicksInEpisodeRef.current >= 6
+      watchedTicksInEpisodeRef.current >= 3
     ) {
-      if (mediaType === 'movie' && !hasReportedCreditsWatchedRef.current) {
+      if (!hasReportedCreditsWatchedRef.current) {
         hasReportedCreditsWatchedRef.current = true;
         onCreditsReachedRef.current?.();
       }
@@ -3964,8 +4081,8 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
       if (
         onNextEpisode &&
         status === 'playing' &&
-        watchedTicksInEpisodeRef.current >= 15 &&
-        ((hasVerifiedDuration && remainingTimeSec <= 2) ||
+        watchedTicksInEpisodeRef.current >= 12 &&
+        ((hasKnownDuration && remainingTimeSec <= 2) ||
           (apiOutroEndSec !== null &&
             apiOutroEndSec > resolvedOutroStartSec + 15 &&
             displayTimeSec >= apiOutroEndSec - 1))
@@ -3987,11 +4104,13 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
     onNextEpisode,
     autoNextDismissed,
     hasVerifiedDuration,
+    durationHintSec,
     displayTimeSec,
     remainingTimeSec,
     resolvedOutroStartSec,
     apiOutroEndSec,
     showNextEpisodePrompt,
+    status,
   ]);
 
   // Auto-focus the Next Episode / End-of-Movie primary button when it appears and no menu is open
@@ -4254,6 +4373,9 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
     const targetSec = Math.max(0, baseSec + deltaSec);
 
     const prevAccum = cumulativeSeekDeltaSecRef.current;
+    if (prevAccum === 0) {
+      seekBurstOriginSecRef.current = currentEff;
+    }
     const newAccum =
       (prevAccum > 0 && deltaSec > 0) || (prevAccum < 0 && deltaSec < 0)
         ? prevAccum + deltaSec
@@ -4293,6 +4415,43 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
       window.clearTimeout(seekHudTimerRef.current);
     }
     seekHudTimerRef.current = window.setTimeout(() => {
+      const originSec = seekBurstOriginSecRef.current;
+      seekBurstOriginSecRef.current = null;
+      if (
+        originSec !== null &&
+        mediaType === 'series' &&
+        isIntroApiSettled &&
+        apiSkipSegments.length === 0 &&
+        !apiNoIntro &&
+        !(mkvChapters?.skipSegments && mkvChapters.skipSegments.length > 0) &&
+        clampedTarget - originSec >= 20 &&
+        clampedTarget - originSec <= 130 &&
+        originSec <= 480
+      ) {
+        const learnedKeys = [
+          imdbId && imdbId.startsWith('tt') ? imdbId : '',
+          title ? `title:${title.toLowerCase().trim()}` : '',
+        ].filter(Boolean);
+        if (learnedKeys.length > 0) {
+          setLearnedSkipMap((prev) => {
+            const next = recordLearnedSeriesSkipIntro(
+              prev,
+              learnedKeys,
+              originSec,
+              clampedTarget
+            );
+            try {
+              window.localStorage.setItem(
+                SERIES_LEARNED_SKIP_STORAGE_KEY,
+                JSON.stringify(next)
+              );
+            } catch {
+              // ignore
+            }
+            return next;
+          });
+        }
+      }
       if (!isSeekingFileListRef.current) {
         setSeekHudData(null);
       }
@@ -4633,6 +4792,40 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
             // ignore
           }
         }
+        // Detect repeated mid-playback rebuffer storms (e.g. slow 0.2 MB/s torrent freezing every 10s)
+        // and seamlessly fail over to a faster 1080p H.264 torrent or Direct HLS at the current timestamp!
+        if (
+          stalledMs >= 4500 &&
+          !v.seeking &&
+          !v.paused &&
+          onStreamError
+        ) {
+          const storm = evaluateMidPlaybackRebufferStorm({
+            nowMs: now,
+            stallTimestampsMs: flRebufferStormStampsRef.current,
+            hasRenderedFirstFrame: hasRenderedFirstFrameRef.current,
+            currentTimeSec: v.currentTime || 0,
+            remainingTimeSec: remainingTimeSecRef.current,
+            isSeeking: Boolean(v.seeking || isSeekingFileListRef.current),
+            isUserPaused: userIntentionallyPausedRef.current,
+            lastSeekAtMs: lastSeekAttemptMsRef.current,
+          });
+          flRebufferStormStampsRef.current = storm.nextTimestampsMs;
+          if (storm.shouldFailover) {
+            flRebufferStormStampsRef.current = [];
+            lastAutoRecoverWallMsRef.current = now;
+            setSeekToast('Sursă lentă · Comutare automată pe stream rapid...');
+            if (seekToastTimerRef.current) {
+              window.clearTimeout(seekToastTimerRef.current);
+            }
+            seekToastTimerRef.current = window.setTimeout(() => {
+              setSeekToast(null);
+            }, 2600);
+            hideFrozenFrame();
+            onStreamError();
+            return;
+          }
+        }
         // For FileList torrent streams, never kill an active ffmpeg stream during normal P2P piece buffering;
         // only reconnect if the HTTP stream genuinely ended/errored early, or if completely dead for >= 35s.
         const streamDiedEarly =
@@ -4834,6 +5027,8 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
           vttBlobUrl,
           label: roTrack.langLabel,
           cues,
+          isManual: true,
+          langCode: roTrack.langCode2,
         });
         showTransportToast(`Subtitrări: ${roTrack.langLabel || 'Română'}`);
       } catch {
@@ -6629,6 +6824,35 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
               ensureAutoPlay(e.currentTarget);
             }
           }}
+          onWaiting={(e) => {
+            if (!isFileListStream || !onStreamError) return;
+            const v = e.currentTarget;
+            const now = Date.now();
+            const storm = evaluateMidPlaybackRebufferStorm({
+              nowMs: now,
+              stallTimestampsMs: flRebufferStormStampsRef.current,
+              hasRenderedFirstFrame: hasRenderedFirstFrameRef.current,
+              currentTimeSec: v.currentTime || 0,
+              remainingTimeSec: remainingTimeSecRef.current,
+              isSeeking: Boolean(v.seeking || isSeekingFileListRef.current),
+              isUserPaused: userIntentionallyPausedRef.current,
+              lastSeekAtMs: lastSeekAttemptMsRef.current,
+            });
+            flRebufferStormStampsRef.current = storm.nextTimestampsMs;
+            if (storm.shouldFailover) {
+              flRebufferStormStampsRef.current = [];
+              lastAutoRecoverWallMsRef.current = now;
+              setSeekToast('Sursă lentă · Comutare automată pe stream rapid...');
+              if (seekToastTimerRef.current) {
+                window.clearTimeout(seekToastTimerRef.current);
+              }
+              seekToastTimerRef.current = window.setTimeout(() => {
+                setSeekToast(null);
+              }, 2600);
+              hideFrozenFrame();
+              onStreamError();
+            }
+          }}
           onPlaying={(e) => {
             hideFrozenFrame();
             if (nativeHlsFallbackTimerRef.current !== null) {
@@ -7057,6 +7281,10 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
                 type="button"
                 data-vod-autonext-btn="true"
                 onClick={() => {
+                  if (!hasReportedCreditsWatchedRef.current) {
+                    hasReportedCreditsWatchedRef.current = true;
+                    onCreditsReachedRef.current?.();
+                  }
                   hasTriggeredAutoNextRef.current = true;
                   setShowNextEpisodePrompt(false);
                   onNextEpisode();

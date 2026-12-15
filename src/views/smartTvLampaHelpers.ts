@@ -4,9 +4,33 @@ import {
 import { scoreSmartSearchMatch } from "../utils/smartSearch";
 import {
   MOVIE_WATCHED_PROGRESS_THRESHOLD,
+  EPISODE_WATCHED_PROGRESS_THRESHOLD,
   isMovieProgressWatched,
+  isSeriesEpisodeFinished,
+  resolveSeriesContinueTarget,
+  isExactZvyozdyShowItem,
+  resolveOriginalCardPosterPreference,
+  pickKinopoiskCardFields,
+  mergeRussianSeriesEpisodes,
+  isEnglishMetahubImageUrl,
+  type SeriesContinueTarget,
+  type ParsedMkvChaptersSkip,
+  type SeriesEpisodeMetaLike,
 } from "../utils/vodSeekHelpers";
-export { MOVIE_WATCHED_PROGRESS_THRESHOLD, isMovieProgressWatched };
+export {
+  MOVIE_WATCHED_PROGRESS_THRESHOLD,
+  EPISODE_WATCHED_PROGRESS_THRESHOLD,
+  isMovieProgressWatched,
+  isSeriesEpisodeFinished,
+  resolveSeriesContinueTarget,
+  isExactZvyozdyShowItem,
+  resolveOriginalCardPosterPreference,
+  pickKinopoiskCardFields,
+  mergeRussianSeriesEpisodes,
+  isEnglishMetahubImageUrl,
+  type SeriesContinueTarget,
+  type SeriesEpisodeMetaLike,
+};
 import {
   TvPreferredQuality,
   TvSubFontSize,
@@ -684,12 +708,7 @@ export function isRussianVodItem(
   const idStr = String(item.id || '');
   const imdbStr = String(item.imdbId || '');
   if (
-    idStr === 'tt31712367' ||
-    imdbStr === 'tt31712367' ||
-    idStr === 'kp_5508530' ||
-    item.kpId === '5508530' ||
-    String(item.kpId) === '5508530' ||
-    /zvyozdy|зв[её]зды/i.test(item.name || '') ||
+    isExactZvyozdyShowItem(item) ||
     idStr === 'tt27636698' ||
     imdbStr === 'tt27636698' ||
     idStr === 'kp_5354824' ||
@@ -772,12 +791,7 @@ export function isRussianTvShowItem(
   const idStr = String(item.id || '');
   const imdbStr = String(item.imdbId || '');
   if (
-    idStr === 'tt31712367' ||
-    imdbStr === 'tt31712367' ||
-    idStr === 'kp_5508530' ||
-    item.kpId === '5508530' ||
-    String(item.kpId) === '5508530' ||
-    /zvyozdy|зв[её]зды/i.test(item.name || '') ||
+    isExactZvyozdyShowItem(item) ||
     idStr === 'tt27636698' ||
     imdbStr === 'tt27636698' ||
     idStr === 'kp_5354824' ||
@@ -951,41 +965,300 @@ export function resolveSafeVodPosterUrl(
   item?: Partial<CinemetaItem> | null
 ): string {
   if (!item) return buildFallbackVodPosterDataUri('');
-  const isZvyozdyCard =
-    item.id === 'tt31712367' ||
-    item.id === 'kp_5508530' ||
-    String(item.kpId || '') === '5508530' ||
-    /zvyozdy|зв[её]зд/i.test(String(item.name || ''));
-  if (isZvyozdyCard) return '/posters/zvyozdy.jpg';
+  const isExactZvyozdy = isExactZvyozdyShowItem(item);
+  const isRussian = isRussianVodItem(item) || isRussianTvShowItem(item);
+  const preferred = resolveOriginalCardPosterPreference({
+    isRussian,
+    isExactZvyozdy,
+    kpId: item.kpId,
+    poster: item.poster,
+    background: item.background,
+    imdbId: item.imdbId,
+    id: item.id,
+  });
+  return preferred || buildFallbackVodPosterDataUri(item.name);
+}
 
-  if (
-    item.poster &&
-    !item.poster.includes('tt31712367') &&
-    !item.poster.includes('pl.img.gg') &&
-    isValidVodPosterHttpUrl(item.poster)
-  ) {
-    return item.poster.replace('/posters/kp_small/', '/posters/kp/');
-  }
-  if (
-    item.background &&
-    !item.background.includes('tt31712367') &&
-    isValidVodPosterHttpUrl(item.background)
-  ) {
-    return item.background;
-  }
+const KNOWN_RUSSIAN_CANONICAL_TITLES_BY_KEY: Record<string, string> = {
+  'kp:5463970': 'Сокровища императора',
+  'tt31180157': 'Сокровища императора',
+  'kp:5354824': 'Шоу Воли (ТНТ)',
+  'tt27636698': 'Шоу Воли (ТНТ)',
+  'kp:5318639': 'Кстати',
+  'tt27998787': 'Кстати',
+  'kp:5304403': 'Слово пацана. Кровь на асфальте',
+  'tt28429213': 'Слово пацана. Кровь на асфальте',
+  'kp:1207237': 'Полярный',
+  'tt13795610': 'Полярный',
+  'kp:4761950': 'Звёзды в Африке',
+  'tt16294922': 'Звёзды в Африке',
+  'kp:5508530': 'Звёзды',
+  'tt31712367': 'Звёзды',
+};
+
+/**
+ * Synchronously heals known romanized Russian titles (e.g. "Sokrovishcha imperatora" -> "Сокровища императора")
+ * on cards immediately before any async Kinopoisk/TMDB fetch completes.
+ */
+export function resolveRussianCardDisplayTitle(
+  item?: Partial<CinemetaItem> | null
+): string {
+  if (!item) return '';
+  const rawName = String(item.name || '').trim();
+  if (/[а-яёА-ЯЁ]/.test(rawName)) return rawName;
   const kpNum = extractValidVodKpNum(item);
-  if (kpNum > 0) {
-    return `https://kinopoiskapiunofficial.tech/images/posters/kp/${kpNum}.jpg`;
+  if (kpNum > 0 && KNOWN_RUSSIAN_CANONICAL_TITLES_BY_KEY[`kp:${kpNum}`]) {
+    return KNOWN_RUSSIAN_CANONICAL_TITLES_BY_KEY[`kp:${kpNum}`];
   }
   const ttId = String(item.imdbId || '').startsWith('tt')
     ? String(item.imdbId).split(':')[0]
     : String(item.id || '').startsWith('tt')
       ? String(item.id).split(':')[0]
       : '';
-  if (/^tt\d+$/i.test(ttId)) {
-    return `https://images.metahub.space/poster/medium/${ttId}/img`;
+  if (ttId && KNOWN_RUSSIAN_CANONICAL_TITLES_BY_KEY[ttId]) {
+    return KNOWN_RUSSIAN_CANONICAL_TITLES_BY_KEY[ttId];
   }
-  return buildFallbackVodPosterDataUri(item.name);
+  return rawName;
+}
+
+export interface RussianOriginalMetadataResult {
+  kpId?: string;
+  imdbId?: string;
+  title?: string;
+  description?: string;
+  slogan?: string;
+  poster?: string;
+  background?: string;
+  genres?: string[];
+  country?: string;
+  runtime?: string;
+  releaseInfo?: string;
+  ratingKinopoisk?: string;
+  imdbRating?: string;
+  ageRating?: string;
+  episodes: SeriesEpisodeMetaLike[];
+}
+
+const KP_UNOFFICIAL_API_KEY = '8c8e1a50-6322-4135-8875-5d40a5420d86';
+const TMDB_RU_API_KEY = '15d2ea6d0dc1d476efbca3eba2b9bbfb';
+const russianOriginalMetaCache = new Map<string, RussianOriginalMetadataResult>();
+
+/**
+ * Fetches authentic original-language Russian metadata (title, poster, backdrop, synopsis,
+ * genres, and Russian episode titles/synopses/stills) from Kinopoisk + TMDB `ru-RU`.
+ * Cached in memory per session so repeated openings make zero extra network calls.
+ */
+export async function fetchRussianOriginalMetadata(params: {
+  kpId?: string | number | null;
+  imdbId?: string | null;
+  type: 'movie' | 'series';
+  seasonHint?: number;
+}): Promise<RussianOriginalMetadataResult | null> {
+  const cleanImdb =
+    params.imdbId && /^tt\d+$/i.test(String(params.imdbId).trim())
+      ? String(params.imdbId).trim()
+      : '';
+  let cleanKp = '';
+  const kpNumInit = extractValidVodKpNum({ kpId: params.kpId ? String(params.kpId) : undefined });
+  if (kpNumInit > 0) cleanKp = String(kpNumInit);
+
+  const cacheKey = `${params.type}:${cleanKp || 'nokp'}:${cleanImdb || 'nott'}`;
+  const cached = russianOriginalMetaCache.get(cacheKey);
+  if (cached) return cached;
+
+  if (!cleanKp && cleanImdb) {
+    const lookupRes = await fetch(
+      `https://kinopoiskapiunofficial.tech/api/v2.2/films?imdbId=${encodeURIComponent(cleanImdb)}`,
+      { headers: { 'X-API-KEY': KP_UNOFFICIAL_API_KEY } }
+    )
+      .then((r) => (r.ok ? r.json() : null))
+      .catch(() => null);
+    const first = Array.isArray(lookupRes?.items) ? lookupRes.items[0] : null;
+    const foundKp = Number(first?.kinopoiskId || 0);
+    if (foundKp > 0) cleanKp = String(foundKp);
+  }
+
+  if (!cleanKp && !cleanImdb) return null;
+
+  const [kpDetail, kpSeasons, tmdbFind] = await Promise.all([
+    cleanKp
+      ? fetch(`https://kinopoiskapiunofficial.tech/api/v2.2/films/${encodeURIComponent(cleanKp)}`, {
+          headers: { 'X-API-KEY': KP_UNOFFICIAL_API_KEY },
+        })
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null)
+      : Promise.resolve(null),
+    cleanKp && params.type === 'series'
+      ? fetch(
+          `https://kinopoiskapiunofficial.tech/api/v2.2/films/${encodeURIComponent(cleanKp)}/seasons`,
+          { headers: { 'X-API-KEY': KP_UNOFFICIAL_API_KEY } }
+        )
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null)
+      : Promise.resolve(null),
+    cleanImdb
+      ? fetch(
+          `https://api.themoviedb.org/3/find/${encodeURIComponent(cleanImdb)}?api_key=${TMDB_RU_API_KEY}&external_source=imdb_id&language=ru-RU`
+        )
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null)
+      : Promise.resolve(null),
+  ]);
+
+  const tmdbHit =
+    params.type === 'series'
+      ? (Array.isArray(tmdbFind?.tv_results) && tmdbFind.tv_results[0]) ||
+        (Array.isArray(tmdbFind?.movie_results) && tmdbFind.movie_results[0]) ||
+        null
+      : (Array.isArray(tmdbFind?.movie_results) && tmdbFind.movie_results[0]) ||
+        (Array.isArray(tmdbFind?.tv_results) && tmdbFind.tv_results[0]) ||
+        null;
+
+  const kpEpisodes: SeriesEpisodeMetaLike[] = [];
+  const seasonNumsToFetch = new Set<number>();
+  if (Array.isArray(kpSeasons?.items)) {
+    for (const sItem of kpSeasons.items) {
+      const sNum = Number(sItem?.number || 0);
+      if (sNum <= 0 || !Array.isArray(sItem?.episodes)) continue;
+      seasonNumsToFetch.add(sNum);
+      for (const epItem of sItem.episodes) {
+        const epNum = Number(epItem?.episodeNumber || 0);
+        if (epNum <= 0) continue;
+        kpEpisodes.push({
+          season: sNum,
+          episode: epNum,
+          name: String(epItem.nameRu || '').trim() || undefined,
+          title: String(epItem.nameRu || '').trim() || undefined,
+          overview: String(epItem.synopsis || '').trim() || undefined,
+          released: epItem.releaseDate ? String(epItem.releaseDate).slice(0, 10) : undefined,
+        });
+      }
+    }
+  }
+
+  let tmdbEpisodes: SeriesEpisodeMetaLike[] = [];
+  if (params.type === 'series' && tmdbHit?.id) {
+    if (seasonNumsToFetch.size === 0) {
+      const hint = Number(params.seasonHint || 1);
+      seasonNumsToFetch.add(1);
+      if (hint > 1) seasonNumsToFetch.add(hint);
+    }
+    const orderedSeasons = Array.from(seasonNumsToFetch)
+      .filter((n) => n > 0 && n <= 20)
+      .sort((a, b) => a - b)
+      .slice(0, 8);
+    if (params.seasonHint && params.seasonHint > 0 && !orderedSeasons.includes(params.seasonHint)) {
+      orderedSeasons.push(params.seasonHint);
+    }
+
+    const tmdbSeasonResults = await Promise.all(
+      orderedSeasons.map((sNum) =>
+        fetch(
+          `https://api.themoviedb.org/3/tv/${encodeURIComponent(String(tmdbHit.id))}/season/${sNum}?api_key=${TMDB_RU_API_KEY}&language=ru-RU`
+        )
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null)
+      )
+    );
+    for (const sData of tmdbSeasonResults) {
+      if (!sData || !Array.isArray(sData.episodes)) continue;
+      const sNum = Number(sData.season_number || 0);
+      if (sNum <= 0) continue;
+      for (const ep of sData.episodes) {
+        const eNum = Number(ep?.episode_number || 0);
+        if (eNum <= 0) continue;
+        const epName = String(ep?.name || '').trim();
+        const epOverview = String(ep?.overview || '').trim();
+        const epStill = ep?.still_path
+          ? `https://image.tmdb.org/t/p/w500${ep.still_path}`
+          : undefined;
+        tmdbEpisodes.push({
+          season: sNum,
+          episode: eNum,
+          name: epName || undefined,
+          title: epName || undefined,
+          overview: epOverview || undefined,
+          thumbnail: epStill,
+          released: ep?.air_date ? String(ep.air_date).slice(0, 10) : undefined,
+        });
+      }
+    }
+  }
+
+  const mergedRuEpisodes = mergeRussianSeriesEpisodes({
+    existingEpisodes: kpEpisodes,
+    russianEpisodes: tmdbEpisodes,
+    preferRussianText: true,
+  });
+
+  const kpPosterRaw =
+    (kpDetail?.posterUrl && isValidVodPosterHttpUrl(kpDetail.posterUrl) ? kpDetail.posterUrl : '') ||
+    (kpDetail?.posterUrlPreview && isValidVodPosterHttpUrl(kpDetail.posterUrlPreview)
+      ? String(kpDetail.posterUrlPreview).replace('/posters/kp_small/', '/posters/kp/')
+      : '') ||
+    (cleanKp ? `https://kinopoiskapiunofficial.tech/images/posters/kp/${cleanKp}.jpg` : '');
+  const tmdbPosterRaw = tmdbHit?.poster_path
+    ? `https://image.tmdb.org/t/p/w500${tmdbHit.poster_path}`
+    : '';
+  const tmdbBackdropRaw = tmdbHit?.backdrop_path
+    ? `https://image.tmdb.org/t/p/w1280${tmdbHit.backdrop_path}`
+    : '';
+
+  const resolvedImdb =
+    (typeof kpDetail?.imdbId === 'string' && kpDetail.imdbId.startsWith('tt')
+      ? kpDetail.imdbId
+      : '') || cleanImdb;
+
+  const countriesStr = Array.isArray(kpDetail?.countries)
+    ? kpDetail.countries
+        .map((c: { country?: string }) => c?.country)
+        .filter(Boolean)
+        .join(', ')
+    : undefined;
+  const genresArr = Array.isArray(kpDetail?.genres)
+    ? kpDetail.genres
+        .map((g: { genre?: string }) => g?.genre)
+        .filter(Boolean)
+    : undefined;
+
+  const out: RussianOriginalMetadataResult = {
+    kpId: cleanKp || undefined,
+    imdbId: resolvedImdb || undefined,
+    title:
+      String(kpDetail?.nameRu || '').trim() ||
+      String(tmdbHit?.name || tmdbHit?.title || '').trim() ||
+      undefined,
+    description:
+      String(kpDetail?.description || kpDetail?.shortDescription || '').trim() ||
+      String(tmdbHit?.overview || '').trim() ||
+      undefined,
+    slogan: kpDetail?.slogan ? String(kpDetail.slogan).trim() : undefined,
+    poster: kpPosterRaw || tmdbPosterRaw || undefined,
+    background:
+      (kpDetail?.coverUrl && isValidVodPosterHttpUrl(kpDetail.coverUrl)
+        ? String(kpDetail.coverUrl)
+        : '') ||
+      tmdbBackdropRaw ||
+      kpPosterRaw ||
+      tmdbPosterRaw ||
+      undefined,
+    genres: genresArr && genresArr.length > 0 ? genresArr : undefined,
+    country: countriesStr || 'Россия',
+    runtime: kpDetail?.filmLength ? `${kpDetail.filmLength} min` : undefined,
+    releaseInfo: kpDetail?.year ? String(kpDetail.year) : undefined,
+    ratingKinopoisk: kpDetail?.ratingKinopoisk ? String(kpDetail.ratingKinopoisk) : undefined,
+    imdbRating: kpDetail?.ratingImdb ? String(kpDetail.ratingImdb) : undefined,
+    ageRating: kpDetail?.ratingAgeLimits
+      ? `${String(kpDetail.ratingAgeLimits).replace(/^age/i, '')}+`
+      : undefined,
+    episodes: mergedRuEpisodes,
+  };
+
+  russianOriginalMetaCache.set(cacheKey, out);
+  if (cleanKp) {
+    russianOriginalMetaCache.set(`${params.type}:${cleanKp}:${resolvedImdb || 'nott'}`, out);
+  }
+  return out;
 }
 
 export function handleVodPosterImgError(
@@ -995,13 +1268,7 @@ export function handleVodPosterImgError(
   const target = e.currentTarget;
   if (target.dataset.vodFallbackDone === '1') return;
 
-  const isZvyozdyCard = Boolean(
-    item &&
-      (item.id === 'tt31712367' ||
-        item.id === 'kp_5508530' ||
-        String(item.kpId || '') === '5508530' ||
-        /zvyozdy|зв[её]зд/i.test(String(item.name || '')))
-  );
+  const isZvyozdyCard = isExactZvyozdyShowItem(item);
   if (isZvyozdyCard) {
     const cdn =
       'https://avatars.mds.yandex.net/get-kinopoisk-image/4486454/c06e5be9-ca78-479e-bfae-0f24e43bb452/360';
@@ -1017,19 +1284,6 @@ export function handleVodPosterImgError(
     }
   }
 
-  const bg = item?.background;
-  if (
-    !target.dataset.triedBg &&
-    bg &&
-    !bg.includes('tt31712367') &&
-    isValidVodPosterHttpUrl(bg) &&
-    target.src !== bg
-  ) {
-    target.dataset.triedBg = '1';
-    target.src = bg;
-    return;
-  }
-
   const kpNum = extractValidVodKpNum(item);
   if (!target.dataset.triedKp && kpNum > 0) {
     const kpPoster = `https://kinopoiskapiunofficial.tech/images/posters/kp/${kpNum}.jpg`;
@@ -1038,6 +1292,34 @@ export function handleVodPosterImgError(
       target.src = kpPoster;
       return;
     }
+  }
+
+  const rawPoster = item?.poster;
+  if (
+    !target.dataset.triedRawPoster &&
+    rawPoster &&
+    !rawPoster.includes('tt31712367') &&
+    (!rawPoster.includes('/posters/zvyozdy.jpg') || isZvyozdyCard) &&
+    isValidVodPosterHttpUrl(rawPoster) &&
+    target.src !== rawPoster
+  ) {
+    target.dataset.triedRawPoster = '1';
+    target.src = rawPoster;
+    return;
+  }
+
+  const bg = item?.background;
+  if (
+    !target.dataset.triedBg &&
+    bg &&
+    !bg.includes('tt31712367') &&
+    (!bg.includes('/posters/zvyozdy.jpg') || isZvyozdyCard) &&
+    isValidVodPosterHttpUrl(bg) &&
+    target.src !== bg
+  ) {
+    target.dataset.triedBg = '1';
+    target.src = bg;
+    return;
   }
 
   target.dataset.vodFallbackDone = '1';
@@ -1160,6 +1442,7 @@ export interface ResolvedFileListStream {
   videoCodec?: string;
   audioNames?: string[];
   subtitleTracks?: EmbeddedSubtitleTrack[];
+  chapters?: ParsedMkvChaptersSkip;
 }
 
 export interface SeriesEpisode {
@@ -1244,7 +1527,7 @@ export interface VodWatchProgressEntry {
   currentTime: number;
   duration: number;
   server: VodServerId;
-  subLang: SubtitleLangId;
+  subLang: SubtitleLangId | 'off';
   updatedAt: number;
   deviceName?: string;
   deviceId?: string;
@@ -1278,7 +1561,21 @@ export function isVodEntryWatched(
 ): boolean {
   if (!entry) return false;
   if (entry.item?.type === 'series') {
-    if (typeof entry.isWatched === 'boolean') return entry.isWatched;
+    if (entry.isWatched === true) return true;
+    const seriesTarget = resolveSeriesContinueTarget({
+      season: entry.season,
+      episode: entry.episode,
+      currentTime: entry.currentTime,
+      duration: entry.duration,
+      episodeProgressMap: entry.episodeProgressMap,
+      totalEpisodesInSeason: entry.totalEpisodesInSeason,
+      totalSeasons: entry.totalSeasons,
+      episodesBySeason: stats?.episodesBySeason,
+      seasonsCount: stats?.seasonsCount,
+      isWatched: entry.isWatched,
+    });
+    if (seriesTarget.allCompleted) return true;
+    if (entry.isWatched === false) return false;
     const watchedCount = getSeriesWatchedEpisodesCount(entry);
     if (watchedCount === 0) return false;
     const totalKnown =
@@ -1293,6 +1590,40 @@ export function isVodEntryWatched(
 }
 
 export const SERIES_EPISODE_SORT_STORAGE_KEY = 'aether_series_episode_sort_v1';
+export const VOD_TITLE_SUB_PREF_STORAGE_KEY = 'aether_vod_title_sub_pref_v1';
+
+export function loadVodTitleSubtitlePrefMap(): Record<string, string> {
+  try {
+    const raw = localStorage.getItem(VOD_TITLE_SUB_PREF_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') {
+        return parsed as Record<string, string>;
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return {};
+}
+
+export function saveVodTitleSubtitlePref(
+  keys: readonly string[],
+  pref: 'off' | SubtitleLangId
+): Record<string, string> {
+  const current = loadVodTitleSubtitlePrefMap();
+  const next: Record<string, string> = { ...current };
+  for (const rawKey of keys) {
+    const k = String(rawKey || '').trim();
+    if (k) next[k] = pref;
+  }
+  try {
+    localStorage.setItem(VOD_TITLE_SUB_PREF_STORAGE_KEY, JSON.stringify(next));
+  } catch {
+    // ignore
+  }
+  return next;
+}
 
 export function loadSeriesEpisodeSortDesc(
   seriesId?: string | null,

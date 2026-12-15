@@ -32,6 +32,10 @@ import { formatRemoteTime } from '../../utils/remoteControlProtocol';
 import { formatRemoteVodEpisodeLabel } from '../../utils/vodSeekHelpers';
 import type { RadioTrackDisplayInfo } from '../../utils/appleControlCenterHelpers';
 import { isSameRadioStation } from '../../utils/radioStationMatch';
+import {
+  resolveSafeVodPosterUrl,
+  type CinemetaItem,
+} from '../../views/smartTvLampaHelpers';
 
 interface RemoteFullPlayerModalProps {
   isOpen: boolean;
@@ -131,8 +135,11 @@ export const RemoteFullPlayerModal: React.FC<RemoteFullPlayerModalProps> = ({
   const isMusic = Boolean(activeMusic);
   const isLiveTv = Boolean(activeLiveTv);
 
+  const resolvedVodPoster = activeVod
+    ? resolveSafeVodPosterUrl(activeVod as unknown as Partial<CinemetaItem>) || activeVod.poster || ''
+    : '';
   const rawHeroArt =
-    activeVod?.poster ||
+    resolvedVodPoster ||
     activeVod?.backdrop ||
     activeRadioInfo?.coverUrl ||
     activeMusic?.artwork ||
@@ -475,7 +482,7 @@ export const RemoteFullPlayerModal: React.FC<RemoteFullPlayerModalProps> = ({
                 type="button"
                 aria-label="Înapoi 15 secunde"
                 onClick={() => void onSendCommand('seek_by', { deltaSec: -15 }, '-15s')}
-                className="w-13 h-13 min-w-[52px] min-h-[52px] rounded-full bg-white/[0.08] hover:bg-white/[0.16] active:scale-95 border border-white/[0.1] text-white flex flex-col items-center justify-center backdrop-blur-xl transition cursor-pointer"
+                className="w-[52px] h-[52px] min-w-[52px] min-h-[52px] rounded-full bg-white/[0.08] hover:bg-white/[0.16] active:scale-95 border border-white/[0.1] text-white flex flex-col items-center justify-center backdrop-blur-xl transition cursor-pointer"
               >
                 <RotateCcw className="w-4 h-4" />
                 <span className="text-[10px] font-semibold tabular-nums text-white/75 -mt-0.5">15</span>
@@ -485,7 +492,7 @@ export const RemoteFullPlayerModal: React.FC<RemoteFullPlayerModalProps> = ({
                 type="button"
                 aria-label={isLiveTv ? 'Canal anterior' : isRadio ? 'Post anterior' : 'Piesa anterioară'}
                 onClick={onPrev}
-                className="w-13 h-13 min-w-[52px] min-h-[52px] rounded-full bg-white/[0.08] hover:bg-white/[0.16] active:scale-95 border border-white/[0.1] text-white flex items-center justify-center backdrop-blur-xl transition cursor-pointer"
+                className="w-[52px] h-[52px] min-w-[52px] min-h-[52px] rounded-full bg-white/[0.08] hover:bg-white/[0.16] active:scale-95 border border-white/[0.1] text-white flex items-center justify-center backdrop-blur-xl transition cursor-pointer"
               >
                 <SkipBack className="w-5 h-5 fill-current" />
               </button>
@@ -509,7 +516,7 @@ export const RemoteFullPlayerModal: React.FC<RemoteFullPlayerModalProps> = ({
                 type="button"
                 aria-label="Înainte 15 secunde"
                 onClick={() => void onSendCommand('seek_by', { deltaSec: 15 }, '+15s')}
-                className="w-13 h-13 min-w-[52px] min-h-[52px] rounded-full bg-white/[0.08] hover:bg-white/[0.16] active:scale-95 border border-white/[0.1] text-white flex flex-col items-center justify-center backdrop-blur-xl transition cursor-pointer"
+                className="w-[52px] h-[52px] min-w-[52px] min-h-[52px] rounded-full bg-white/[0.08] hover:bg-white/[0.16] active:scale-95 border border-white/[0.1] text-white flex flex-col items-center justify-center backdrop-blur-xl transition cursor-pointer"
               >
                 <RotateCw className="w-4 h-4" />
                 <span className="text-[10px] font-semibold tabular-nums text-white/75 -mt-0.5">15</span>
@@ -519,7 +526,7 @@ export const RemoteFullPlayerModal: React.FC<RemoteFullPlayerModalProps> = ({
                 type="button"
                 aria-label={isLiveTv ? 'Canal următor' : isRadio ? 'Post următor' : 'Piesa următoare'}
                 onClick={onNext}
-                className="w-13 h-13 min-w-[52px] min-h-[52px] rounded-full bg-white/[0.08] hover:bg-white/[0.16] active:scale-95 border border-white/[0.1] text-white flex items-center justify-center backdrop-blur-xl transition cursor-pointer"
+                className="w-[52px] h-[52px] min-w-[52px] min-h-[52px] rounded-full bg-white/[0.08] hover:bg-white/[0.16] active:scale-95 border border-white/[0.1] text-white flex items-center justify-center backdrop-blur-xl transition cursor-pointer"
               >
                 <SkipForward className="w-5 h-5 fill-current" />
               </button>

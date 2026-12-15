@@ -102,11 +102,19 @@ export async function fetchEpgForCountry(
           channels: data.channels || {},
           keyMap: data.keyMap || {},
         });
-        Object.assign(mergedEpgState.channels, data.channels);
+        for (const [cid, entry] of Object.entries(data.channels)) {
+          const prev = mergedEpgState.channels[cid];
+          if (!prev || (entry?.programmes?.length || 0) >= (prev?.programmes?.length || 0)) {
+            mergedEpgState.channels[cid] = entry;
+          }
+        }
       }
       if (data && data.keyMap) {
         for (const [k, v] of Object.entries(data.keyMap)) {
-          if (!mergedEpgState.keyMap[k]) {
+          const prevId = mergedEpgState.keyMap[k];
+          const prevLen = prevId ? mergedEpgState.channels[prevId]?.programmes?.length || 0 : 0;
+          const nextLen = mergedEpgState.channels[v]?.programmes?.length || 0;
+          if (!prevId || (prevLen === 0 && nextLen > 0)) {
             mergedEpgState.keyMap[k] = v;
           }
         }

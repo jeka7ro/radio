@@ -6,6 +6,134 @@ Acest fișier ține evidența tuturor modificărilor făcute în proiect, indife
 
 ---
 
+### 2026-12-14 21:38 — **Reparat încărcarea lentă și înghețarea la fiecare 10 secunde pe QNAP / LG Smart TV (VA-API VDENC `low_power=1 -bf 0` de la `0.84x` → `1.5x–3.0x` realtime, selecție default 1080p H.264 zero-CPU pe Smart TV și failover automat la rebuffer-storm pe torrente lente)** (`transcodePlanner.ts`, `filelistServer.ts`, `fastTorrentEngine.cjs`, `vodSourceResolver.ts`, `vodSeekHelpers.ts`, `VodNativeHlsPlayer.tsx`)
+- **Autor:** Antigravity
+- **Ce:**
+  - [transcodePlanner.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/server/transcodePlanner.ts) + [filelistServer.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/server/filelistServer.ts):
+    - **Cauză #1 măsurată live pe QNAP Celeron J3455 (`TS-253Be`):** `h264_vaapi` fără `-low_power 1 -bf 0` rula la doar `0.844x` (`22 fps`, primul cadru în `1.52s`) pe surse 4K H.265 — matematic imposibil să țină pasul cu redarea 24fps, cauzând blocaj garantat la fiecare ~10 secunde chiar și pe torrente 100% în cache! Adăugată sondă la pornire `LINUX_VAAPI_LOW_POWER` (Intel VDENC) și flag-urile `-low_power 1 -bf 0` pe fMP4 și Safari HLS (măsurat live pe același stream: primul cadru `0.32s`, viteză `1.48x–1.74x` chiar și sub încărcare concurentă GPU).
+    - **Cauză #2 (contradicție `/resolve` vs `/stream` pe Smart TV):** `/api/filelist/stream` scala automat pe Smart TV la `1080p` (`capTo1080p = true`), dar `/api/filelist/resolve` nu ținea cont de `isSmartTvUserAgent` și alegea implicit torrente 4K H.265 masive de 51.84 GB (20 seederi) în locul versiunii 1080p H.264 de 12.88 GB (49 seederi) care merge instant cu `-c:v copy` (0% GPU, `236 fps`, `0.04s` primul cadru). Adăugat `shouldPreferFast1080DefaultTorrent` în [vodSourceResolver.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/services/vodSourceResolver.ts) și legat în `/api/filelist/resolve` (păstrând toate torrente 4K în selectorul manual și pe desktop).
+  - [vodSeekHelpers.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/utils/vodSeekHelpers.ts) + [VodNativeHlsPlayer.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/components/tv/VodNativeHlsPlayer.tsx):
+    - **Cauză #3 (torrente lente gen `Fisher S03E01` cu `0.2 MB/s`, 5 peers, blocat de 10× la rând):** adăugat detectorul pur `evaluateMidPlaybackRebufferStorm` pe `onWaiting` și watchdog — la 3 blocaje reale în 75s (ignorând pauze, seek-uri și ultimele 35s), comută automat pe un torrent mai rapid (`1080p H.264`) sau Direct HLS la secunda exactă curentă.
+  - [fastTorrentEngine.cjs](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/server/fastTorrentEngine.cjs): corectată inversarea `maxRequestsForWire` (peer-ii lenți <128 KB/s primeau 24 blocuri față de 14 pentru peer-ii mai rapizi).
+  - [transcodePlanner.test.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/tests/transcodePlanner.test.ts), [vodSourceResolver.test.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/tests/vodSourceResolver.test.ts), [vodSeekAndEpisodeNav.test.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/tests/vodSeekAndEpisodeNav.test.ts): 3 suite noi de teste TDD (`177/177` PASS).
+- **De ce:** Raportul utilizatorului + diagnosticul live QNAP: filmele/serialele se încărcau greu și se opreau la fiecare ~10 secunde (confirmat live: `id=985653` transcodat 4K→1080p la `0.844x` și `id=-121978549` blocat de 10× la `0.2 MB/s` fără failover).
+- **Fișiere:** `src/server/transcodePlanner.ts`, `src/server/filelistServer.ts`, `src/server/fastTorrentEngine.cjs`, `src/services/vodSourceResolver.ts`, `src/utils/vodSeekHelpers.ts`, `src/components/tv/VodNativeHlsPlayer.tsx`, `tests/transcodePlanner.test.ts`, `tests/vodSourceResolver.test.ts`, `tests/vodSeekAndEpisodeNav.test.ts`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-14 16:38 — **Carduri și metadata 100% în limba originală (rusă) pentru tot conținutul rusesc (TV shows, seriale, filme) pe TV și `/remote`** (`vodSeekHelpers.ts`, `smartTvLampaHelpers.ts`, `SmartTvLampaViewCore.tsx`, `RemoteVodDetailModal.tsx`, `FilmioRemoteView.tsx`, `RemoteCatalogBrowser.tsx`, `SmartTvCatalogSections.tsx`, `HomeHeroBillboard.tsx`, `StreamingPlatformView.tsx`, `actorService.ts`)
+- **Autor:** Antigravity
+- **Ce:**
+  - [vodSeekHelpers.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/utils/vodSeekHelpers.ts): adăugate 3 funcții pure testate unitar (`resolveOriginalCardPosterPreference`, `pickKinopoiskCardFields`, `mergeRussianSeriesEpisodes`) care garantează că conținutul rusesc afișează mereu posterul original rusesc Kinopoisk (nu `images.metahub.space` în engleză gen `STREET CREED` / `THE TERRITORY` și nu posterul greșit `/posters/zvyozdy.jpg` pe `Звёзды в Африке`), titlul/genurile/descrierea în rusă indiferent de `uiLang`, iar titlurile și sinopsisurile episoadelor în rusă au prioritate peste textul englezesc din Cinemeta — păstrând neschimbate cardurile filmelor/serialelor străine.
+  - [smartTvLampaHelpers.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/smartTvLampaHelpers.ts):
+    - `resolveSafeVodPosterUrl` preferă automat posterul original rusesc Kinopoisk (`kp/<kpId>.jpg`) pentru orice titlu rusesc (înlocuind automat `images.metahub.space` salvat în istoric/progres), cu fallback sigur în `handleVodPosterImgError`.
+    - Adăugate `resolveRussianCardDisplayTitle` (repară sincron titluri romanizate precum `Sokrovishcha imperatora` → `Сокровища императора`) și `fetchRussianOriginalMetadata` (Kinopoisk detail + `/seasons` + TMDB `language=ru-RU` cu cache în memorie pentru descrieri, postere, backdrop-uri și titluri/sinopsisuri/imagini de episoade în rusă).
+  - [RemoteVodDetailModal.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/components/remote/RemoteVodDetailModal.tsx), [RemoteFullPlayerModal.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/components/remote/RemoteFullPlayerModal.tsx), [FilmioRemoteView.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/FilmioRemoteView.tsx), [RemoteCatalogBrowser.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/components/remote/RemoteCatalogBrowser.tsx):
+    - Înlăturată restricția `if (!imdbId && item.kpId)` care sărea complet peste Kinopoisk pe `/remote` pentru toate serialele rusești cu IMDb ID (`Слово пацана`, `Полярный`, `Кстати`, `Сокровища императора`); modalul de detalii, playerul mare (`RemoteFullPlayerModal`) și cardul Now Playing afișează acum titlul, posterul original Kinopoisk, backdrop-ul, genurile, descrierea și episoadele în rusă (Kinopoisk + TMDB `ru-RU`), cu badge `KP` și healing automat pe Continue Watching / Recente / Favorite / Căutare.
+  - [SmartTvLampaViewCore.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/SmartTvLampaViewCore.tsx), [SmartTvCatalogSections.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/components/tv/SmartTvCatalogSections.tsx), [HomeHeroBillboard.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/components/tv/HomeHeroBillboard.tsx), [StreamingPlatformView.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/components/tv/StreamingPlatformView.tsx), [actorService.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/services/actorService.ts): eliminată suprascrierea cu engleză (`uiLang !== 'ru' ? metahub/nameOriginal`) pe preview focus, catalog RU, căutare, 4K UHD, detalii VOD, filmografie/similare și self-heal progres.
+  - [vodSeekAndEpisodeNav.test.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/tests/vodSeekAndEpisodeNav.test.ts): adăugate 3 suite noi de teste unitare TDD.
+- **De ce:** Cerința utilizatorului: conținutul rusesc (TV shows, seriale, filme) să afișeze cardurile (poster + metadata: titlu, descriere, episoade) în limba originală (rusă), nu cu postere/descrieri în engleză (`STREET CREED`, `THE TERRITORY`, descrieri Cinemeta în engleză).
+- **Fișiere:** `src/utils/vodSeekHelpers.ts`, `src/views/smartTvLampaHelpers.ts`, `src/views/SmartTvLampaViewCore.tsx`, `src/components/remote/RemoteVodDetailModal.tsx`, `src/views/FilmioRemoteView.tsx`, `src/components/remote/RemoteCatalogBrowser.tsx`, `src/components/tv/SmartTvCatalogSections.tsx`, `src/components/tv/HomeHeroBillboard.tsx`, `src/components/tv/StreamingPlatformView.tsx`, `src/services/actorService.ts`, `tests/vodSeekAndEpisodeNav.test.ts`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-14 09:52 — **Reparat EPG Live TV RU (`Первый канал`, `Россия 1`, `РЕН ТВ`, `НТВ`, `Пятница!`) + progress bar și „Urmează” pe `/remote` & TV (feed primar `epg.one/ru.xml.gz` + parser XMLTV streaming cu memorie redusă + fuziune inteligentă `keyMap`)** (`_epgUtils.mjs`, `tv-epg.mjs`, `tv-epg-archive.mjs`, `epgService.ts`)
+- **Autor:** Antigravity
+- **Ce:**
+  - [_epgUtils.mjs](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/netlify/functions/_epgUtils.mjs):
+    - Adăugat `https://epg.one/ru.xml.gz` ca sursă primară pentru canalele RU/CSI (cu `https://iptvx.one/epg/epg_lite.xml.gz` backup automat), eliminând golul de luni dimineață când `iptvx.one` expiră la `09:00 MSK` și lasă toate canalele rusești cu `0` programe.
+    - Înlocuit `gunzipSync().toString()` (care aloca un string gigant de 145MB+) cu parser streaming `parseXmltvStreamChunks` (`zlib.createGunzip` + `includeArchive: false` pe live EPG) și deduplicare `inflightFeedFetches`.
+    - Rezoluție inteligentă a `keyMap`: alege mereu canalul candidat care are programe live (`programmes.length > 0`) în locul canalelor goale/timeshift (ex. `Пятница! id=1003` vs `Пятница +2 id=3016`), plus funcția pură `mergeEpgFeedResults`.
+  - [tv-epg.mjs](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/netlify/functions/tv-epg.mjs), [tv-epg-archive.mjs](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/netlify/functions/tv-epg-archive.mjs) și [epgService.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/services/epgService.ts): fuziunea multi-feed nu mai blochează `keyMap` pe un canal gol (`0` programe) când un alt feed are programe live active și nu mai suprascrie canalele populate cu intrări goale.
+  - [epgFeeds.test.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/tests/epgFeeds.test.ts): adăugate 3 teste TDD pentru feed-urile RU, `mergeEpgFeedResults` și parserul streaming chunk-by-chunk.
+- **De ce:** Raportul + screenshot-ul utilizatorului de luni dimineață (09:46): pe `/remote` nu mai apăreau EPG-ul curent, „Urmează”, progress bar-ul și nici EPG-ul pe lista `Canale favorite`, deoarece `iptvx.one/epg/epg_lite.xml.gz` avea ultimele programe până la `09:00 MSK`.
+- **Fișiere:** `netlify/functions/_epgUtils.mjs`, `netlify/functions/tv-epg.mjs`, `netlify/functions/tv-epg-archive.mjs`, `src/services/epgService.ts`, `tests/epgFeeds.test.ts`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-13 22:38 — **Reparat „Următorul Episod” / Skip la sfârșitul episodului pe torrente FileList/Kinozal + întărit Skip Intro (3 API-uri prin proxy LG TV, capitole MKV, subtitrări RU/RO și învățare inteligentă per serial)** (`VodNativeHlsPlayer.tsx`, `SmartTvLampaViewCore.tsx`, `filelistServer.ts`, `vodSeekHelpers.ts`, `smartTvLampaHelpers.ts`)
+- **Autor:** Antigravity
+- **Ce:**
+  - [vodSeekHelpers.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/utils/vodSeekHelpers.ts): adăugate funcțiile pure `resolveVodOutroStartSec`, `parseMkvChaptersForSkip`, `recordLearnedSeriesSkipIntro` și `resolveLearnedSeriesSkipIntro`.
+  - [VodNativeHlsPlayer.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/components/tv/VodNativeHlsPlayer.tsx):
+    - **Reparat „Următorul Episod” (Skip la sfârșit de episod) pe toate serialele torrent (FileList / Kinozal — ex. `Слово пацана`, `Полярный`, `Dexter`):** eliminată condiția greșită `!isFileListStream` care bloca `durationHintSec` când `<video>.duration` era `Infinity`, nu se mai șterge `videoDurationSec` pe reload în același episod, pragul de tick-uri redus de la `6` la `3` (răspunde prompt și după seek aproape de generic), iar `onCreditsReached` se declanșează acum și pe seriale (inclusiv la click pe „Următorul Episod”).
+    - **Întărit Skip Intro & Recapitulare:** adăugată rutare `/api/tv-proxy` cu fallback direct pentru **TheIntroDB v2** (repară eșecurile TLS/CORS pe LG webOS TV), adăugată a 3-a sursă de consens **IntroHater** (`introhater.com/api/segments/...`), suport pentru **capitole MKV** (`Intro`/`Opening`/`Заставка`/`Recap`/`Credits`/`Титры`), extins detectorul pe subtitrări cu markeri **RU/RO** (`заставка`, `главная тема`, `♪`, `[музыка]`, `[титры]`, `genericul`) și adăugat **Learned Skip Intro** per serial (`aether_series_learned_skip_v1` — dacă sari manual intro-ul 20–130s în primele 8 minute pe un serial neindexat în IntroDB precum `Слово пацана` / `Полярный`, butonul „Sari peste Intro” apare automat la episoadele următoare).
+  - [SmartTvLampaViewCore.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/SmartTvLampaViewCore.tsx): inclus `activeVodItem.imdbId` în prop-ul `imdbId` trimis către ambele instanțe `VodNativeHlsPlayer` + pasare `mkvChapters={resolvedFileListStream.chapters}`.
+  - [filelistServer.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/server/filelistServer.ts) + [smartTvLampaHelpers.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/smartTvLampaHelpers.ts): parsare capitole MKV direct din stderr-ul `ffmpeg` din `probeTorrentVideoFile` (0 procese extra) și expunere opțională `chapters` pe `/api/filelist/resolve`.
+  - [vodSeekAndEpisodeNav.test.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/tests/vodSeekAndEpisodeNav.test.ts): adăugate 3 suite noi de teste TDD pentru `resolveVodOutroStartSec`, `parseMkvChaptersForSkip` și `recordLearnedSeriesSkipIntro`/`resolveLearnedSeriesSkipIntro`.
+- **De ce:** Raportul utilizatorului: pe serialele rulate prin torrent (ex. `Слово пацана`, `Полярный`) nu apărea „Următorul Episod” la sfârșitul episodului (blocat de `!isFileListStream`), iar Skip Intro nu apărea pe serialele rusești neindexate în IntroDB și putea eșua pe LG TV pe TheIntroDB v2 fără proxy.
+- **Fișiere:** `src/utils/vodSeekHelpers.ts`, `src/components/tv/VodNativeHlsPlayer.tsx`, `src/views/SmartTvLampaViewCore.tsx`, `src/server/filelistServer.ts`, `src/views/smartTvLampaHelpers.ts`, `tests/vodSeekAndEpisodeNav.test.ts`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-13 22:22 — **Persistență reală „Fără subtitrare” per serial/film (nu mai reapar subtitrările la fiecare Play / episod nou)** (`SmartTvLampaViewCore.tsx`, `VodNativeHlsPlayer.tsx`, `SmartTvDrawersAndModals.tsx`, `smartTvLampaHelpers.ts`, `vodSeekHelpers.ts`)
+- **Autor:** Antigravity
+- **Ce:**
+  - [vodSeekHelpers.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/utils/vodSeekHelpers.ts) + [smartTvLampaHelpers.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/smartTvLampaHelpers.ts): adăugată rezoluția și persistența preferinței de subtitrare per titlu (`collectVodTitleSubtitleKeys`, `resolveVodTitleSubtitlePref`, `VOD_TITLE_SUB_PREF_STORAGE_KEY`, `subLang: SubtitleLangId | 'off'` în `VodWatchProgressEntry`) pe toate alias-urile titlului (`id`, `imdbId`, `kp_<id>`) + sincronizare cross-device prin `watchProgressMap`.
+  - [SmartTvLampaViewCore.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/SmartTvLampaViewCore.tsx):
+    - Oprirea subtitrărilor (din player TV, buton Verde, selector rapid, Setări sau `/remote`) salvează acum `'off'` per serial/film în `localStorage` și în `watchProgressMap.subLang` (cu sync imediat) și oprește instant subtitrările fără a reîncărca video-ul (`fileListPlayerHlsUrl` memoizat).
+    - Eliminată resetarea `userDisabledSubRef.current = false` la schimbare de episod / rezolvare torrent; toate cele 4 apeluri `autoResolveAndFetchBestRoRuSubtitle`, bucla `/api/filelist/live-sub` și `VodNativeHlsPlayer` (`preferredSubLang={effectiveTitleSubLang}`) respectă acum strict `'off'` per titlu.
+    - `updateWatchProgress` nu mai suprascrie `subLang: 'off'` cu `preferredSubLang` (`'ro'`) la fiecare 4 secunde.
+  - [VodNativeHlsPlayer.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/components/tv/VodNativeHlsPlayer.tsx) + [SmartTvDrawersAndModals.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/components/tv/SmartTvDrawersAndModals.tsx): `onApplyAutoSubtitle` distinge acum între auto-load (`isManual: false`, blocat când titlul are `'off'`) și alegere explicită a utilizatorului (`isManual: true`, care reactivează și salvează noua limbă aleasă).
+  - [vodSeekAndEpisodeNav.test.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/tests/vodSeekAndEpisodeNav.test.ts): adăugate teste unitare pentru persistența `'off'` pe episoade, alias-uri `kp_`/`tt`, cross-device sync și reactivare explicită.
+- **De ce:** Raportul utilizatorului: după ce dezactiva subtitrările la `Слово пацана`, la fiecare Play sau episod nou subtitrările reapăreau automat.
+- **Fișiere:** `src/utils/vodSeekHelpers.ts`, `src/views/smartTvLampaHelpers.ts`, `src/views/SmartTvLampaViewCore.tsx`, `src/components/tv/VodNativeHlsPlayer.tsx`, `src/components/tv/SmartTvDrawersAndModals.tsx`, `tests/vodSeekAndEpisodeNav.test.ts`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-13 22:08 — **Reparată contaminarea episoadelor/sezoanelor între seriale (`Слово пацана` afișa cele 120 episoade `КСТАТИ #1..#120`)** (`SmartTvLampaViewCore.tsx`, `vod-stream.mjs`, `continuitySync.mjs`, `RemoteVodDetailModal.tsx`, `vodSeekHelpers.ts`)
+- **Autor:** Antigravity
+- **Ce:**
+  - [SmartTvLampaViewCore.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/SmartTvLampaViewCore.tsx):
+    - `handleOpenVod` golește acum imediat `detailedMeta` și `cachedSeriesSeasonsRef` când schimbi serialul (eliminând complet scurgerea `nameOriginal: 'By the Way'` de la `Кстати` pe `Слово пацана` / `Полярный` / `Звёзды`).
+    - `updateWatchProgress` nu mai potrivește `detailedMeta` din alt serial prin `activeVodItem?.id === item.id` sau `undefined === undefined`, nu mai împrumută `seasonsMap` al altui titlu și curăță automat `nameOriginal: 'By the Way'` de pe titlurile non-`Кстати`.
+    - `resolveDirectVodStreamClient` trimite acum pentru seriale rusești titlul rusesc (`resolveVodDirectQueryTitle`), nu `nameOriginal` otrăvit (`By the Way`).
+    - `seasonsMap` tratează acum `resolvedDirectStream.seasons` și `detailedMeta.videos` ca autoritative și pentru seriale rusești (fără sezoane fantomă S2–S4 injectate din progres contaminat).
+  - [vod-stream.mjs](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/netlify/functions/vod-stream.mjs) + [vodSeekHelpers.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/utils/vodSeekHelpers.ts): adăugată gardă strictă ID vs titlu (`shouldMatchCuratedVkShow` / `matchCuratedShow`) astfel încât un titlu cu `imdb=tt28429213` / `kp=5304403` (`Слово пацана`) să nu poată potrivi niciodată show-ul VK `Кстати` (`tt27998787` / `5318639`) pe regex de titlu.
+  - [continuitySync.mjs](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/shared/continuitySync.mjs): `areVodItemsSame()` nu mai fuzionează două seriale diferite cu nume primare distincte doar pe baza unui `nameOriginal` identic; `compactProgressItem()` curăță automat `nameOriginal: 'By the Way'` de pe titluri non-`Кстати`.
+  - [RemoteVodDetailModal.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/components/remote/RemoteVodDetailModal.tsx): respinge automat lista de episoade de la TV dacă aceasta conține episoade `КСТАТИ #` pe alt serial sau o listă otrăvită de >4× episoade față de Cinemeta, afișând curat cele 8 episoade reale ale `Слово пацана`.
+  - [continuitySync.test.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/tests/continuitySync.test.ts) + [vodSeekAndEpisodeNav.test.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/tests/vodSeekAndEpisodeNav.test.ts): adăugate teste TDD pentru izolarea `Слово пацана` vs `Кстати`.
+- **De ce:** Raportul + screenshot-ul utilizatorului: în cardul `Слово пацана` (`tt28429213`) apăreau 120 de episoade `КСТАТИ #1..#120` din cauza contaminării `nameOriginal: "By the Way"`.
+- **Fișiere:** `src/views/SmartTvLampaViewCore.tsx`, `netlify/functions/vod-stream.mjs`, `src/shared/continuitySync.mjs`, `src/components/remote/RemoteVodDetailModal.tsx`, `src/utils/vodSeekHelpers.ts`, `tests/continuitySync.test.ts`, `tests/vodSeekAndEpisodeNav.test.ts`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-13 20:51 — **Card Now Playing pe telefon/fereastră restrânsă mutat din header-ul sticky în `<main>` (scroll natural în sus, fără carduri care trec pe sub el) + butoane Play / ±15s centrate jos** (`FilmioRemoteView.tsx`)
+- **Autor:** Antigravity
+- **Ce:**
+  - [FilmioRemoteView.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/FilmioRemoteView.tsx): mutat cardul `data-remote-narrow-now-playing="true"` din `<header className="sticky top-0">` la începutul `<main>` (peste `Continuă` / `Caută` / `Live & Muzică`). Astfel `<header>` rămâne doar bara subțire (~76px), iar cardul Now Playing urcă natural din ecran când dai scroll prin carduri, eliberând 100% din ecran pentru navigare.
+  - Mutate butoanele de transport (`↺15 / ⏮ · ⏸/▶ · ↻15 / ⏭`) din dreapta posterului pe un rând dedicat, centrat jos (`data-remote-narrow-transport="true"`), oferind 100% din lățime titlului și episodului/EPG-ului.
+- **De ce:** Cererea explicită a utilizatorului — pe telefon cardurile rulau pe sub un player blocat în header, iar butoanele Play / ±15s erau înghesuite în dreapta în loc să fie centrate jos.
+- **Fișiere:** `src/views/FilmioRemoteView.tsx`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-13 20:18 — **Izolare strictă `Звёзды` vs `Звёзды в Африке` (poster + identificare) & reparare explozie header 605px pe telefon `/remote` (`w-13`/`h-18` inexistente în Tailwind v3)** (`vodSeekHelpers.ts`, `smartTvLampaHelpers.ts`, `SmartTvLampaViewCore.tsx`, `FilmioRemoteView.tsx`, `RemoteVodDetailModal.tsx`, `RemoteFullPlayerModal.tsx`)
+- **Autor:** Antigravity
+- **Ce:**
+  - [vodSeekHelpers.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/utils/vodSeekHelpers.ts): adăugată funcția pură `isExactZvyozdyShowItem()` care potrivește strict doar show-ul „Звёзды” (`tt31712367` / `kp_5508530`) și respinge categoric alte titluri precum „Звёзды в Африке” (`tt16294922`), „Новые звёзды в Африке”, „Звёзды в джунглях” și „Звёздные войны”.
+  - [smartTvLampaHelpers.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/smartTvLampaHelpers.ts) + [SmartTvLampaViewCore.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/SmartTvLampaViewCore.tsx): înlocuit regex-ul prea larg `/zvyozdy|зв[её]зд/i` (care punea posterul `/posters/zvyozdy.jpg` peste „Звёзды в Африке” în modal și pe ecranul de încărcare TV) cu `isExactZvyozdyShowItem()`.
+  - [FilmioRemoteView.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/FilmioRemoteView.tsx) + [RemoteFullPlayerModal.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/components/remote/RemoteFullPlayerModal.tsx): reparate clasele inexistente în Tailwind v3 (`w-13 h-13` pe cover-ul sticky din modul telefon care exploda posterul la 250×380px și mărea header-ul la `605px` / 70% din ecranul iPhone, `w-12 h-18` în rezultate căutare și `w-13 h-13` pe transport) înlocuindu-le cu `w-11 h-11` (`44×44px` fix), `w-12 h-[72px]` și `w-[52px] h-[52px]`. Toate cardurile din `/remote` (`Recente`, `Emisiuni`, `Seriale`, `Caută`, `Now Playing`) folosesc acum `resolveSafeVodPosterUrl(item)` + fallback `onError` (0 iconițe de imagine ruptă pe `Звёзды` și poster propriu pe `Звёзды в Африке`).
+  - [RemoteVodDetailModal.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/components/remote/RemoteVodDetailModal.tsx): curățate câmpurile de progres (`season`, `episode`, `currentTime`, `isNextUp`, `episodeProgressMap`) din payload-ul `item` la trimiterea `open_vod`.
+  - [vodSeekAndEpisodeNav.test.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/tests/vodSeekAndEpisodeNav.test.ts): adăugat test unitar TDD pentru `isExactZvyozdyShowItem()`.
+- **De ce:** Raportul utilizatorului: pe telefon `/remote` arăta groaznic (header sticky de 605px din cauza `w-13 h-13` inexistent în Tailwind v3), iar `Звёзды` avea iconiță ruptă în timp ce `Звёзды в Африке` afișa posterul `Звёзды` în modal și pe TV.
+- **Fișiere:** `src/utils/vodSeekHelpers.ts`, `src/views/smartTvLampaHelpers.ts`, `src/views/SmartTvLampaViewCore.tsx`, `src/views/FilmioRemoteView.tsx`, `src/components/remote/RemoteVodDetailModal.tsx`, `src/components/remote/RemoteFullPlayerModal.tsx`, `tests/vodSeekAndEpisodeNav.test.ts`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-13 18:10 — **Seriale la ≥95%/generic avansează automat la episodul următor în Continuă vizionarea (`S4:E7 99% → S4:E8`, `S1:E8 97% → S1:E9`) + protecție anti-corupere timestamp între episoade** (`vodSeekHelpers.ts`, `continuitySync.mjs`, `smartTvLampaHelpers.ts`, `SmartTvLampaViewCore.tsx`, `FilmioRemoteView.tsx`, `RemoteVodDetailModal.tsx`)
+- **Autor:** Antigravity
+- **Ce:**
+  - [vodSeekHelpers.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/utils/vodSeekHelpers.ts): adăugate `EPISODE_WATCHED_PROGRESS_THRESHOLD = 0.95`, `isSeriesEpisodeFinished()` și `resolveSeriesContinueTarget()` — orice episod terminat (≥ 95% sau generic final / marcat văzut) avansează automat la următorul episod nevăzut din sezonul curent sau la episodul 1 din sezonul următor (`S4:E17 → S5:E1`), sărind episoadele deja văzute și păstrând progresul parțial; dacă e ultimul episod din ultimul sezon, marchează `allCompleted: true` și iese din Continuă vizionarea.
+  - [continuitySync.mjs](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/shared/continuitySync.mjs): reparat bug-ul din `mergeTwoProgressEntries()` unde la schimbarea episodului în fereastra de 1500ms copia `currentTime` de pe episodul vechi (`1406s` de pe `S4:E7`) pe episodul nou (`S4:E8`); curățate câmpurile stale (`season`, `episode`, `currentTime`, `duration`, `episodeProgressMap`) din `compactProgressItem()`.
+  - [SmartTvLampaViewCore.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/SmartTvLampaViewCore.tsx) + [smartTvLampaHelpers.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/smartTvLampaHelpers.ts): integrat `resolveSeriesContinueTarget()` pe cardurile „Continuă vizionarea” (afișează `S4:E8 · Urm.` cu bară goală în loc de `S4:E7 · 99%`), în `handleOpenVod`, `handleCardPlayKey`, quick-play, `onCreditsReached` (acum activ și pe seriale!) și la închiderea playerului (`updateWatchProgress` / `markPlayingState`).
+  - [FilmioRemoteView.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/FilmioRemoteView.tsx) + [RemoteVodDetailModal.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/components/remote/RemoteVodDetailModal.tsx): integrat `resolveSeriesContinueTarget()` în `Recente`, `Seriale`, `Cinema 18+`, butonul Play (`launchCatalogItem`) și modalul de detalii (`Redă S4:E8 pe TV`).
+  - [vodSeekAndEpisodeNav.test.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/tests/vodSeekAndEpisodeNav.test.ts) + [continuitySync.test.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/tests/continuitySync.test.ts): adăugate teste unitare TDD pentru toate scenariile (Polyarny S4:E7→S4:E8, Dexter S1:E8→S1:E9, final de sezon S4:E17→S5:E1, final de serial, pauză la 86% și protecție merge cross-episod).
+- **De ce:** Raportul utilizatorului — un serial cu episodul la 99% (`Полярный S4:E7`) rămânea blocat pe episodul terminat în „Continuă vizionarea” în loc să treacă automat la episodul următor.
+- **Fișiere:** `src/utils/vodSeekHelpers.ts`, `src/shared/continuitySync.mjs`, `src/views/smartTvLampaHelpers.ts`, `src/views/SmartTvLampaViewCore.tsx`, `src/views/FilmioRemoteView.tsx`, `src/components/remote/RemoteVodDetailModal.tsx`, `tests/vodSeekAndEpisodeNav.test.ts`, `tests/continuitySync.test.ts`, `.agents/CHANGELOG.md`
+
+---
+
 ### 2026-12-13 12:54 — **Card Now Playing unificat (identic cu Telecomandă) pe `Continuă` / tab-uri restrânse + `Recente` pe 2 coloane** (`FilmioRemoteView.tsx`)
 - **Autor:** Antigravity
 - **Ce:**
@@ -2619,903 +2747,4 @@ Acest fișier ține evidența tuturor modificărilor făcute în proiect, indife
 - **Ce s-a făcut:**
   - Înlocuită capsula albastră împărțită cu linii verticale și copertă rotativă din header ([SmartTvLampaViewCore.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/SmartTvLampaViewCore.tsx)) cu o capsulă uniformă dark liquid-glass (`h-9 sm:h-[38px]`, `bg-white/[0.06] border-white/[0.12] backdrop-blur-2xl`), copertă pătrată cu colțuri rotunjite (`rounded-[7px]`), titlu + artist pe 2 rânduri curate, controale circulare discrete `⏮ ⏯ ⏭ ✕` fără linii verticale și bară subțire de progres (`2px`) la baza capsulei pentru muzică.
   - Aliniat și mini-playerul Radio din header la același stil uniform dark-glass.
-  - Actualizat `CACHE_NAME` la `'aether-radio-v35'` în [sw.js](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/public/sw.js) și [index.html](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/index.html).
-- **De ce:** Pentru armonizarea mini-playerului audio din header cu butoanele și tema întunecată a aplicației.
-- **Fișiere modificate:** `src/views/SmartTvLampaViewCore.tsx`, `public/sw.js`, `index.html`, `.agents/CHANGELOG.md`.
-
----
-
-### 2026-11-17 14:21 — Înlocuire popup roșu de Favorite cu capsulă discretă Dark-Glass (`SmartTvLampaViewCore.tsx`, `public/sw.js`, `index.html`)
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  - Înlocuit bannerul roșu din colțul dreapta-sus (`top-6 right-6`, `bg-rose-950/90` + linie `🔴 Telecomandă • [F] Tastatură`) din [SmartTvLampaViewCore.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/SmartTvLampaViewCore.tsx) cu o capsulă discretă centrată jos (`bottom-7 left-1/2`, `bg-[#12151e]/92 backdrop-blur-2xl`, iconiță vectorială `SfBookmarkIcon`, durată `1.8s`, fără emoji și fără suprapunere peste ceas/header).
-  - Actualizat `CACHE_NAME` la `'aether-radio-v34'` în [sw.js](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/public/sw.js) și [index.html](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/index.html).
-- **De ce:** Pentru eliminarea popup-ului intruziv din dreapta-sus și alinierea estetică cu interfața macOS/Apple TV+ dark liquid glass.
-- **Fișiere modificate:** `src/views/SmartTvLampaViewCore.tsx`, `public/sw.js`, `index.html`, `.agents/CHANGELOG.md`.
-
----
-
-### 2026-11-17 14:18 — Eliminare cuvânt redundant `SERIAL` de pe badge-urile `S:E` (`SmartTvLampaViewCore.tsx`, `SmartTvCatalogSections.tsx`, `public/sw.js`, `index.html`)
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  - Înlocuit `SERIAL S3:E3` / `SERIES S3:E3` / `СЕРИАЛ S3:E3` cu formatul compact `S3:E3` pe cardurile `Continuă vizionarea` din [SmartTvLampaViewCore.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/SmartTvLampaViewCore.tsx) și [SmartTvCatalogSections.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/components/tv/SmartTvCatalogSections.tsx), prevenind suprapunerea cu ratingul / badge-ul platformei.
-  - Actualizat `CACHE_NAME` la `'aether-radio-v33'` în [sw.js](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/public/sw.js) și [index.html](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/index.html).
-- **De ce:** Notarea `S...:E...` indică deja clar că este serial și eliberează spațiu vizual pe postere.
-- **Fișiere modificate:** `src/views/SmartTvLampaViewCore.tsx`, `src/components/tv/SmartTvCatalogSections.tsx`, `public/sw.js`, `index.html`, `.agents/CHANGELOG.md`.
-
----
-
-### 2026-11-17 14:13 — Izolare Strictă Kinozal/iEdem & Dublaje RU față de Filme/Seriale Străine + FileList Live în Căutare Globală (`subtitleSearchService.ts`, `filelistServer.ts`, `VodNativeHlsPlayer.tsx`, `SmartTvLampaViewCore.tsx`, `public/sw.js`, `index.html`)
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  1. **Eliminare etichete Kinozal/iEdem și dublaje rusești de pe titlurile străine ([subtitleSearchService.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/services/subtitleSearchService.ts), [VodNativeHlsPlayer.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/components/tv/VodNativeHlsPlayer.tsx), [SmartTvLampaViewCore.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/SmartTvLampaViewCore.tsx)):**
-     - Adăugați helperii `isRussianAudioDubLabel` și `filterDisplayAudioItems` în [subtitleSearchService.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/services/subtitleSearchService.ts) pentru a ascunde studiourile de dublaj rusesc (`MovieDalen`, `AlexFilm`, `JASKIER`, `LostFilm`, etc.) din meniul Audio al playerului, din pagina filmului și din modalul de descărcare offline pentru conținut străin (`isForeign` / `isCurrentVodForeign`).
-     - Actualizat panoul de surse video din pagina filmului (`openVodCompactPanel === 'filelist'`): titlu contextual (`Calitate & Sursă Video (FileList)` pentru străine, `Cloud România • FileList` pentru RO, și `Kinozal • VK • Cloud RU` exclusiv pe conținut rusesc), filtrare strictă a torrentelor Kinozal și afișare curată `Audio Original • Cloud Rapid` pe cardul Direct HLS fără `MovieDalen • AlexFilm • JASKIER`.
-     - Corectat `subLabel` și selecția pistei originale la `direct_hls_primary` în `flQualityOptions` și verificat badge-urile reale (`FileList`, `FileList RO`, `P2P Global`).
-  2. **Actualizare FileList Live & Căutare Globală ([filelistServer.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/server/filelistServer.ts), [SmartTvLampaViewCore.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/SmartTvLampaViewCore.tsx)):**
-     - Redus TTL cache în `getFileListCatalog` la `30s` pentru căutări/IMDb și `60s` pentru feed-urile de categorie, cu suport `?fresh=1` pentru bypass instant.
-     - Conectat `/api/filelist/catalog?q=...` live în paralel în căutarea globală (`section === 'search'`), și restricționat apelul `searchIedemVod` exclusiv la căutările cu intenție rusească (`isRussianSearchQuery`).
-  - Actualizat `CACHE_NAME` la `'aether-radio-v32'` în [sw.js](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/public/sw.js) și [index.html](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/index.html).
-- **De ce:** Pentru izolarea completă a etichetelor/dublajelor Kinozal și iEdem exclusiv pe filmele/serialele rusești și integrarea căutării live în timp real din FileList în căutarea globală.
-- **Fișiere modificate:** `src/services/subtitleSearchService.ts`, `src/server/filelistServer.ts`, `src/components/tv/VodNativeHlsPlayer.tsx`, `src/views/SmartTvLampaViewCore.tsx`, `public/sw.js`, `index.html`, `.agents/CHANGELOG.md`.
-
----
-
-### 2026-11-17 14:04 — Fix Rezoluții 4K/FHD pe Filme, Curățare Meniu `Calitate & Sursă Video` & Impunere Subtitrare Implicită Română (`filelistServer.ts`, `SmartTvLampaViewCore.tsx`, `VodNativeHlsPlayer.tsx`, `TvPlayerModal.tsx`, `deviceContinuityService.ts`, `smartTvLampaHelpers.ts`, `public/sw.js`, `index.html`)
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  1. **Rezoluții `4K UHD` / `1080p Full HD` pe Filme ([filelistServer.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/server/filelistServer.ts), [SmartTvLampaViewCore.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/SmartTvLampaViewCore.tsx)):**
-     - Păstrat `type=movie` în `/api/filelist/resolve` chiar dacă cererea include `s=1&e=1` (`typeParam` comută pe `'series'` doar când lipsește `type` sau `type=series`), prevenind ștergerea rezultatelor la filmele de pe FileList (ex: `Project Hail Mary`, 9 torrente 4K/1080p/720p).
-     - Reparat parser-ul Torrentio (`fetchTorrentioStreams`) cu escape-uri Unicode curate fără emoji-uri literale și re-activat fallback-ul Torrentio P2P Global în paralel (`Promise.all`), păstrând FileList ca prioritate #1.
-     - Corectată clasificarea `1080p.UHD.BluRay` (detectat corect ca `1080p Full HD`, nu `4K UHD`) și omis `s`/`e` din cererile `/api/filelist/resolve` pentru filme în `SmartTvLampaViewCore`.
-  2. **Clarificare Meniu `Calitate & Sursă Video` ([SmartTvLampaViewCore.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/SmartTvLampaViewCore.tsx), [VodNativeHlsPlayer.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/components/tv/VodNativeHlsPlayer.tsx)):**
-     - Sincronizat `activeServerId` (`"kinogram_hls"` în ramura Direct HLS) și `sourceQualityBadge` astfel încât bifa de server să reflecte sursa redată real.
-     - Ascuns blocul redundat `Servere Alternative (1)` când există o singură sursă (`serverOptions.length <= 1`), redenumit în `Schimbă Sursa Video` când există mai multe surse reale, și curățate etichetele de calitate (`4K UHD (2160p) • FileList`, `IMAX HDR • 27.63 GB`, fără `seed` spam și fără dublarea nivelului HLS unic).
-  3. **Subtitrare Implicită Strict Română (`ro`) ([deviceContinuityService.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/services/deviceContinuityService.ts), [smartTvLampaHelpers.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/smartTvLampaHelpers.ts), [VodNativeHlsPlayer.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/components/tv/VodNativeHlsPlayer.tsx), [TvPlayerModal.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/components/tv/TvPlayerModal.tsx)):**
-     - Neutralizat `defaultSubLang: 'ru'` moștenit în profilurile `.tv-profiles.json` atunci când nu a fost ales explicit din `Setări TV` (`subLangExplicitlySetInSettings`), forțând `ro` ca implicit.
-     - Oprit suprascrierea preferinței globale la selectarea temporară a unei subtitrări din player/fallback (`VodNativeHlsPlayer`, `TvPlayerModal`, `SmartTvLampaViewCore`) și actualizată ordinea de fallback la `['ro', 'en', 'ru', 'es', 'fr', 'de']` cu ref-uri live.
-  - Actualizat `CACHE_NAME` la `'aether-radio-v31'` în [sw.js](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/public/sw.js) și [index.html](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/index.html).
-- **De ce:** Pentru redarea în `4K UHD` / `1080p Full HD` pe filme, eliminarea meniului contradictoriu `Servere Alternative (1)` și pornirea automată a subtitrării în limba **Română** conform setării implicite.
-- **Fișiere modificate:** `src/server/filelistServer.ts`, `src/views/SmartTvLampaViewCore.tsx`, `src/components/tv/VodNativeHlsPlayer.tsx`, `src/components/tv/TvPlayerModal.tsx`, `src/services/deviceContinuityService.ts`, `src/views/smartTvLampaHelpers.ts`, `public/sw.js`, `index.html`, `.agents/CHANGELOG.md`.
-
----
-
-### 2026-11-17 13:41 — Deblocare Asia Express Skip Intro (`România Cloud HD` + Failover 503 <1s) & Istoric/Biografie/Bibliografie Muzică (`SmartTvLampaViewCore.tsx`, `filelistServer.ts`, `fastTorrentEngine.cjs`, `VodNativeHlsPlayer.tsx`, `musicEncyclopediaService.ts`, `spotifyMusicPremiumViews.tsx`, `public/sw.js`, `index.html`)
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  1. **Rezolvarea blocajului Asia Express după Skip Intro ([SmartTvLampaViewCore.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/SmartTvLampaViewCore.tsx), [filelistServer.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/server/filelistServer.ts), [fastTorrentEngine.cjs](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/server/fastTorrentEngine.cjs), [VodNativeHlsPlayer.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/components/tv/VodNativeHlsPlayer.tsx)):**
-     - Eliminată suprascrierea automată a serverului din istoricul `flTorrentId` pentru emisiunile românești (`isRoVod`) când utilizatorul deschide din `Acasă` / `Continuă vizionarea`, prioritizând `România Cloud HD (Vidmoly 720p HD)` (~0.3s/segment la Skip Intro) și lăsând `filelist_torrent` exclusiv ca fallback sau când e selectat explicit din `Torrente FL`.
-     - Actualizat `authenticateFileList` (parsing curat de cookie-uri fără `=deleted`), adăugat `ensureFileListTrackerIpUnlocked` cu propagare `tracker-warning` în [fastTorrentEngine.cjs](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/server/fastTorrentEngine.cjs), fereastră critică concentrată `24 MB` + `resetCriticalAndFocus` pentru piese de `16 MB` (`MIN_REQUESTS = 16`, `onvalidatewire = 12`), reciclare motoare vechi fără `resetCriticalAndFocus`, și răspuns rapid `HTTP 503` în `<1s` cu comutare automată instant în `VodNativeHlsPlayer` când tracker-ul FileList blochează IP-ul (`IP Address change detected`, `0` peers) în loc să înghețe `32s+`.
-     - Reparat calculul progresului la închiderea playerului (`streamOffsetRef + v.currentTime`) ca să nu se dubleze timpul salvat dincolo de durata episodului, curățare `hideFrozenFrame()` înainte de failover, gardă overflow pe `startAtSeconds` și stare `loading` după `700ms` la seek.
-  2. **Biografie Artist, Bibliografie/Discografie & Istoric Piesă/Album în Muzică ([musicEncyclopediaService.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/services/musicEncyclopediaService.ts), [spotifyMusicPremiumViews.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/components/tv/spotifyMusicPremiumViews.tsx)):**
-     - Creat serviciul client CORS 100% fără consum Netlify (`loadMusicEncyclopedia`) cu surse Wikipedia (`ro`/`en`/`it`/`ru` + filtru strict de dezambiguizare muzicală), MusicBrainz (`origin`, ani activi, tip artist, stiluri) și traducere automată per paragraf via `translateTextToLang` + cache `localStorage`.
-     - Extinse cardurile din dreapta ale paginii `Studio Piesă` (`Despre Artist — Biografie & Bibliografie` cu origin/ani/stiluri, biografie expandabilă și discografie selectivă clicabilă; `De pe albumul & Istoricul Piesei` cu istoric lansare), adăugat tab nou `Istoric & Bio` în `SongStudioCore`, secțiune `Biografie & Istoric Carieră` în `ArtistProfileView` și `Istoricul & Povestea Albumului` în `AlbumDetailView` (0 emoji, strict iconițe vectoriale).
-  - Actualizat `CACHE_NAME` la `'aether-radio-v30'` în [sw.js](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/public/sw.js) și [index.html](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/index.html).
-- **De ce:** Pentru eliminarea blocajului la Skip Intro pe Asia Express și îmbogățirea secțiunii Muzică cu biografie completă, istoric piese/albume și discografie navigabilă.
-- **Fișiere modificate/create:** `src/server/fastTorrentEngine.cjs`, `src/server/filelistServer.ts`, `src/components/tv/VodNativeHlsPlayer.tsx`, `src/views/SmartTvLampaViewCore.tsx`, `src/services/musicEncyclopediaService.ts`, `src/components/tv/spotifyMusicPremiumViews.tsx`, `public/sw.js`, `index.html`, `.agents/CHANGELOG.md`.
-
----
-
-### 2026-11-17 13:08 — Marcare Sezon Întreg ca Vizionat + Rearanjare Sidebar `Platforme` (`SmartTvLampaViewCore.tsx`, `public/sw.js`, `index.html`)
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  - **Marcare completă a unui sezon ca vizionat în 1 click ([SmartTvLampaViewCore.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/SmartTvLampaViewCore.tsx)):**
-    - Adăugat `handleToggleSeasonWatched` cu persistență locală + cloud multi-dispozitiv (`/api/tv-progress`) și deduplicare canonică IMDb.
-    - Marchează/anulează simultan toate episoadele sezonului selectat (păstrând timestamp `updatedAt` la anulare pentru reconcilierea corectă la sync-ul în cloud), avansează automat pointerul serialului la următorul sezon/episod nevizionat (sau final `100%`) și filtrează din `Continuă vizionarea` cardurile golite complet (`0:00`).
-    - Adăugat butonul „Marchează sezonul văzut” / „Sezon văzut” chiar lângă tab-urile de sezoane (atât pe pagina serialului la `Sezoane & Episoade:`, cât și în sertarul `Sezoane:` din player) + bifă vectorială `CheckCircle2` direct pe tab-urile sezoanelor complet vizionate.
-  - **Rearanjare & simplificare vizuală bloc `Platforme` în sidebar ([SmartTvLampaViewCore.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/SmartTvLampaViewCore.tsx)):**
-    - Eliminată linia dublă orizontală (`border-y` + `border-t`) dintre `Platforme` și `Setări TV`.
-    - Înlocuită grila colorată asimetrică (`4 + 2 + buton YT lat`) cu un panou pliabil armonios (`isSidebarPlatformsOpen`, icon `ChevronDown`) și grilă simetrică pe 2 coloane cu fundal dark-glass uniform (`bg-white/[0.045]`), mini-embleme vectoriale curate (fără emoji) și stare activă consistentă cu restul meniului.
-  - Actualizat `CACHE_NAME` la `'aether-radio-v29'` în [sw.js](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/public/sw.js) și [index.html](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/index.html).
-- **De ce:** Pentru a marca rapid un sezon întreg ca vizionat direct lângă tab-urile cu sezoane și pentru a integra blocul `Platforme` curat și coerent în bara laterală stângă.
-- **Fișiere modificate:** `src/views/SmartTvLampaViewCore.tsx`, `public/sw.js`, `index.html`, `.agents/CHANGELOG.md`.
-
----
-
-### 2026-11-17 12:54 — Muzică Offline Completă în `IndexedDB` + Icoane Vectoriale SVG (`offlineMusicService.ts`, `spotifyMusicPremiumViews.tsx`, `SmartTvMusicSpotifySection.tsx`, `SmartTvLampaViewCore.tsx`, `public/sw.js`, `index.html`)
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  - **Motor dedicat offline ([offlineMusicService.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/services/offlineMusicService.ts)):** Stocare persistentă în `IndexedDB` (`aether_offline_music_db_v1`) cu suport pentru descărcare individuală, cozi batch la nivel de album/playlist/favorite/radio (`CONCURRENCY = 2`), progres live, anulare/ștergere și cache local `256×256` pentru coperțile offline.
-  - **Icoane vectoriale SVG fără emoji & controale în toate paginile Muzicii ([spotifyMusicPremiumViews.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/components/tv/spotifyMusicPremiumViews.tsx), [SmartTvMusicSpotifySection.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/components/tv/SmartTvMusicSpotifySection.tsx)):** `OfflineDownloadedBadgeIcon` (cerc `#1ed760` + săgeată vectorială), `TrackOfflineDownloadButton` pe fiecare piesă (rânduri, căutare, coadă, meniu `•••`, Studio și bara inferioară) și `CollectionOfflineDownloadButton` pe Playlisturi, `Melodii îndrăgite`, Albume, Artiști și Radio, plus secțiune `Descărcate Offline` cu banner automat fără internet.
-  - **Redare reală fără internet & integrare în meniul `Descărcate` ([SmartTvLampaViewCore.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/SmartTvLampaViewCore.tsx)):** Piesele descărcate se redau direct din `IndexedDB` (`blob:` URL) cu trafic 0 pe rețea/Netlify, iar secțiunea `Descărcate` + badge-ul din sidebar afișează și piesele audio offline. Actualizat `CACHE_NAME` la `'aether-radio-v28'`.
-- **De ce:** Pentru descărcarea și redarea integrală a melodiilor, playlisturilor, albumelor, favoritelor și mixurilor radio chiar și fără internet, cu marcaj vizual clar fără emoji.
-- **Fișiere modificate/create:** `src/services/offlineMusicService.ts`, `src/components/tv/spotifyMusicPremiumViews.tsx`, `src/components/tv/SmartTvMusicSpotifySection.tsx`, `src/views/SmartTvLampaViewCore.tsx`, `public/sw.js`, `index.html`, `.agents/CHANGELOG.md`.
-
----
-
-### 2026-11-17 12:36 — Protecție Cotă Netlify (~95% Reducere Invocări & Bandă) (`vite.config.ts`, `musicProfileSyncService.ts`, `SmartTvLampaViewCore.tsx`, `youtube.mjs`, `public/sw.js`, `index.html`)
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  1. **Eliminare polling cloud 24/7 și rescrieri inutile (`vite.config.ts`):** Scos `setInterval(..., 25000)` / `setTimeout(..., 2500)` și `forcePush=true` de pe `/api/tv-progress`, ridicat throttle-ul la `60s`, oprit push-ul cloud la `GET`-uri sau când datele sunt identice, și limitat sincronizarea poziției de redare pe `/api/tv-music-sync` la `180s` (păstrând push imediat exclusiv la Like/Unlike).
-  2. **Fără dublu-POST pe desktop & fără polling în taburi ascunse (`musicProfileSyncService.ts`, `SmartTvLampaViewCore.tsx`):** Dezactivat oglindirea directă din browser către `filmio.my` pe portul `:8769` (serverul Vite sincronizează deja deduplicat), adăugat throttle client `180s` pe progresul audio, mărit intervalele de fundal la `60s` local / `180s` în cloud (`filmio.my`), și oprit complet polling-ul când tabul este ascuns (`document.visibilityState === 'hidden'`).
-  3. **Optimizare audio serverless (`netlify/functions/youtube.mjs`):** Preferat flux `itag 139` (`HE-AAC v2`, ~1.1 MB/piesă = 1 singură invocare Lambda) pe `filmio.my` în loc de 2 invocări `itag 140`, plus header `Netlify-CDN-Cache-Control: public, max-age=86400, durable` pentru cache Edge CDN 24h. Actualizat `CACHE_NAME` la `'aether-radio-v27'`.
-- **De ce:** Pentru a preveni consumul inutil de invocări/bandă pe Netlify (iar Supabase nu există în proiect — consum 0).
-- **Fișiere modificate:** `vite.config.ts`, `src/services/musicProfileSyncService.ts`, `src/views/SmartTvLampaViewCore.tsx`, `netlify/functions/youtube.mjs`, `public/sw.js`, `index.html`, `.agents/CHANGELOG.md`.
-
----
-
-### 2026-11-17 12:28 — Eliminare Întrerupere Audio la 10 Secunde în Muzică / `Melodii îndrăgite` (`youtubeServer.ts`, `youtube.mjs`, `SmartTvLampaViewCore.tsx`, `public/sw.js`, `index.html`)
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  1. **Streaming Chunked de `1 MB` cu `&range=` pe `/api/youtube/audio` (`youtubeServer.ts`, `youtube.mjs`):** YouTube/GoogleVideo limita conexiunile fără `&range=` la ~160 KB (~10 secunde audio) urmat de throttling/reset de socket. Am înlocuit fluxul unic cu descărcare în bucăți de `1 MB` (`&range=${pos}-${chunkEnd}`), cu preferință strictă pentru `audio/mp4` `itag 140` (`128kbps AAC`), suport complet `HTTP 206 Range`, retry și reîmprospătare automată pe `403`, plus eliminare `302` redirect pe Netlify Lambda (`youtube.mjs`, în ferestre `206` de `3 MB` compatibile cu limita Lambda).
-  2. **Căutare Innertube JSON (`youtubei/v1/search`) + Filtrare Anti-Shorts/Preview (`youtubeServer.ts`, `youtube.mjs`):** Înlocuit regex-ul HTML fragil `var ytInitialData` (care întorcea 0 rezultate pe piese ca *Amore Disperato* și *Musica leggerissima*) cu API-ul JSON `youtubei/v1/search` (+ fallback HTML) și filtrare `durationSec >= 65` fără `#shorts`/`teaser`/`preview`/`snippet`.
-  3. **Reîncercare automată full-stream (`SmartTvLampaViewCore.tsx`):** `<audio onError>` reîncearcă o dată stream-ul complet (`/api/youtube/audio?...&retry=1` păstrând poziția curentă) înainte de a cădea pe `previewUrl` de 30s. Actualizat `CACHE_NAME` la `'aether-radio-v26'`.
-- **De ce:** Unele piese din `Melodii îndrăgite` se opreau după ~10 secunde din cauza throttling-ului `googlevideo.com` fără `&range=` sau a căutării HTML eșuate care declanșa fallback pe preview scurt.
-- **Fișiere modificate:** `src/server/youtubeServer.ts`, `netlify/functions/youtube.mjs`, `src/views/SmartTvLampaViewCore.tsx`, `public/sw.js`, `index.html`, `.agents/CHANGELOG.md`.
-
----
-
-### 2026-11-17 12:08 — Import Favorite Spotify pe Profilul Principal `p1` (93 Piese Din Capturi, Total 97 Favorite Sincronizate) (`p1SpotifyFavoritesSeed.ts`, `_musicSeedP1.mjs`, `musicProfileSyncService.ts`, `tv-sync.mjs`, `public/sw.js`, `index.html`)
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  - Extras și ordonat toate cele 93 de piese unice din cele 7 capturi Spotify Favorite (`#1 Hello My Love — YolcuBeats` până la `#99 Turnamme a fa pace — Raffaello`), îmbogățite automat cu coperți HD Deezer/iTunes/YouTube (`96/97` artwork real), durate exacte, ID-uri artist/album și playback direct în [p1SpotifyFavoritesSeed.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/services/p1SpotifyFavoritesSeed.ts) și [\_musicSeedP1.mjs](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/netlify/functions/_musicSeedP1.mjs), păstrând intacte cele 4 piese anterioare (`97` piese totale pe `p1`).
-  - Integrat seed-ul exclusiv pentru profilul `p1` în [musicProfileSyncService.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/services/musicProfileSyncService.ts) și [tv-sync.mjs](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/netlify/functions/tv-sync.mjs), cu verificare `removedMap` atât după `id` cât și după cheie canonică (`artist::title`), izolare totală pentru `p2`/`p3`+ și împingere live în `.music-sync-p1.json` + cloud `/api/tv-music-sync`. Actualizat `CACHE_NAME` la `'aether-radio-v25'`.
-- **De ce:** La cererea utilizatorului de a importa piesele favorite din Spotify direct în `Melodii îndrăgite`, sincronizate pe toate dispozitivele (`Mac`, `iPhone`, `Smart TV`, `filmio.my`).
-- **Fișiere modificate/create:** `src/services/p1SpotifyFavoritesSeed.ts`, `netlify/functions/_musicSeedP1.mjs`, `src/services/musicProfileSyncService.ts`, `netlify/functions/tv-sync.mjs`, `public/sw.js`, `index.html`, `.agents/CHANGELOG.md`.
-
----
-
-### 2026-11-17 11:51 — Fix Coperți Negre pe Home Muzică, Guard `smart-tv-mode` Desktop & Bară Inferioară Full-Width (`SmartTvLampaViewCore.tsx`, `src/index.css`, `SmartTvMusicSpotifySection.tsx`, `public/sw.js`, `index.html`)
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  1. **Oprire activare forțată `smart-tv-mode` / `smart-tv-sub1080` pe Desktop (`SmartTvLampaViewCore.tsx`):** `useEffect`-ul de la montare verifică acum explicit User-Agent-ul și ruta (`/tv`, `?tv`), păstrând scalarea Smart TV exclusiv pe Smart TV reale și eliminând micșorarea fontului (`font-size`) pe macOS/Windows `< 1680px`.
-  2. **Reparare coperți `0px` (negre) pe toate cele 3 rafturi Home (`src/index.css`, `SmartTvMusicSpotifySection.tsx`):** Adăugat `data-cover-fill="true"` + `absolute inset-0 w-full h-full block` pe butoanele-wrapper ale imaginilor din `Ascultate recent`, `Posturi recomandate` și `Mixurile tale de top` (plus regula CSS `div.aspect-square.w-full > button[data-cover-fill="true"]` peste fallback-ul `height: 0; padding-bottom: 100%`) și lățime explicită `w-14 sm:w-[60px]` pe cardurile Quick-Pick.
-  3. **Bară Now Playing inferioară echilibrată pe 100% lățime (`SmartTvMusicSpotifySection.tsx`, `src/index.css`):** Înlocuit fundalul semi-transparent cu `bg-[#09090b]` opac, schimbat grila la `[minmax(0,1fr)_minmax(280px,540px)_minmax(0,1fr)]` cu `w-full` și `data-music-player-grid="true"`, și exclus `[data-music-player-grid="true"]` din regulile `smart-tv-sub1080` `[class*="minmax(...)"]`. Actualizat `CACHE_NAME` la `'aether-radio-v24'`.
-- **De ce:** Fallback-ul `div.aspect-square.w-full` cu `height: 0` colapsa butoanele ne-poziționate absolut la `0px` înălțime, iar regula `smart-tv-sub1080 [class*="minmax(260px"]` forța bara inferioară de 3 coloane într-o grilă de 4 coloane cu al 4-lea sfert gol.
-- **Fișiere modificate:** `src/views/SmartTvLampaViewCore.tsx`, `src/index.css`, `src/components/tv/SmartTvMusicSpotifySection.tsx`, `public/sw.js`, `index.html`, `.agents/CHANGELOG.md`.
-
----
-
-### 2026-11-17 11:29 — Eliminare Contur Alb Persistent pe Butoanele Muzicii la Click & Restaurare 512 KB `SmartTvLampaViewCore.tsx` (`SmartTvMusicSpotifySection.tsx`, `spotifyMusicPremiumViews.tsx`, `SmartTvLampaViewCore.tsx`, `src/index.css`, `public/sw.js`, `index.html`)
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  - Eliminat toate clasele `:focus` vizuale (`focus:ring-2 focus:ring-white`, `focus:ring-2 focus:ring-[#1ed760]`, `focus:bg-white focus:text-black`) de pe butoanele din modulul Muzică (`Prev`/`Next`, `Shuffle`, `Repeat`, `Play/Pause`, bare de acțiune, rânduri de piese, studio și mini-playerul global din `SmartTvLampaViewCore.tsx`), păstrând feedback tactil discret (`hover:*`, `active:scale-90`/`active:scale-95`).
-  - Adăugat `data-music-root="true"` pe `SmartTvMusicSpotifySection` și `PremiumFullscreenPlayerModal`, cu contur de focus aplicat **exclusiv** pe Smart TV (`html.smart-tv-mode [data-music-root="true"] button:focus` în `src/index.css`). Actualizat `CACHE_NAME` la `'aether-radio-v23'` (`public/sw.js`, `index.html`).
-  - Restaurat integral fără pierderi sfârșitul componentei `SmartTvLampaViewCore.tsx` (`17.235` linii) după o trunchiere IDE de previzualizare >512 KB (`... [truncated for diff preview]` la linia `13067`), confirmat prin `npx tsc -b`, HMR Vite și build complet.
-- **De ce:** La apăsarea butoanelor Înainte/Înapoi cu mouse-ul sau touch, `focus:ring-2` rămânea blocat ca un cerc alb persistent în jurul butonului.
-- **Fișiere modificate:** `src/components/tv/SmartTvMusicSpotifySection.tsx`, `src/components/tv/spotifyMusicPremiumViews.tsx`, `src/views/SmartTvLampaViewCore.tsx`, `src/index.css`, `public/sw.js`, `index.html`, `.agents/CHANGELOG.md`.
-
----
-
-### 2026-11-17 11:24 — Revizuire Totală Modul Muzică (Design System Unificat, Fix Desktop `smart-tv-sub1080`, Eliminare Bare Duplicate & Spații Moarte) (`SmartTvMusicSpotifySection.tsx`, `spotifyMusicPremiumViews.tsx`, `SmartTvLampaViewCore.tsx`, `index.html`, `src/index.css`, `public/sw.js`)
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  1. **Eliminare gol mort de `119px` & scalare falsă `smart-tv-sub1080` pe Desktop (`index.html`, `src/index.css`, `public/sw.js`):**
-     - Adăugat `isDesktopOs` în `index.html` pentru a opri activarea `smart-tv-sub1080` și micșorarea `html { font-size }` pe ferestre macOS/Windows `< 1680px` (păstrând comportamentul intact pe Smart TV real).
-     - Înlocuit `data-top-hero-card="true"` de pe bara sticky a Muzicii cu `data-music-top-bar="true"` și exclus în `src/index.css` (`:not([data-music-top-bar="true"])`) pentru a nu mai forța `height: 195px` și butoane `28px`. Actualizat `CACHE_NAME` la `'aether-radio-v22'` în `public/sw.js` și `index.html`.
-  2. **Eliminare player duplicat în header-ul global (`SmartTvLampaViewCore.tsx`):**
-     - Ascuns complet mini-playerul albastru din bara de sus când utilizatorul se află deja în `Muzică` (`section === 'music' && !activeVodItem ? 'hidden' : 'inline-flex'`) și protejat `[data-music-top-bar="true"]` la navigarea din telecomandă.
-  3. **Design System Unificat (`spotifyMusicPremiumViews.tsx`, `SmartTvMusicSpotifySection.tsx`):**
-     - **Scară tipografică strictă în 4 trepte** (`H1` `text-xl sm:text-2xl lg:text-[26px]`, `H2` `text-base sm:text-lg font-bold`, `Body` `text-[13px] sm:text-sm font-semibold`, `Meta` `text-xs font-medium text-[#a7a7a7]`) și **3 înălțimi fixe de controale** (`h-10` toolbar/hero, `h-8` tab/filter pills, `w-8 h-8` icoane, `w-9 h-9` / `w-12 h-12` Play central).
-     - **Bară sticky unificată:** Buton `← Înapoi` nativ pe paginile secundare, `Acasă`, input căutare `h-10` curat, `Tastatură TV`, `Coadă` și `Melodii îndrăgite`, plus afișarea chip-urilor de playlist doar în `home`/`playlist` (eliminând barele suprapuse `ViewBackBar`).
-     - **Carduri Hero orizontale compacte & tabel piese aliniat:** Exportat `TrackTableHeader` cu aceeași grilă ca `PremiumTrackRow` în toate paginile (`Playlist`, `Artist`, `Album`, `Radio`, `Căutare`), eliminat inelele `animate-ping` / stickerele suprapuse și egalizat toate cardurile de pe `Acasă` (inclusiv `Posturi recomandate` cu artwork curat și insignă `RADIO`).
-     - **Bară Now Playing inferioară echilibrată:** CSS Grid în 3 coloane (`minmax(180px,1fr)_minmax(260px,520px)_minmax(180px,1fr)`) cu inima lângă text, transport Spotify curat în 5 butoane și controale dreapta uniforme (`Radio`, `Versuri` `Mic2`, `Coadă`, `Video HD`, `Volum`, `Fullscreen`), plus rafinare `SongStudioCore` (`max-w-[420px]`).
-- **De ce:** Pentru a elimina complet spațiile goale pierdute, barele suprapuse, playerul duplicat și diferențele haotice dintre dimensiunile fonturilor și ale butoanelor din modulul Muzică.
-- **Fișiere modificate:** `index.html`, `public/sw.js`, `src/index.css`, `src/views/SmartTvLampaViewCore.tsx`, `src/components/tv/spotifyMusicPremiumViews.tsx`, `src/components/tv/SmartTvMusicSpotifySection.tsx`, `.agents/CHANGELOG.md`.
-
----
-
-### 2026-11-17 11:03 — Compactare & Echilibrare Verticală Player Muzică Fullscreen (`spotifyMusicPremiumViews.tsx`)
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  - În `SongStudioCore` (`src/components/tv/spotifyMusicPremiumViews.tsx`): eliminat `h-full` pe wrapper-ul exterior în modul `compact` când `activeTab === 'studio'` (folosind `my-auto` pentru centrare naturală, păstrând `flex-1 h-full` pe tab-urile `Versuri Live` și `Coadă`) și înlocuit `flex-1 flex flex-col justify-between` de pe tabpanel-ul `studio` cu `flex flex-col gap-3.5 sm:gap-4 min-h-0`. Astfel titlul piesei, bara de timp, controalele de redare și butoanele rapide (`Vezi Artistul`, `Vezi Albumul`, `Radio Piesă`, `Video HD`) stau imediat sub copertă / `Mod Vinil Rotativ`, fără spațiu gol excesiv sub imagine.
-  - Dimensiunea coperții și a discului de vinil în modul fullscreen `compact` folosește acum scalare proporțională cu viewport-ul (`min(72vw,36vh)` / `sm:w-[min(340px,40vh)]`), iar eticheta audio (`track.qualityLabel`) este afișată centrat sub un singur rând echilibrat de butoane de acțiune.
-  - În `PremiumFullscreenPlayerModal`: schimbat `justify-between` în `justify-start`, aliniat header-ul la `max-w-2xl mx-auto`, ajustat strălucirea ambientală (`50% 32%`) și îngustat coloana principală la `max-w-xl`.
-- **De ce:** Pe ecranele înalte (mobil, tabletă, desktop), `flex-1` + `justify-between` împingea coperta sus și controalele jos, lăsând sute de pixeli de fundal gol imediat sub poza albumului.
-- **Fișiere modificate:** `src/components/tv/spotifyMusicPremiumViews.tsx`, `.agents/CHANGELOG.md`.
-
----
-
-### 2026-11-16 23:05 — Hardening Complet Sistem: Fix Detecție iPhone/Mobil vs `smart-tv-mode`, Accelerare VK Video prin HTTP/1.1 Multi-Socket (`14x` Local / `12x` Cloud) & Margine Hero (`App.tsx`, `index.html`, `public/sw.js`, `mediaSessionManager.ts`, `HomeHeroBillboard.tsx`, `vite.config.ts`, `netlify/functions/tv-proxy.mjs`)
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  1. **Eliminare falsă activare `html.smart-tv-mode` pe iPhone & Mac (`src/App.tsx`, `index.html`, `src/utils/mediaSessionManager.ts`, `public/sw.js`):**
-     - În `App.tsx`, starea UI `isSmartTvMode` nu mai aplică clasa `html.smart-tv-mode`, iar dispozitivele mobile (`iPhone|iPod|Android.*Mobile|Windows Phone` fără UA explicit de TV) sunt protejate atât în `index.html` cât și în `isSmartTvDevice()` / `isMobilePhoneDevice()`. Astfel `isMobilePhoneDevice()` întoarce corect `true` pe iPhone PWA și Chrome (activând safe-area iOS, modul portret în player, OSD la tap, efectul glass și eliminând evidențierea alb-pe-alb `:focus`).
-     - Actualizat Service Worker la `'aether-radio-v21'` în `public/sw.js` și `index.html`.
-  2. **Accelerare VK Video Direct peste HTTP/1.1 Multi-Socket (`vite.config.ts`, `netlify/functions/tv-proxy.mjs`):**
-     - Înlocuit `fetch` (`undici`, care multiplexa HTTP/2 pe un singur socket TCP și era limitat de VK la `~0.78 Mbps`) cu helper dedicat `fetchVkRangeHttp1` (`node:https` / `node:http` cu `keepAlive`, `maxSockets: 24`, slice-uri `192 KB`, concurență `14x` local / `12x` pe Netlify), ridicând viteza VK de peste `6x` (`4.79 Mbps` pe `Range: bytes=0-`) și adăugând răspuns corect `200`/`HEAD` și în `netlify/functions/tv-proxy.mjs`.
-  3. **Spacing Hero Banner Mobil (`HomeHeroBillboard.tsx`):**
-     - Lărgit `pr-36 sm:pr-48` pe bara de sus pentru separare clară față de punctele de paginare.
-- **De ce:** Auditul complet al sistemului a scos la iveală faptul că `html.smart-tv-mode` dezactiva detectarea `isMobilePhone` pe iPhone și că multiplexarea HTTP/2 din `undici` limita stream-urile VK Direct pe ambele medii (localhost și `filmio.my`).
-- **Fișiere modificate:** `src/App.tsx`, `index.html`, `public/sw.js`, `src/utils/mediaSessionManager.ts`, `src/components/tv/HomeHeroBillboard.tsx`, `vite.config.ts`, `netlify/functions/tv-proxy.mjs`, `.agents/CHANGELOG.md`.
-
----
-
-### 2026-11-16 22:40 — Remedieri Redare Localhost & Smart TV: Deblocare *Asia Express S7:E32* la Minutul `48:00`, Eliminare Dublare Offset (`5986->11972`) & Redare VK Video Direct fără Eroare `code=4` (`vite.config.ts`, `vod-stream.mjs`, `fastTorrentEngine.cjs`, `filelistServer.ts`, `VodNativeHlsPlayer.tsx`, `SmartTvLampaViewCore.tsx`, `vodStreamClient.ts`, `smartTvLampaHelpers.ts`)
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  1. **Streaming VK Video Direct Conform RFC pentru LG webOS / Smart TV (`/api/tv-proxy` în `vite.config.ts`, `vod-stream.mjs`, `vodStreamClient.ts`, `VodNativeHlsPlayer.tsx`):**
-     - Eliminată trunchierea prematură la `2 MB` și răspunsul eronat `206` pe cererile fără `Range`: `/api/tv-proxy` returnează acum `200 OK` complet (fără `Range`), `206 Partial Content` pe `Range: bytes=0-` până la `totalBytes - 1`, suportă nativ cereri `HEAD` și fallback `Range: bytes=0-1`, și transmite fluxul printr-o fereastră glisantă mărginită (`MAX_IN_FLIGHT = 4`, chunk inițial `64 KB`, slice-uri `512 KB`, backpressure + curățare imediată la `abort`).
-     - În `vod-stream.mjs`, dispozitivele Smart TV (`Web0S/Tizen/BRAVIA/NetCast`) preferă MP4 `<= 1080p`/`<= 1440p` în locul `4K`, iar răspunsul include `fallbackHlsUrl` (`.m3u8`); dacă `<video>` raportează `MEDIA_ERR_SRC_NOT_SUPPORTED` (`code=4`) pe MP4 direct, `VodNativeHlsPlayer` comută automat în `hls.js` pe `fallbackHlsUrl`.
-  2. **Deblocare P2P *Asia Express S7:E32* la `48:00` & Eliminare Blocaje Swarm `numPeers=0` (`fastTorrentEngine.cjs`, `filelistServer.ts`):**
-     - Adăugat `engine.pokePeers(targetPiece)` în `fastTorrentEngine.cjs` (re-announce tracker/DHT debounced la `8s`, `swarm.resume()`, eliberarea rezervărilor de piese blocate după `4s` fără cereri active și curățare completă la `wire.on('close')`), plus timer de `3.5s` în `FastFileStream`.
-     - În `filelistServer.ts`, adăugat `ensureTorrentSwarmAlive()`, curățarea cache-ului CJS pentru reîncărcări curate, reciclarea motoarelor vechi cu `0 peers` cu păstrarea pieselor verificate și `probeCache`, și suport dedicat `HEAD` fără deschidere de flux pe serverul intern Range (`RANGE_SERVER_VERSION = 2`).
-  3. **Corectare Dublare Offset (`3032->6064`, `5986->11972`), Buffer LG webOS MSE & Failover Rapid P2P ↔ Cloud (`VodNativeHlsPlayer.tsx`, `SmartTvLampaViewCore.tsx`, `smartTvLampaHelpers.ts`):**
-     - Detectat automat când fragmentele fMP4 de la FFmpeg păstrează `tfdt` absolut (`bStart >= expectedMinAbs`), resetând `streamOffsetRef.current = 0` înaintea alinierii `video.currentTime` pentru a elimina salturile la dublul poziției și falsul avans către episodul următor.
-     - Mărite limitele bufferului MSE pentru TV (`maxAheadSec: 45`, `keepBehindMaxSec: 36`, `keepBehindTargetSec: 18`) folosind intervalul contiguu `getContigAheadSec()`, protejat `initialAudioTrackIndex` împotriva repornirilor inutile când pista `0`/unică rulează deja, și adăugat timeout de `9.5s` pe `reader.read()` care reîncearcă o dată sau comută fără întrerupere pe `kinogram_hls` (`România Cloud HD`) păstrând secunda exactă din `lastPlaybackTimeRef.current?.cur`.
-- **De ce:** Utilizatorul a raportat blocarea episodului *Asia Express S7:E32* exact la minutul `48:00` și eșecul redării show-urilor VK (`Звёзды`, `Шоу «Токсики»`, `Comedy Club`) pe localhost / LG webOS Smart TV (`code=4`, dublare poziție la seek și pierdere swarm P2P).
-- **Fișiere modificate:** `vite.config.ts`, `netlify/functions/vod-stream.mjs`, `src/services/vodStreamClient.ts`, `src/views/smartTvLampaHelpers.ts`, `src/server/fastTorrentEngine.cjs`, `src/server/filelistServer.ts`, `src/components/tv/VodNativeHlsPlayer.tsx`, `src/views/SmartTvLampaViewCore.tsx`, `.agents/CHANGELOG.md`.
-
----
-
-### 2026-11-16 21:25 — Eliminare Totală Ecran Blocat Localhost/Tailscale, Buton `← Înapoi` Garantat în Player PWA/iOS, Restaurare Calibrare iPhone PWA & Sincronizare Cross-Device Muzică per Profil (`SmartTvLampaViewCore.tsx`, `VodNativeHlsPlayer.tsx`, `MediatecaView.tsx`, `vod-stream.mjs`, `musicProfileSyncService.ts`, `tv-sync.mjs`, `vite.config.ts`, `index.html`, `src/index.css`, `HomeHeroBillboard.tsx`, `public/sw.js`, `src/main.tsx`)
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  1. **Eliminare definitivă a ferestrei blocate „Conectează la localhost:8769 / Wi-Fi Local / Tailscale” & Rutare Cloud RO (`SmartTvLampaViewCore.tsx`, `MediatecaView.tsx`, `vod-stream.mjs`):**
-     - Șters 100% blocajele UI cu adrese locale (`192.168.101.87`, `100.79.113.57`, `localhost:8769`, „Acest titlu românesc...”).
-     - În `handleOpenVod` și `syncPreferredVodServer`, titlurile românești și externe de pe Cloud / telefon (LTE / `filmio.my`) folosesc direct `kinogram_hls` (HLS Cloud RO / Vidmoly / Rumble) fără să cadă în `filelist_torrent` sau în iframe-ul alb `vidsrc_pm`.
-     - Dacă `filelist_torrent` nu are sursă, playerul trece automat pe `<VodNativeHlsPlayer>` (`resolvedDirectStream`) sau afișează un card curat pe negru (`#09090b`) cu butonul `Reîncearcă Redarea Cloud HD` și `Alege alt episod`, cu reîncercare automată o singură dată pentru seriale RO.
-     - În `vod-stream.mjs`: acceptat ambii parametri `season`/`s` și `episode`/`e`, paralelizat sondarea oglinzilor Vidmoly (`Promise.any` cu timeout `6500ms`) și verificarea primelor 2 surse `vmIds` în paralel (`7500ms`).
-     - Aplicat fundal `#000000` (`bg-black`, `colorScheme: 'dark'`) pe toate iframe-urile VOD.
-  2. **Buton `← Înapoi` Vizibil & Contrast Ridicat în Player VOD (iPhone Home Screen PWA & Chrome) (`SmartTvLampaViewCore.tsx`, `VodNativeHlsPlayer.tsx`, `src/index.css`):**
-     - Ridicat `[data-vod-top-bar="true"]` la `z-[70]` și inclus `isDirectStreamLoading || isFileListStreamLoading` în condiția de afișare; eliminat stilul transparent `.tahoe-emerald-card` în favoarea pastilei întunecate `bg-zinc-950/90 border-white/25 text-white` (`min-h-[40px]` pe mobil).
-     - Limitat evidențierea albă `:focus` din `src/index.css` la `html.smart-tv-mode ...:focus` și `...:focus-visible`, prevenind transformarea butonului `← Înapoi` în alb-pe-alb la tap pe iPhone Chrome.
-     - Pe mobil (`isMobilePhone`), `handleOpenVod` și `handleStartVodPlayback` trezesc întotdeauna OSD-ul (`wakeVodOsd()`), iar `VodNativeHlsPlayer` răspunde la tap pe întreg ecranul (inclusiv barele negre portret de sus și jos).
-  3. **Restaurare Calibrare iPhone Home Screen PWA, Eliminare Suprapunere Hero & Actualizare Forțată Service Worker (`index.html`, `src/index.css`, `HomeHeroBillboard.tsx`, `public/sw.js`, `src/main.tsx`):**
-     - Restaurat `<meta name="apple-mobile-web-app-status-bar-style" content="black" />`, recalibrat `--ios-pwa-top-floor` și `--ios-pwa-bottom-floor: 16px`, și ajustat `paddingBottom` al barei mobile de jos (`clamp(0.35rem, calc(env(safe-area-inset-bottom, 0px) * 0.55), 1.15rem)`).
-     - Adăugat `pr-28 sm:pr-44` și `truncate` pe badge-ul de platformă din `HomeHeroBillboard.tsx` pentru a nu se mai suprapune peste punctele de paginare pe ecrane `390px`.
-     - Actualizat `public/sw.js` la `aether-radio-v20` cu strategie Network-First (fallback Cache offline) pentru asset-urile originii curente, șters cache-urile vechi în `index.html`, și adăugat reload automat la `controllerchange` în `src/main.tsx`.
-  4. **Sincronizare Completă Muzică per Profil (`JEKA` / `p1` și toate profilurile) (`musicProfileSyncService.ts`, `tv-sync.mjs`, `netlify.toml`, `vite.config.ts`, `SmartTvLampaViewCore.tsx`, `SmartTvMusicSpotifySection.tsx`):**
-     - Adăugat endpointul `/api/tv-music-sync` (`tv-sync.mjs` + `netlify.toml` + middleware `vite.config.ts` cu oglindire bidirecțională `https://filmio.my/api/tv-music-sync` și stocare locală `.music-sync-{profileId}.json`).
-     - Sincronizează automat per profil: melodiile îndrăgite (`likedTracks` cu ștergeri marcate prin `removedMap` și migrarea favoritelor existente ale lui `p1` de pe Mac), istoricul *Ascultate recent* (`recentTracks`) și progresul redării (`playbackState`: piesa curentă + secunda exactă, reluat automat la tap pe Play).
-- **De ce:** Utilizatorul a raportat pe iPhone Home Screen PWA și Chrome lipsa butonului `← Înapoi` în player și variantă alb-pe-alb, ecran alb și fereastra interzisă cu `localhost:8769 / 192.168.101.87 / Tailscale` pe *Asia Express*, suprapunerea badge-ului pe Hero și desincronizarea favoritelor/progresului muzical pe profilul său între Mac și telefon.
-- **Fișiere modificate/create:** `.gitignore`, `index.html`, `netlify.toml`, `public/sw.js`, `vite.config.ts`, `netlify/functions/tv-sync.mjs`, `netlify/functions/vod-stream.mjs`, `src/index.css`, `src/main.tsx`, `src/services/musicProfileSyncService.ts` (nou), `src/components/tv/HomeHeroBillboard.tsx`, `src/components/tv/spotifyMusicPremiumViews.tsx`, `src/components/tv/SmartTvMusicSpotifySection.tsx`, `src/components/tv/VodNativeHlsPlayer.tsx`, `src/views/MediatecaView.tsx`, `src/views/SmartTvLampaViewCore.tsx`, `.agents/CHANGELOG.md`.
-
----
-
-### 2026-11-16 19:05 — Experiență Premium Muzică (Pagini Dinamice, Artist / Album / Piesă, Generator Radio Piesă & Versuri Live Sincronizate) (`spotifyMusicPremiumViews.tsx`, `SmartTvMusicSpotifySection.tsx`, `youtubeServer.ts`, `youtube.mjs`, `SmartTvLampaViewCore.tsx`)
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  1. **Navigare Dinamică fără Clutter (`MusicViewMode` + `navHistory`):**
-     - S-a înlocuit afișarea simultană a cardurilor Home cu o mașină de stări dedicată (`'home' | 'playlist' | 'search' | 'artist' | 'album' | 'song' | 'radio'`) și stivă de întoarcere `← Înapoi`.
-     - La selectarea **Melodii îndrăgite** sau a oricărui playlist/card/pill, secțiunile *Home* (*Quick Picks*, *Ascultate recent*, *Posturi recomandate*, *Mixurile tale de top*) sunt ascunse imediat, iar playlistul selectat se deschide sus, cu filtru rapid de căutare în playlist, durată totală și buton `Radio Mix`.
-     - Acasă (`'home'`) afișează carduri dinamice reale: *Melodii îndrăgite* cu contor live, *Ascultate recent* salvat în `localStorage` (`sc_spotify_recent_tracks_v1`) și *Posturi recomandate* personalizate automat din artiștii ascultați/apreciați.
-  2. **Endpointuri Backend Dedicate (`youtubeServer.ts` & `netlify/functions/youtube.mjs`):**
-     - `GET /api/youtube/artist-profile`: Rezolvă artistul canonic sortat după numărul real de fani (`nb_fan`) și returnează portret HD, top 15 piese, discografie (Albume + Single/EP) și 10 artiști similari.
-     - `GET /api/youtube/album-details`: Returnează tracklist-ul complet al albumului, data lansării, label-ul, durata totală și alte lansări ale artistului.
-     - `GET /api/youtube/song-radio`: Generează mix inteligent de 35–40 piese similare pornind de la o piesă/artist (intercalare cu max 2 piese consecutive per artist) + nume de artiști similari.
-     - `GET /api/youtube/lyrics`: Versuri sincronizate karaoke (`.lrc`) și text simplu via `lrclib.net`.
-     - `GET /api/youtube/music-catalog` îmbogățit cu rezultate paralele `artists` și `albums` + `artistId` / `albumId`.
-  3. **Experiență Completă Piesă / Artist / Album / Radio & Studio Player (`spotifyMusicPremiumViews.tsx`, `SmartTvMusicSpotifySection.tsx`):**
-     - **Căutare extinsă:** Sub-taburi (`Toate | Melodii | Artiști | Albume`), card *Rezultat de top* compact cu butoane directe (`▶ Redă`, `👤 Artist`, `💿 Album`, `📻 Radio Piesă`, `🎤 Versuri`), plus rafturi dedicate pentru *Artiști* și *Albume*.
-     - **Pagini dedicate Artist, Album & Radio Piesă:** Deschise direct din orice piesă, căutare, bara de jos, player fullscreen sau meniul contextual `•••` (`TrackQuickActionsDialog` cu `<dialog closedby="any">` și fallback click-outside pentru Safari).
-     - **Player Studio (Inline `'song'` + Modal Fullscreen):** 3 taburi (`Studio` cu copertă HD / mod **Vinil Rotativ** și bare egalizator live, `Versuri Live` cu highlight sincronizat și seek pe click, `Coadă` cu gestionare live a cozii de redare).
-     - **Integrare Top Header & Coadă (`SmartTvLampaViewCore.tsx`):** Transmite `queue` / `onUpdateQueue` și deschide pagina *Song Studio* la apăsarea pastilei de redare din bara de sus.
-- **De ce:** Utilizatorul a cerut explicit ascunderea celorlalte carduri la selectarea unui playlist/favorite (carduri și pagini mai dinamice), navigare separată spre piesă / artist / album din căutare și player, generare instantanee de playlist Radio după o piesă, și o experiență maximă de player premium.
-- **Fișiere modificate/create:** `src/components/tv/spotifyMusicPremiumViews.tsx` (nou), `src/components/tv/SmartTvMusicSpotifySection.tsx`, `src/server/youtubeServer.ts`, `netlify/functions/youtube.mjs`, `src/views/SmartTvLampaViewCore.tsx`, `.agents/CHANGELOG.md`.
-
----
-
-### 2026-11-16 18:05 — Revizie Totală Muzică Spotify pe iPhone & Desktop: Căutare Multi-Tier, Full-Screen Player, Auto-Healing Imagini & Redare Audio Instant (`SmartTvMusicSpotifySection.tsx`, `SmartTvLampaViewCore.tsx`, `youtube.mjs`, `netlify.toml`)
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  1. **Rezoluție Completă Rutare Netlify pentru Catalog & Audio (`netlify.toml`, `youtube.mjs`):**
-     - S-a extins regula de redirect din `netlify.toml` de la `/api/youtube/search` la `/api/youtube/*` -> `/.netlify/functions/youtube`, eliminând blocajul în care apelurile la `/api/youtube/music-catalog` și `/api/youtube/audio` returnau `index.html` (SPA catch-all) și generau eroare `SyntaxError: Unexpected token '<'` în frontend.
-     - Handlerul serverless `netlify/functions/youtube.mjs` suportă `/api/youtube/music-catalog` (Deezer + iTunes multi-tier cu deduplicare) și `/api/youtube/audio` (InnerTube iOS client direct audio AAC cu redirect 302 și fallback Deezer preview).
-  2. **Interfață de Căutare Spotify-Grade cu Shimmer Skeleton & Rezultat de Top (`SmartTvMusicSpotifySection.tsx`):**
-     - S-a decuplat starea `searchResults` de playlist-ul curent; la tastare sau căutare, utilizatorul vede skeleton-ul animat Spotify, cardul etalon „Rezultat de top” (`searchResults[0]`) cu badge „Potrivire exactă”, buton mare verde de Play, secțiunea „Melodii” (Top 5) și lista completă de piese.
-     - Resetare curată la căutare: apăsarea butonului Acasă, a butonului „X” din bara de căutare sau din chip-ul verde resetează instantaneu termenul, rezultatele și revine la playlist.
-  3. **Player Full-Screen Mobil Spotify (`isFullScreenPlayerOpen`):**
-     - La tap pe mini-player-ul de jos pe iPhone (copertă, titlu, artist), se deschide ecranul complet Now Playing identic cu aplicația Spotify pe iOS:
-       - Buton dismiss cu săgeată în jos (`ChevronDown`), antet cu sursa piesei și badge audio HiFi / MAX FLAC.
-       - Copertă pătrată mare de înaltă rezoluție cu umbră dinamică și halo ambient blurat în fundal.
-       - Titlu piesă, artist, buton de inimă (Liked Songs) cu umplere verde.
-       - Bară de scrub progresiv cu afișare timp scurs și durată totală.
-       - Butoane standard Spotify: Amestecare (Shuffle), Piesă anterioară, Buton central mare alb Play/Pause, Piesă următoare, Repetare (Repeat).
-       - Comutator pentru Videoclip HD oficial și afișare eșantionare audio (HiFi / MAX 24-bit).
-       - Pe desktop/TV s-a adăugat buton dedicat de extindere (`Maximize2`).
-  4. **Eliminare Completă Icoane Albastre Semnul Întrebării `[?]` pe iPhone:**
-     - S-au înlocuit toate URL-urile expirate Apple CDN (`is1-ssl.mzstatic.com/...`) din `INITIAL_SPOTIFY_TRACKS` cu coperți permanente Deezer CDN (`cdn-images.dzcdn.net`) și preview-uri audio MP3 reale.
-     - Funcția `proxyMusicCover` auto-vindecă vechile hash-uri corupte și încarcă direct coperțile HTTPS fără latența serverului de proxy.
-     - Toate tagurile `<img>` din secțiunea de muzică au handler `onError` care comută instantaneu pe `FALLBACK_MUSIC_COVER`.
-  5. **Reziliență Audio pe Mobil (`SmartTvLampaViewCore.tsx`):**
-     - `handlePlayMusicTrack` pornește imediat `fullAudioUrl` sau `previewUrl`; la orice eșec sau întârziere pe rețele mobile 4G/5G, comută automat pe stream-ul de rezervă fără întrerupere sau blocaj silențios.
-- **De ce:** Utilizatorul a reclamat funcționarea căutării, coperțile sparte `[?]` pe iPhone, lipsa playerului Spotify pe ecran complet și erorile de redare („serahce pe muzica pe ihpen este o proacirr... CA LA SPOTIFUY! fa chiar aucm si sair funcitonal... cap caodreviziuit muzica. si totl si lista cu prefernti si tot. acum. numegre nimic”).
-- **Fișiere modificate:** `src/components/tv/SmartTvMusicSpotifySection.tsx`, `src/views/SmartTvLampaViewCore.tsx`, `netlify.toml`, `netlify/functions/youtube.mjs`, `.agents/CHANGELOG.md`.
-
----
-
-### 2026-11-16 11:58 — Corectare Layout iPhone Home Screen PWA (Eliminare Spațiu Excesiv Jos, Clarificare Header Sus & Fallback CDN Poster Zvyozdy)
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  1. **Eliminare spațiu gol uriaș în bara de navigare mobilă de jos (`SmartTvLampaViewCore.tsx`, `src/index.css`, `index.html`):**
-     - S-a redus înălțimea barei mobile interioare de la `h-14` (56px) la `h-12` (48px — înălțimea standard Apple iOS UITabBar de 49px), iar `paddingBottom` a fost calibrat la `max(0.35rem, env(safe-area-inset-bottom, 0px))` în loc de padding dublu forțat.
-     - Variabila `--ios-pwa-bottom-floor` a fost ajustată la 16px (față de 24px anterior). Textul și iconițele sunt acum centrate armonios deasupra barei tactile iOS (Home Indicator), fără golul negru de 45px de dedesubt.
-  2. **Eliminare efect blur/ceață în bara de sus (Header iOS PWA):**
-     - În `index.html`: comutat `apple-mobile-web-app-status-bar-style` de la `black-translucent` la `black`. În modul `black-translucent`, iOS WebKit aplica un filtru de blur progresiv înghețat peste primii 60px ai viewport-ului, creând o bandă lăptoasă/gri. În modul `black`, bara de stare este un negru curat (#000000), cu textul (ceas, baterie, wifi) clar și fără estompări forțate.
-     - În `SmartTvLampaViewCore.tsx`: fundalul `<header>` a fost setat pe `bg-black` (fuzionând 100% cu bara de stare a iPhone-ului), iar înălțimea pe mobil a fost calibrată la `h-12 sm:h-16`, eliminând spațiul mort de sub Dynamic Island.
-     - În `index.html` și `src/index.css`: coborât pragul `--ios-pwa-top-floor` de la `59-62px` la `48-50px` (înălțimea exactă a Dynamic Island pe iPhone 14/15/16 Pro).
-  3. **Rezolvare iconiță semn de întrebare albastru `[?]` pe cardul Zvyozdy pe iPhone (`SmartTvLampaViewCore.tsx`, `VodNativeHlsPlayer.tsx`):**
-     - Pe iPhone (când este deschis prin Cloud / PWA), dacă posterul local `/posters/zvyozdy.jpg` nu este găsit (sau returnează fallback-ul HTML Netlify), `onError` comută automat pe linkul direct CDN Yandex Kinopoisk funcțional (`https://avatars.mds.yandex.net/get-kinopoisk-image/4486454/c06e5be9-ca78-479e-bfae-0f24e43bb452/360`, 200 OK 78 KB).
-     - Adăugat `public/posters/zvyozdy.jpg` în Git (`git add`) pentru includerea la următorul deploy.
-- **De ce:** Pe iPhone PWA instalat pe ecranul principal (Home Screen), bara de jos avea un spațiu negru excesiv de ~45px sub etichete, bara de sus avea o zonă încețoșată/bluroidală cauzată de meta tagul `black-translucent` peste fundalul gri `#141414`, iar cardul Zvyozdy afișa un semn de întrebare `[?]` din cauza lipsei imaginii în producție și a lipsei fallback-ului CDN.
-- **Fișiere modificate:** `index.html`, `src/index.css`, `src/views/SmartTvLampaViewCore.tsx`, `src/components/tv/VodNativeHlsPlayer.tsx`, `public/posters/zvyozdy.jpg`, `.agents/CHANGELOG.md`.
-
----
-
-### 2026-11-16 11:37 — Restart Curat Dev Server Vite (Deblocare Proces Agățat pe Portul 8769)
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  1. Identificat că vechiul proces Node/Vite (PID 52125, pornit de peste 36 de ore) rămăsese blocat în buclă la 95% CPU după reîncărcarea dinamică a configurației `vite.config.ts`, refuzând conexiunile HTTP către `main.tsx`.
-  2. Oprit procesul agățat și repornit serverul de dezvoltare curat în fundal (`npm run dev -- --port 8769 --strictPort --host 0.0.0.0`).
-  3. Verificat prin teste automate curl că toate rutele `/tv`, `/src/main.tsx`, `/src/App.tsx`, `/src/views/SmartTvLampaViewCore.tsx`, precum și endpoint-urile `/api/tv-profiles`, `/api/tv-progress`, `/api/tv-saved` răspund instantaneu cu cod HTTP 200 OK.
-- **De ce:** Ecranul Smart TV / browser rămăsese blocat pe ecranul inițial de bootstrap („Se încarcă interfața Filmio TV...”) deoarece procesul Vite nu mai trimitea bundle-urile JavaScript către client.
-- **Fișiere modificate:** `.agents/CHANGELOG.md`.
-
----
-
-### 2026-11-16 10:30 — Remediere Card Poster Video Player OSD & Eliminare Carduri Spartate/Duplicate
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  1. În `src/components/tv/VodNativeHlsPlayer.tsx`:
-     - În pop-out card-ul din bara OSD a playerului (stânga jos, lângă titlul video-ului): adăugată identificarea titlului/posterului pentru producțiile „Zvyozdy” / „Звёзды” (`tt31712367`, `5508530`), forțând încărcarea din fișierul static local `/posters/zvyozdy.jpg`.
-     - Adăugat mecanism de reziliență pe evenimentul `onError` al tagului `<img>` din player, astfel încât în caz de eroare de rețea sau link extern expirat să comute automat pe `backdropUrl` sau pe posterul local `/posters/zvyozdy.jpg`, prevenind definitiv afișarea iconiței de imagine spartă.
-     - Pe tagul `<video poster={...}>`: aplicat același fallback local pentru poster.
-  2. În `src/views/SmartTvLampaViewCore.tsx`:
-     - Calculat `effectivePlayerPoster` la nivel de componentă (suprascrie orice URL 404 sau invalid pentru *Zvyozdy* cu `/posters/zvyozdy.jpg`) și transmis către ambele instanțe ale `<VodNativeHlsPlayer>`.
-     - În rândul „Continuă vizionarea” de pe ecranul principal: extins `isZvyozdyCard` pentru recunoașterea tuturor variantelor (`kp_5508530`, `5508530`, `tt31712367`), aplicat direct `/posters/zvyozdy.jpg` pe `rawPosterUrl` și în `onError`.
-  3. În `vite.config.ts` și `src/views/smartTvLampaHelpers.ts`:
-     - Corectată ordinea de definire și sintaxa în `mergeProgressEntriesMap`: remediat apelul `delete merged[k]` și utilizarea variabilei `isRuCountry`, eliminând riscul de excepție silențioasă.
-     - Asigurată setarea automată a `/posters/zvyozdy.jpg` la fuziunea sau sincronizarea intrărilor din istoric pentru *Zvyozdy*.
-  4. În `.tv-watch-progress.json`, `src/services/defaultSeedData.ts` și `netlify/functions/_seedData.mjs`:
-     - Purjată cheia parazită `kp_1435343` (The Gentlemen), păstrând exclusiv intrarea canonică `tt13210838` cu `filelist_torrent`.
-     - Actualizate posterele din JSON-ul local și seed pe `/posters/zvyozdy.jpg`.
-- **De ce:** În bara inferioară OSD a playerului la redarea serialului/show-ului *Zvyozdy* apărea o iconiță de imagine spartă (broken image tag) din cauza lipsei unui handler de fallback pe linkurile 404 Metahub; de asemenea, cardul din istoricul „Continuă vizionarea” și sincronizarea pe disc au fost curățate de duplicate.
-- **Fișiere modificate:** `src/components/tv/VodNativeHlsPlayer.tsx`, `src/views/SmartTvLampaViewCore.tsx`, `src/views/smartTvLampaHelpers.ts`, `vite.config.ts`, `src/services/defaultSeedData.ts`, `netlify/functions/_seedData.mjs`, `.tv-watch-progress.json`, `.agents/CHANGELOG.md`.
-
----
-
-### 2026-11-16 10:25 — Restabilire Pagină Dedicată „Top IMDb” în Meniul Lateral și Header Carousel
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  1. În `src/views/smartTvLampaHelpers.ts`:
-     - Reintrodus ID-ul `'imdb'` în tipul canonic `TvSectionId`.
-  2. În `src/views/SmartTvLampaViewCore.tsx`:
-     - Importată iconița `Star` din `lucide-react`.
-     - Reintrodus butonul dedicat **„Top IMDb”** în:
-       - **Meniul lateral (sidebar)** între „Filme” și „Seriale”.
-       - **Bara de navigare superioară (Header Carousel)** între „Filme” și „Seriale”.
-     - Adăugate stările `imdbMediaType`, `imdbYear` și `imdbGenre` pentru controlul filtrelor rapide din pagină.
-     - În `fetchVodCatalog`: conectat descărcarea dinamică a celor mai bine cotate titluri din catalogul Cinemeta `imdbRating` pentru filme și seriale, sortate descrescător după nota IMDb (10.0 → 1.0) cu filtrare pe an și gen.
-     - Conectate proprietățile în `<SmartTvCatalogSections />` pentru afișarea grid-ului și funcționarea completă a filtrelor.
-- **De ce:** Pagina dedicată Top IMDb nu mai apărea în meniurile de navigare din cauza omiterii ID-ului `imdb` din `TvSectionId` și a butonului de navigare dintre Filme și Seriale.
-- **Fișiere modificate:** `src/views/smartTvLampaHelpers.ts`, `src/views/SmartTvLampaViewCore.tsx`, `.agents/CHANGELOG.md`.
-
----
-
-### 2026-11-16 10:20 — Restrângere Strictă Surse: Exclusiv FileList (Filme/Seriale) + Kinozal VIP & VK Video Direct (Seriale & Emisiuni RU)
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  1. În `src/views/SmartTvLampaViewCore.tsx`:
-     - Creat lista dinamică `currentServerOptions` transmisă către playerul video (`VodNativeHlsPlayer`):
-       - **Conținut străin/internațional (`isCurrentVodForeign`):** conține **EXCLUSIV** `FileList.io (4K UHD / Audio Original)` — nicio sursă rusească nu mai este expusă în meniul de servere sau opțiuni.
-       - **Conținut rusesc (seriale și emisiuni TV):** conține **EXCLUSIV** `Kinozal VIP (4K UHD / 1080p Torrents)` și `VK Video Direct (4K UHD / 1080p)`.
-  2. În `src/views/smartTvLampaHelpers.ts`:
-     - Actualizat `VOD_SERVERS` și `SMART_TV_SERVER_OPTIONS` pentru a elimina referințele la „iEdem VIP MediaLibrary” sau „Kinogram”:
-       - `filelist_torrent`: `FileList.io (Filme & Seriale 4K) • Kinozal VIP (RU)`
-       - `kinogram_hls`: `VK Video Direct (4K / 1080p Emisiuni & Seriale RU)`
-- **De ce:** Cerință imperativă a utilizatorului: întregul conținut internațional rulează exclusiv de pe FileList, iar serialele și emisiunile rusești rulează exclusiv de pe Kinozal și VK Video, eliminând orice altă sursă sau etichetă.
-- **Fișiere modificate:** `src/views/SmartTvLampaViewCore.tsx`, `src/views/smartTvLampaHelpers.ts`, `.agents/CHANGELOG.md`.
-
----
-
-### 2026-11-16 10:15 — Izolare Strictă Conținut Străin (Exclusiv FileList Original / Fără Surse sau Subtitrări Rusești) & Centrare Matematică HUD
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  1. **Blocare Totală a Surselor și Subtitrărilor Rusești pentru Conținut Străin (American / Englezesc / European):**
-     - În `src/views/SmartTvLampaViewCore.tsx`:
-       - În `handleStartVodPlayback`: blocat comutarea pe `kinogram_hls` dacă titlul este străin (`isCurrentVodForeign`); forțat exclusiv `filelist_torrent`.
-       - În opțiunile de calitate: calitățile VK video (`rawVkQuals`) și HLS direct rusești (`directHlsOptsWithRank`) sunt setate la `[]` când `isCurrentVodForeign` este adevărat.
-       - În căutarea Kinopoisk (`kpRes.value.items`): oricare titlu non-rusesc returnat de Kinopoisk este ignorat (`continue`), împiedicând crearea de carduri parazite `kp_...` cu dublaj rusesc pentru filme/seriale internaționale.
-       - În catalogul Home Kinopoisk (`kpNewMapped`): filtrate exclusiv producțiile rusești/sovietice, conținutul străin venind 100% prin Cinemeta / FileList.
-       - În `onStreamError`: eliminat fallback-ul către `kinogram_hls` pentru producțiile străine.
-     - În `.tv-watch-progress.json`, `src/services/defaultSeedData.ts` și `netlify/functions/_seedData.mjs`:
-       - Eliminate cheile parazite `kp_1435343` (The Gentlemen), `kp_4526286` (Dexter: New Blood) și `kp_6446910` (Mayday), migrând progresul de vizionare exclusiv pe cheia canonică `tt13210838` cu `server: "filelist_torrent"` și `subLang: "ro"`.
-       - Eliminată subtitrarea rusă salvată din greșeală pe *The Gentlemen*, setată pe Română (`ro`).
-  2. **Deduplicare Robustă Carduri în „Continuă vizionarea”:**
-     - În `src/views/smartTvLampaHelpers.ts` și `vite.config.ts`:
-       - `areVodItemsSame`: extinsă compararea titlurilor pe matricea completă `[name, title, nameOriginal]`, astfel încât orice variantă localizată să se potrivească cu titlul original și să se fuzioneze într-un singur card.
-       - În `sanitizeMap`: orice cheie `kp_` străină este migrată automat pe ID-ul canonic IMDb (`tt...`), forțând `filelist_torrent` și eliminând duplicatele din memorie/cache.
-  3. **Rezolvare Definitivă Poster „Zvyozdy” (Звёзды):**
-     - Descărcat și salvat posterul oficial în `public/posters/zvyozdy.jpg` (59 kB), servit local direct cu cod 200 OK fără redirecționări Yandex/Kinopoisk blocate de adblock sau Smart TV.
-     - Actualizat `SmartTvLampaViewCore.tsx`, `smartTvLampaHelpers.ts`, `vite.config.ts`, `defaultSeedData.ts` și `_seedData.mjs` să folosească `/posters/zvyozdy.jpg`.
-  4. **Centrare Matematică Seek HUD pe Centrul Ecranului:**
-     - În `src/components/tv/VodNativeHlsPlayer.tsx`:
-       - Containerul Seek HUD a fost setat la `fixed inset-0 z-[100] flex items-center justify-center pointer-events-none`.
-       - Capsula Apple tvOS cu iconiță finuță SVG de 16px, delta pill (`+15s` / `-15s`) și timestamp-uri apare exact pe centrul absolut al ecranului TV / browser, fără emoji și fără texte inutile aglomerate.
-- **De ce:** Cerințe clare ale utilizatorului: serialele și filmele americane/englezești (cum este *The Gentlemen*) să ruleze exclusiv de pe FileList în limba originală și subtitrare în română, fără surse rusești sau dublaje; eliminarea cardurilor duplicate din istoric; afișarea corectă a posterului Zvyozdy și poziționarea fix pe centrul ecranului a capsulei de derulare.
-- **Fișiere modificate:** `src/views/SmartTvLampaViewCore.tsx`, `src/views/smartTvLampaHelpers.ts`, `src/components/tv/VodNativeHlsPlayer.tsx`, `src/services/defaultSeedData.ts`, `netlify/functions/_seedData.mjs`, `vite.config.ts`, `.tv-watch-progress.json`, `public/posters/zvyozdy.jpg`, `.agents/CHANGELOG.md`.
-
----
-
-### 2026-11-16 10:02 — Remediere Poster Lipsă (404) pentru Show-ul „Zvyozdy” (Звёзды)
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  1. În `src/views/SmartTvLampaViewCore.tsx`:
-     - Înlocuit URL-ul de poster pentru show-ul *Zvyozdy* (`tt31712367` / `kp_5508530`), deoarece Cinemeta / Metahub nu deține poster pentru această producție și returna 404 Not Found.
-     - Rutat direct pe posterul oficial Kinopoisk funcțional (231 kB): `https://kinopoiskapiunofficial.tech/images/posters/kp/5508530.jpg`.
-     - Adăugat mecanism de fallback pe evenimentul `onError` al imaginii cardului, comutând automat pe `item.background` sau `kpId` dacă linkul principal de poster eșuează.
-  2. În `.tv-watch-progress.json`, `src/services/defaultSeedData.ts`, `netlify/functions/_seedData.mjs`, `vite.config.ts` și `smartTvLampaHelpers.ts`:
-     - Actualizat `poster` și `background` pentru cheia `tt31712367` cu posterul Kinopoisk HD.
-     - În `sanitizeMap`, la încărcarea din cache-ul local, posterul pentru `tt31712367` / `kpId: 5508530` este actualizat automat chiar dacă browserul avea în cache vechiul link invalid.
-- **De ce:** Cardul *Zvyozdy* din „Continuă vizionarea” afișa o iconiță de imagine spartă cu textul `Zvyozdy` din cauza linkului metahub 404.
-- **Fișiere modificate:** `src/views/SmartTvLampaViewCore.tsx`, `src/views/smartTvLampaHelpers.ts`, `src/services/defaultSeedData.ts`, `netlify/functions/_seedData.mjs`, `vite.config.ts`, `.tv-watch-progress.json`, `.agents/CHANGELOG.md`.
-
-### 2026-11-16 10:00 — Centrare Exactă a Capsulei de Derulare pe Mijlocul Ecranului
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  1. În `src/components/tv/VodNativeHlsPlayer.tsx`:
-     - Containerul capsulei de derulare (`data-vod-seek-hud`) a fost modificat de la `bottom-16 sm:bottom-20` la `absolute inset-0 z-50 flex items-center justify-center`.
-     - Capsula finuță de derulare apare acum fix în **centrul absolut al ecranului** (atât orizontal cât și vertical), fără a fi lipită de marginea de jos.
-- **De ce:** Cerința fermă a utilizatorului: informația de derulare trebuie afișată strict pe centrul ecranului.
-- **Fișiere modificate:** `src/components/tv/VodNativeHlsPlayer.tsx`, `.agents/CHANGELOG.md`.
-
-### 2026-11-16 09:58 — Rezolvare Definitivă Salvare/Reluare Timp Video la Închidere & Eliminare Dublare Carduri Istoric
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  1. În `src/views/SmartTvLampaViewCore.tsx`:
-     - În `handleStartVodPlayback`, `handleCardPlayKey`, `playVodBtn`, detalii serial și bare de progres episoade: înlocuit căutarea rigidă `watchProgressMap[activeVodItem.id]` cu `findWatchProgressEntry(watchProgressMapRef.current, activeVodItem) || findWatchProgressEntry(watchProgressMap, activeVodItem)`. Timpul salvat sub cheia canonică IMDb (`tt13210838`) este acum întotdeauna găsit și utilizat la pornirea oricărui card (indiferent dacă a fost accesat prin Kinopoisk `kp_1435343` sau Cinemeta).
-     - În `onTimeUpdate`: pragul de throttling a fost redus de la 15 secunde la 4 secunde, iar timpul curent este reținut în `lastPlaybackTimeRef`.
-     - Creat funcția `flushPlaybackOnClose()` apelată imediat la apăsarea tastei `Back`/`Escape`, la clic pe butonul `Top Back` și pe `onClosePlayer`, salvând exact secunda curentă cu `isPlayingNow: false`.
-     - În `updateWatchProgress`: salvarea se face exclusiv sub cheia canonică IMDb (`tt...`), eliminând duplicatele alias și rulând `deduplicateProgressMap`.
-     - În `historyList`: utilizat `deduplicateProgressMap(watchProgressMap)` înainte de sortare, garantând un singur card per titlu/serial în raftul „Continuă vizionarea”.
-  2. În `src/components/tv/VodNativeHlsPlayer.tsx`:
-     - Adăugat handler `onPause` pe elementul `<video>` care trimite instantaneu secunda exactă către `onTimeUpdate`.
-     - Adăugat unmount cleanup effect care trimite `currentTime` final înainte de demontarea playerului.
-     - Afișarea capsulei discrete de derulare (`seekHudData`) este condiționată de `!isOsdVisible`, la `bottom-16 sm:bottom-20`, cu iconițe finuțe de 16px, fără emoji și fără texte aglomerate de tipul „secunde parcurse”.
-  3. În `src/views/smartTvLampaHelpers.ts`:
-     - `getVodCanonicalKey` rezolvă cheia IMDb folosind și harta curentă dacă este transmisă.
-     - `mergeTwoProgressEntries` protejează împotriva resetării timpului salvat dacă un stream este oprit imediat după inițializare.
-- **De ce:** La ieșirea dintr-un serial/film (ex: The Gentlemen S2:E6), poziția de redare revenea cu zeci de secunde sau minute în spate din cauza căutării nepotrivite de ID (Kinopoisk vs Cinemeta), a intervalului prea mare de throttling (15s) și a lipsei de flush la închidere. De asemenea, cardurile cu ID-uri diferite pentru aceeași producție se dublau în istoric.
-- **Fișiere modificate:** `src/views/SmartTvLampaViewCore.tsx`, `src/components/tv/VodNativeHlsPlayer.tsx`, `src/views/smartTvLampaHelpers.ts`, `.agents/CHANGELOG.md`.
-
-### 2026-11-16 09:47 — Eliminare Despachetare / Trezire OSD la Derularea cu Săgețile Telecomenzii & Afișare Exclusivă Capsulă Discretă
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  1. În `src/views/SmartTvLampaViewCore.tsx`:
-     - La captarea evenimentelor de derulare rapidă (`ArrowLeft` / `ArrowRight`) în timpul redării video, s-a eliminat apelul `wakeVodOsd()` și s-a înlocuit cu `hideVodOsd()`.
-  2. În `src/components/tv/VodNativeHlsPlayer.tsx`:
-     - S-a eliminat apelul `onWakeOsd?.()` din funcția `seekToAbsoluteSeconds()`.
-     - La derularea de pe telecomandă (`ArrowLeft` / `ArrowRight` sau evenimentele de transport `rw` / `ff`), se apelează explicit `onHideOsd?.()`.
-     - Capsula finuță de derulare (`SeekHudData`) se afișează direct la baza ecranului (`bottom-16 sm:bottom-20`), fără a mai deschide bara uriașă de control OSD și fără a obstrucționa centrul ecranului, fețele actorilor sau subtitrările.
-- **De ce:** Când utilizatorul derula filmul din telecomandă (stânga/dreapta), playerul trezea automat întregul meniu OSD de jos (acoperind ecranul), în loc să afișeze direct și discret doar capsula cu secundele derulate.
-- **Fișiere modificate:** `src/components/tv/VodNativeHlsPlayer.tsx`, `src/views/SmartTvLampaViewCore.tsx`, `.agents/CHANGELOG.md`.
-
-### 2026-11-16 09:44 — Rezolvare Definitivă Dublare Carduri în Istoric / „Continuă vizionarea” (The Gentlemen & Seriale Multi-Sursă)
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  1. În `src/views/smartTvLampaHelpers.ts`:
-     - Implementat funcții canonice de unificare și deduplicare a progresului VOD:
-       - `getVodCanonicalKey()`: rezolvă cheia universală IMDb ID (`tt...`) prioritară față de ID-urile de catalog rusesc (`kp_...`).
-       - `areVodItemsSame()`: detectează cu precizie 100% dacă două carduri din surse diferite (ex: Kinopoisk vs Cinemeta/FileList) reprezintă aceeași producție (după IMDb ID comun, Kinopoisk ID sau titlu normalizat + tip). Nu combină filmele cu serialele cu același nume.
-       - `mergeTwoProgressEntries()`: combină progresul a două înregistrări duplicate, păstrând cel mai recent timestamp, cel mai avansat timp parcurs și unificând hărțile de progres ale episoadelor (`episodeProgressMap`), salvând toate episoadele vizionate.
-       - `deduplicateProgressMap()`: curăță hărțile de progres eliminând orice intrare duplicată.
-       - `findWatchProgressEntry()`: găsește transparent progresul unui film/serial indiferent dacă este interogat după ID-ul Kinopoisk (`kp_1435343`), IMDb ID (`tt13210838`) sau titlu.
-     - `loadWatchProgressMap()` și `saveWatchProgressMap()` aplică automat `deduplicateProgressMap()`.
-  2. În `src/views/SmartTvLampaViewCore.tsx`:
-     - În `historyList` `useMemo`: adăugat filtru strict de deduplicare prin `areVodItemsSame()`, garantând că în șirul „Continuă vizionarea” de pe ecranul principal și din secțiunea Istoric apare **EXACT UN SINGUR CARD** pentru fiecare film sau serial.
-     - În `updateWatchProgress()`: salvarea se face exclusiv pe cheia canonică universală (`getVodCanonicalKey`), iar orice cheie alias redundantă (ex: `kp_1435343`) este curățată imediat.
-     - Toate căutările de progres (`handleOpenVod`, `handleCardPlayKey`, `markPlayingState`, etc.) utilizează `findWatchProgressEntry()`.
-  3. În `vite.config.ts` și `netlify/functions/tv-sync.mjs`:
-     - La sincronizarea progresului VOD prin `/api/tv-progress`, serverul efectuează deduplicare automată pe cheia canonică IMDb/KP.
-  4. În `.tv-watch-progress.json`:
-     - Unificat intrările duplicate pentru „The Gentlemen” (`kp_1435343` și `tt13210838`) într-o singură intrare curată sub `tt13210838` (S2:E6, 668s, episoadele S2E1..S2E6 păstrate).
-     - Unificat intrările duplicate pentru „Zvyozdy” sub `tt31712367`.
-- **De ce:** Utilizatorul a sesizat cu poză de pe TV că în lista „Continuă vizionarea — JEKA” apăreau două carduri identice pentru serialul „The Gentlemen” (unul deschis din catalogul rusesc KP și altul deschis din Cinemeta/FileList).
-- **Fișiere modificate:** `src/views/smartTvLampaHelpers.ts`, `src/views/SmartTvLampaViewCore.tsx`, `src/views/MediatecaView.tsx`, `vite.config.ts`, `netlify/functions/tv-sync.mjs`, `.tv-watch-progress.json`, `.agents/CHANGELOG.md`.
-
-### 2026-11-16 09:37 — Eliminare Text Secunde Parcurse & Procente („230s parcurs 6% 3682s total”) din Seek HUD
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  1. În `src/components/tv/VodNativeHlsPlayer.tsx`:
-     - S-a eliminat complet rândul inferior de text inutil (`230s parcurs 6% 3682s total`).
-     - Capsula de derulare a fost redusă la o formă ultra-curată, de tip pastilă compactă (`rounded-full`), conținând exclusiv:
-       - Iconița discretă de 18px și badge-ul de salt (`+15s` / `-15s`),
-       - Timpul țintă și timpul rămas (`03:50 / 1:01:22 (-57:32)`),
-       - Bara subțire și fluidă de progres.
-- **De ce:** Utilizatorul a sesizat că textul cu secunde brute („230s parcurs...”) era inutil și strica aspectul vizual.
-- **Fișiere modificate:** `src/components/tv/VodNativeHlsPlayer.tsx`, `.agents/CHANGELOG.md`.
-
-
-### 2026-11-16 09:35 — Eliminare Contur Alb Pătrățos Forțat de pe Cardurile VOD & Restaurare Ring Rotunjit Elegant
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  1. În `src/index.css`:
-     - S-a eliminat complet regula agresivă `outline: 3px solid #ffffff !important; outline-offset: 2px !important;` care fusese injectată pe `button[data-vod-card="true"]:focus` și `button[data-watched-poster-btn="true"]:focus`.
-     - Această regulă desena un contur alb gros, dreptunghiular, cu colțuri ascuțite și detașat la 2px în afara cardului, stricând complet colțurile rotunjite (`rounded-2xl`) ale posterului și suprimând mărirea fluidă de selecție.
-     - S-a restaurat comportamentul vizual curat și elegant: `outline: none !important; box-shadow: none !important;` pe buton, lăsând div-ul intern al posterului să randeze conturul alb fluid, perfect rotunjit pe colțuri (`group-focus:ring-4 group-focus:ring-white group-focus:scale-[1.03] transition-all duration-200`).
-- **De ce:** Utilizatorul a sesizat cu poză de pe TV apariția unui contur pătrățos, urât și strident în jurul cardurilor de filme la navigarea stânga-dreapta.
-- **Fișiere modificate:** `src/index.css`, `.agents/CHANGELOG.md`.
-
-
-### 2026-11-16 09:35 — Eliminare Contur Alb Pătrățos Forțat de pe Cardurile VOD & Restaurare Ring Rotunjit Elegant
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  1. În `src/index.css`:
-     - S-a eliminat complet regula agresivă `outline: 3px solid #ffffff !important; outline-offset: 2px !important;` care fusese injectată pe `button[data-vod-card="true"]:focus` și `button[data-watched-poster-btn="true"]:focus`.
-     - Această regulă desena un contur alb gros, dreptunghiular, cu colțuri ascuțite și detașat la 2px în afara cardului, stricând complet colțurile rotunjite (`rounded-2xl`) ale posterului și suprimând mărirea fluidă de selecție.
-     - S-a restaurat comportamentul vizual curat și elegant: `outline: none !important; box-shadow: none !important;` pe buton, lăsând div-ul intern al posterului să randeze conturul alb fluid, perfect rotunjit pe colțuri (`group-focus:ring-4 group-focus:ring-white group-focus:scale-[1.03] transition-all duration-200`).
-- **De ce:** Utilizatorul a sesizat cu poză de pe TV apariția unui contur pătrățos, urât și strident în jurul cardurilor de filme la navigarea stânga-dreapta.
-- **Fișiere modificate:** `src/index.css`, `.agents/CHANGELOG.md`.
-
-
-### 2026-11-16 09:33 — Rafinare Finuță & Discretă Seek HUD (Capsulă Elegantă Apple tvOS, Iconiță Micro 18px & Rezolvare Pas +0s)
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  1. În `src/components/tv/VodNativeHlsPlayer.tsx`:
-     - Redimensionat și stilizat panoul de derulare într-o **capsulă floating finuță și compactă** (stil Apple tvOS Dynamic Island):
-       - Iconița vectoriala redusă de la un bloc masiv de 44px la o iconiță delicată de **18px** (`w-[18px] h-[18px]`, stroke 2.2), perfect aliniată în linie cu textul.
-       - Înălțime redusă masiv de la 240px la doar **48px**, mutată discret deasupra barei de control (`bottom-24 sm:bottom-28`), fără a mai acoperi fețele personajelor sau centrul ecranului.
-       - Badge mic și finuț pentru perioada derulată (`+15s`, `+30s` etc.) cu fundal translucid smarald/sky.
-       - Bară de progres subțire (hairline de 4px) și indicatori micro pentru secundele exacte (`370s parcurs • 10% • 3683s total`).
-     - **Rezolvat complet bug-ul cu `+0s`**:
-       - Introdus acumulator deterministic de pas `cumulativeSeekDeltaSecRef` (+15s, +30s, +45s, +1 min etc.).
-       - Adăugat filtru anti-duplicate (50ms) pentru a preveni apelurile duble din evenimente concurente.
-       - Exclus afișajul Seek HUD la reluări/recuperări de stream de fundal (`labelPrefix === 'Reluare'`).
-- **De ce:** Feedback vizual direct de la utilizator (cu poză de pe TV): iconița precedentă era prea mare și masivă; s-a cerut un design finuț, drăguț și discret.
-- **Fișiere modificate:** `src/components/tv/VodNativeHlsPlayer.tsx`, `.agents/CHANGELOG.md`.
-
-
-### 2026-11-16 09:20 — Derulare Instantanee Video din Săgeți Telecomandă cu Afișare Secunde/Perioadă pe OSD & Iconițe SVG (Zero Emoji)
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  1. În `src/components/tv/VodNativeHlsPlayer.tsx`:
-     - Implementat **Seek HUD de înalt contrast** pentru derulare instantanee:
-       - **Perioada derulată cumulativă**: Afișează clar pasul derulat (`+15s`, `+30s`, `+45s`, `+1 min` / `-15s`, `-30s` etc.) pe baza apăsărilor rapide consecutive.
-       - **Secundele și Timpul pe OSD**: Afișează timpul țintă formatat (`14:30 / 1:45:00`), timpul rămas (`-01:30:30`), bara vizuală fluidă de progres și exact numărul de secunde (`870s parcurs / 6300s total`).
-       - **Iconițe vectoriale curate SVG** (`RotateCw` pentru înainte, `RotateCcw` pentru înapoi, `Clock`), **ZERO emoji-uri**.
-       - Eliminat complet singurul emoji din player (`⏭️` din intro-skip).
-     - Adăugat suport direct în `onMediaKeyDown` pentru tastele `ArrowLeft` / `ArrowRight` în timpul redării video când utilizatorul vizionează filmul.
-  2. În `src/views/SmartTvLampaViewCore.tsx`:
-     - Rafinat `isOsdControlFocused` astfel încât elementele non-interactive (`<video>`, containere video) să nu blocheze derularea: când utilizatorul este în modul de vizionare, `ArrowLeft` / `ArrowRight` trimite instant evenimentul `aether:vod-transport` (`action: 'ff'` sau `'rw'`) către player.
-     - Pe bara de timeline (`timelineBtn`), `ArrowLeft` / `ArrowRight` declanșează de asemenea derulare instantanee.
-     - Când utilizatorul apasă `ArrowDown`/`ArrowUp`/`Enter` pentru a focaliza butoanele din dock (Play, Episoade, Roșu, Verde, Galben, Albastru), `ArrowLeft`/`ArrowRight` navighează secvențial între butoane.
-- **De ce:** Cerință explicită a utilizatorului: la apăsarea săgeților Stânga / Dreapta de pe telecomandă în timpul filmului, redarea să deruleze instantaneu, afișând timpul parcurs, secundele și perioada derulată, folosind exclusiv iconițe SVG și fără emoji-uri.
-- **Fișiere modificate:** `src/components/tv/VodNativeHlsPlayer.tsx`, `src/views/SmartTvLampaViewCore.tsx`, `.agents/CHANGELOG.md`.
-
-
-### 2026-11-15 22:05 — Eliminare Derulare Automată Video la Săgeți Telecomandă & Navigare Directă pe Butoane OSD
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  1. În `src/views/SmartTvLampaViewCore.tsx`:
-     - S-a eliminat complet declanșarea oricărui eveniment `aether:vod-seek` (salt ±15 secunde) la apăsarea săgeților Stânga (`ArrowLeft`) și Dreapta (`ArrowRight`) pe telecomandă în timpul redării video.
-     - Săgețile telecomenzii funcționează acum strict pentru **navigarea vizuală între butoanele OSD**:
-       `Play/Pause` ⇄ `-15s` ⇄ `+15s` ⇄ `+1 min` ⇄ `Ep. Prec.` ⇄ `Ep. Urm.` ⇄ `Episoade` ⇄ `Sursă/Calitate (Roșu)` ⇄ `Subtitrări (Verde)` ⇄ `Descriere (Galben)` ⇄ `Audio (Albastru)`.
-     - Derularea în film (saltul înainte/înapoi) se produce exclusiv atunci când utilizatorul poziționează chenarul de focus pe butonul `-15s`, `+15s` sau `+1 min` și apasă tasta **OK / Enter**, sau folosește tastele media fizice dedicate de derulare rapidă (`<<` / `>>`) de pe telecomandă.
-  2. Curățat atributul duplicat `data-vod-play-btn="true"` de pe butonul `-15s` din dock-ul de rezervă pentru iframe, garantând că interogarea `playBtn` găsește butonul real de redare/pauză.
-- **De ce:** Utilizatorul a semnalat că nu dorea salt video la apăsarea săgeților, ci dorea să poată naviga („să deruleze”) între toate butoanele de pe ecran pentru a accesa setările de calitate, subtitrări și audio.
-- **Fișiere modificate:** `src/views/SmartTvLampaViewCore.tsx`, `.agents/CHANGELOG.md`.
-
-
-### 2026-11-15 21:01 — Adăugare Filtru „Filme Erotice (Full)” la Începutul Listei în Klubnichka 18+
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  1. În `src/services/klubnichkaService.ts`:
-     - Adăugat ID-ul `erotic_movies` în tipul `KlubnichkaCategoryId`.
-     - Adăugată categoria `erotic_movies` pe **poziția a 2-a** în lista `KLUBNICHKA_CATEGORIES`, direct lângă `Top 4K & Full HD`:
-       - `labelRo`: „Filme Erotice (Full)”
-       - `labelEn`: „Full Erotic Movies”
-       - `labelRu`: „Эротические фильмы (Full)”
-       - `defaultOrder`: `longest` (filme complete de lung metraj).
-  2. Poziționarea pe poziția a 2-a asigură că filtrul apare imediat în fața utilizatorului pe primul ecran al secțiunii Klubnichka 18+, fără a fi nevoie de derulare orizontală prin alte 20 de categorii.
-- **De ce:** Utilizatorul a întrebat unde este filtrul de filme erotice full cerut anterior.
-- **Fișiere modificate:** `src/services/klubnichkaService.ts`.
-
-
-### 2026-11-15 20:35 — Optimizare Majoră Performanță Sony Bravia KD-85X80L & Android TV (Eliminare Lag D-Pad, 65% Reducere DOM & Memorie Imagini, Dezactivare Backdrop-Filter & Scale)
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  1. **Limitare densitate carduri Home la 18 elemente per raft (`SmartTvLampaViewCore.tsx`)**:
-     - Anterior, fiecare dintre cele 6 rafturi (În tendințe, Adăugate recent, Seriale populare, Filme populare, Desene animate, Recomandate) randa toate cele 50 de elemente din API în DOM simultan (peste 350 carduri cu imagini de înaltă rezoluție).
-     - Pe memoria RAM și decodorul GPU limitat al televizorului Sony Bravia KD-85X80L, acest lucru supraîncărca memoria grafică și bloca procesorul la fiecare apăsare de tastă.
-     - S-a adăugat `.slice(0, 18)` (și `.slice(0, 24)` pe recomandări), reducând numărul total de carduri din memorie cu peste 65% și eliminând complet blocajele.
-  2. **Optimizare Spatial Navigation (Filtrare noduri vizibile în viewport)**:
-     - La fiecare apăsare de săgeată pe telecomandă, algoritmul apela `getBoundingClientRect()` pe toate cele 350 de noduri din pagină, forțând reflow-uri sincrone care durau 200–300ms per pas.
-     - S-a adăugat filtrarea candidaților la elementele din zona vizibilă a viewport-ului (`r.top < vhLimit * 2.2 && r.bottom > -vhLimit * 0.8`), scăzând timpul de calcul sub 5ms per tastă.
-  3. **Dezactivare `backdrop-filter` și `transform: scale` pe Smart TV (`src/index.css`)**:
-     - Pe `html.smart-tv-mode` și `html.smart-tv-sub1080`, s-a forțat `backdrop-filter: none !important`, scutind GPU-ul televizorului de calculele costisitoare de blur în timp real.
-     - Pe butoanele și cardurile VOD s-a eliminat mărirea cardului (`scale-[1.03]`) la focalizare, înlocuind-o cu un contur alb curat și instant (`outline: 3px solid #ffffff`), garantând 60fps la navigarea cu D-Pad-ul.
-- **De ce:** Utilizatorul a sesizat că pe televizorul Sony Bravia aplicația rula extrem de greu și sacadat.
-- **Fișiere modificate:** `src/index.css`, `src/views/SmartTvLampaViewCore.tsx`.
-
-
-### 2026-11-15 20:33 — Remediere Buton Play Telecomandă pe Carduri (Redare Directă Card/Episod Focalizat, Fără Pornire Ultimul Redat)
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  1. **Redare directă pe cardul focalizat (`handleCardPlayKey`)**:
-     - Pe toate rafturile din ecranul Principal (Continuă vizionarea, În tendințe, Adăugate recent, Seriale populare, Filme populare, Desene animate, Recomandate) și pe Billboard-ul Hero, s-au atașat atributele `data-vod-card="true"`, `data-vod-id={item.id}` și evenimentul direct `onKeyDown={(e) => handleCardPlayKey(e, item)}`.
-     - La apăsarea tastei **Play** de pe telecomandă (`MediaPlay`, `Play`, `keyCode 415`, `179`, `250`, `10252` sau tasta `p`), cardul focalizat este redat direct prin `handleOpenVod(item, true, season, episode)`, oprind propagarea (`stopPropagation()`). Nu se mai apelează niciodată pornirea ultimului element vizionat din istoric.
-  2. **Redare directă pe cartonașele de episoade (`handleEpisodePlayKey`)**:
-     - Pe toate cartonașele de episoade din pagina de detalii a serialelor și din sertarul lateral de episoade, s-au atașat `data-episode-card="true"`, `data-episode-num={ep.episode}`, `data-season-num={selectedSeason}` și `onKeyDown={(e) => handleEpisodePlayKey(e, ep, selectedSeason)}`.
-     - Când utilizatorul navighează cu telecomanda pe un episod specific (de ex. Episodul 2) și apasă tasta Play, se pornește instantaneu redarea acelui episod specific, fără a reveni la episodul 1 sau la ultimul redat din istoric.
-  3. **Protecție împotriva suprascrierii selecției la încărcarea catalogului**:
-     - În `SmartTvLampaViewCore.tsx`, apelurile automate de focalizare la descărcarea datelor din rețea au fost restricționate pentru a nu suprascrie selecția curentă a utilizatorului (`!lastFocusedVodItemRef.current`).
-     - În `triggerHomeQuickPlayRef`, s-a adăugat verificarea `activeEl?.closest('main')`: când utilizatorul navighează prin conținut, este complet blocată pornirea neașteptată a ultimului conținut redat din istoric.
-- **De ce:** Utilizatorul a semnalat că la apăsarea tastei Play pe un card sau episod, se pornea ultimul film/show vizionat anterior în loc să ruleze direct conținutul cardului pe care se afla cursorul.
-- **Fișiere modificate:** `src/views/SmartTvLampaViewCore.tsx`, `src/components/tv/ActorProfileModal.tsx`, `src/components/tv/SmartTvMusicSpotifySection.tsx`.
-
-
-### 2026-11-15 20:24 — Restaurare Buton Roșu OSD (Pistă & Calitate Video), Navigare D-Pad Telecomandă, Eliminare Emojis & Iconițe Play, Remediere VK Video («Токсики» / «Звёзды») & Înălțime Fixă Sertare Home
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  1. **Restaurare Buton Roșu Telecomandă (`keyCode === 403` / `ColorF0Red` / `F1` / `r`)**:
-     - În `VodNativeHlsPlayer.tsx`, s-a refăcut comportamentul tastei roșii pentru a deschide direct meniul **Sursă & Calitate Video (Pistă Video)** (`qualityBtnRef` / `openMenu === 'quality'`), punând focusul pe prima opțiune activă.
-     - S-a eliminat complet deturnarea evenimentului `aether:vod-remote-red` care comuta Favoritele în timpul vizionării.
-  2. **Navigare D-Pad Telecomandă pe bara de controale OSD (Săgeți Stânga / Dreapta)**:
-     - În `SmartTvLampaViewCore.tsx`, s-a eliminat interceptarea eronată a tastelor Stânga / Dreapta pe butoanele Play și Seek care apela `activeEl.blur()` și bloca mutarea focusului către celelalte butoane din rând.
-     - Acum, când oricare buton din bara de jos este focalizat (Play, Seek, Episoade, Calitate, Audio etc.), apăsarea săgeților Stânga / Dreapta navighează cursiv și secvențial între butoane (`bottomBtns[curIdx ± 1]`).
-     - Derularea directă (seek) se activează strict doar când nu este focalizat niciun buton din OSD (vizionare activă) sau când este focalizat explicit slider-ul de progres (`data-vod-timeline-slider`).
-  3. **Eliminare completă Emojis și Glife Play din Play, Seek, Progres și Toasts**:
-     - Pe cardurile de episoade din fișa detaliilor (`SmartTvLampaViewCore.tsx`): eliminată iconița `<Play />` din pastila de redare, afișând text curat (`14:19` sau `Redă`).
-     - În playerul video (`VodNativeHlsPlayer.tsx`): eliminate toate caracterele emoji din notificările de derulare (`⏩` / `⏪` -> `+15s`, `-15s`), din notificările de redare/reluare (`▶ Redare` -> `Redare`, `▶ Reluare` -> `Reluare`), din etichetele audio/subtitrări (`🔊` și `💬`) și din alertele de favorite (`❤️` și `🤍`).
-     - Eliminate simbolurile `▶` din afișajul minutajului de progres (`activeEntry.currentTime` / `entry.currentTime`).
-  4. **Remediere definitivă VK Video («Шоу «Токсики»», «Звёзды» etc.)**:
-     - În `netlify/functions/tv-proxy.mjs`: la primirea erorilor `400 Bad Request`, `403 Forbidden` sau `410 Expired` de la CDN-ul VK (`okcdn.ru` / `vkuser.net`), `refreshVkSignedTargetUrl` apelează acum cu `forceRefresh = true`, obținând imediat un URL proaspăt semnat de la `al_video.php` în loc de a returna token-ul expirat din memorie.
-     - În `smartTvLampaHelpers.ts`: actualizate `isRussianVodItem` și `isRussianTvShowItem` pentru a recunoaște corect ID-urile `iedem_-9001xxx` și badge-urile `VK Video`, prevenind marcarea lor falsă ca producții străine.
-     - În `SmartTvLampaViewCore.tsx`: blocat complet fallback-ul la `<iframe>` extern pentru emisiunile și filmele rusești, eliminând ecranul gri cu lacăt cyan „К сожалению, видео недоступно” și asigurând încărcarea și redarea exclusiv prin stream-ul nativ `VodNativeHlsPlayer` 4K UHD / 1080p.
-  5. **Înălțime fixă și uniformă pentru toate sertarele de pe pagina Home (`section === 'home'`)**:
-     - Standardizat containerul de text al tuturor cardurilor de pe prima pagină (Continuă vizionarea, În tendințe, Noutăți, Seriale Populare, Filme Populare, Desene Animate, Recomandate Top IMDb) la o înălțime fixă identică: `h-[58px] flex flex-col justify-start overflow-hidden` cu `h-[40px] line-clamp-2` pentru titlu și `h-[16px] truncate` pentru subtitlu.
-     - Toate rândurile orizontale au acum aceeași înălțime fixă, eliminând orice oscilație sau salt pe verticală la navigarea între filme cu titluri pe 1 sau 2 rânduri.
-  6. **Recompilare & Audit Gatekeeper**:
-     - `npx tsc --noEmit`: 0 erori.
-     - `NODE_OPTIONS="--max-old-space-size=8192" npm run build`: generat `dist/assets/index-BDTz8RSK.js` (3.512 kB).
-     - `Audit Gatekeeper` (6 faze): 🟢 VERDE — 100% SIGUR PENTRU PUSH.
-- **Fișiere:** `src/components/tv/VodNativeHlsPlayer.tsx`, `src/views/SmartTvLampaViewCore.tsx`, `src/views/smartTvLampaHelpers.ts`, `netlify/functions/tv-proxy.mjs`, `.agents/CHANGELOG.md`
-
----
-
-### 2026-11-15 20:06 — Consolidare Fișă Detalii VOD & Eliminare definitivă ecran lacăt VK Video («К сожалению, видео недоступно»)
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  1. **Fișa de Detalii Film / Serial («Вор в загоне» etc.)**:
-     - S-a asigurat afișarea completă și stabilă a întregului rând de butoane de acțiune: Play (cu minutul de reluare salvat / S:E), Trailer Fullscreen, Descarcă Offline, Favorite, Marcare Vizionat (galben), Subtitrări, Piste Audio și Calitate Video / Servere, precum și bara de progres de vizionare.
-     - S-a izolat containerul fișei de detalii (`data-vod-detail-hero="true"`) și layout-ul responsive (`xl:flex-row`), astfel încât nicio regulă de înălțime rigidă sau clipping să nu mai taie conținutul pe Smart TV (LG webOS, Android TV, Google TV) sau PC.
-  2. **Eliminare definitivă ecran lacăt VK Video («Шоу «Токсики»» etc.)**:
-     - S-a identificat cauza pentru care emisiunile VK Video picau pe ecranul gri cu lacăt cyan „К сожалению, видео недоступно”: În `SmartTvLampaViewCore.tsx`, ramurile de randare verificau doar `dashUrl || hlsUrl`, scăpând `proxyHlsUrl`. Astfel, la schimbarea episodului sau la pornirea redării, stream-ul cădea pe ramura de fallback `<iframe>` cu pagina VK embed, unde VK Video blochează redarea externă.
-     - S-a adăugat `proxyHlsUrl` în toate verificările de direct stream din `SmartTvLampaViewCore.tsx` și `vodStreamClient.ts`.
-     - Pentru emisiunile și producțiile rusești, s-a blocat complet randarea iframe-ului VK: în timpul încărcării stream-ului se afișează loader-ul nativ Filmio, iar la finalizarea rezolvării se pornește direct `VodNativeHlsPlayer` în 4K UHD / 1080p cu audio original rusesc, fără niciun iframe extern sau ecran de eroare.
-  3. **Recompilare & Audit**:
-     - `npx tsc --noEmit`: 0 erori.
-     - `npm run build`: generat `dist/assets/index-DAZiVqrB.js`.
-     - `Audit Gatekeeper`: 🟢 VERDE — 100% SIGUR PENTRU PUSH.
-- **Fișiere:** `src/views/SmartTvLampaViewCore.tsx`, `src/services/vodStreamClient.ts`, `.agents/CHANGELOG.md`
-
----
-
-### 2026-11-15 19:16 — Hotfix TypeError `watchProgressMap` în secțiunea Top IMDb
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  - S-a rezolvat eroarea de runtime `TypeError: Cannot read properties of undefined (reading 'tt6262770')`: prop-ul `watchProgressMap` nu era transmis către `<SmartTvCatalogSections />` în `SmartTvLampaViewCore.tsx`, iar la randarea cardurilor din Top IMDb apelul `watchProgressMap[item.id]` crăpa componenta.
-  - S-a adăugat transmiterea `watchProgressMap={watchProgressMap}` și verificarea opțională `watchProgressMap ? watchProgressMap[item.id] : undefined` cu fallback `(savedVodItems || [])`.
-- **Fișiere:** `src/components/tv/SmartTvCatalogSections.tsx`, `src/views/SmartTvLampaViewCore.tsx`, `.agents/CHANGELOG.md`
-
----
-
-### 2026-11-15 18:45 — Pagină nouă dedicată „Top IMDb” sub Filme + Redare Trailer 100% Fullscreen + Remediere blocaj stream-uri VK Video («Токсики»)
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  1. **Pagină nouă dedicată „Top IMDb” (`imdb`) în meniul lateral sub „Filme” și deasupra „Seriale”**:
-     - Adăugată secțiunea `imdb` cu iconița `Star` în sidebar-ul desktop/Smart TV și drawer-ul mobil.
-     - Pagină dedicată cu titlu clar, sortare descrescătoare strictă după ratingul IMDb (10.0 → 1.0) pentru filme și seriale de top.
-     - Trei rânduri de filtre stil Tahoe Liquid Glass:
-       - **Format:** Toate / Filme / Seriale.
-       - **An:** Toți anii / 2026 / 2025 / 2024 / 2020–2027 / 2010–2019 / 2000–2009 / 1990–1999 / < 1990.
-       - **Gen:** Toate genurile / Acțiune / Comedie / Dramă / SF & Fantasy / Crimă / Animație / Thriller / Horror / Aventură.
-     - Grid responsive cu 6 coloane pe ecrane mari, carduri cu insignă de aur `⭐ X.X IMDb`, insignă tip `FILM` / `SERIAL` și navigare 100% nativă cu D-Pad-ul telecomenzii TV (fiecare buton are `tabIndex={0}`, styling de focus alb vizibil).
-  2. **Player Trailer 100% Fullscreen edge-to-edge (fără chenare de fereastră mică)**:
-     - Playerul de trailer se deschide acum direct în ecran complet real (`fixed inset-0 w-screen h-screen z-[260] bg-black`), ocupând 100% din ecranul TV-ului/monitorului.
-     - Adăugată redare nativă HTML5 `<video>` cu proxy-ul direct de streaming YouTube (`/api/youtube/stream?id=...`), cu fallback automat la embed YouTube NoCookie securizat (`origin`, `playsinline`, `autoplay`, `controls`).
-     - Bară HUD flotantă la vârf cu buton focalizat automat `← Înapoi la Film` (`data-trailer-back="true"`) și pastile pentru comutare rapidă între trailere când sunt disponibile mai multe.
-  3. **Remediere blocaj redare emisiuni VK Video («Токсики» etc.) cu ecranul „К сожалению, видео недоступно”**:
-     - S-a identificat cauza pentru care emisiunile VK Video (precum *Шоу «Токсики»*) afișau ecranul cu lacăt cyan: playerul intern verifica condiția strictă `activeServer === 'kinogram_hls'`, iar dacă serverul activ era pe alt profil, sărea peste `VodNativeHlsPlayer` și pica pe un fallback `<iframe>` cu pagina VK embed, unde VK Video blochează redarea externă.
-     - S-a extins ramura din `SmartTvLampaViewCore.tsx` astfel încât orice stream direct cu HLS (`hlsUrl` sau `proxyHlsUrl`) sau DASH (`dashUrl`) să fie redat **întotdeauna în `VodNativeHlsPlayer`**, garantând calitate 4K UHD / 1080p fără iframe și fără mesaje de eroare de la VK.
-  4. **Securitate & Verificare**:
-     - `npx tsc --noEmit`: 0 erori.
-     - `npm run build`: finalizat cu succes în 25.78s.
-     - `Audit Gatekeeper` (6 faze): 🟢 VERDE — 100% SIGUR PENTRU PUSH.
-- **Fișiere:** `src/views/SmartTvLampaViewCore.tsx`, `src/views/smartTvLampaHelpers.ts`, `src/components/tv/SmartTvCatalogSections.tsx`, `src/components/tv/SmartTvDrawersAndModals.tsx`, `.agents/CHANGELOG.md`
-
----
-
-### 2026-11-15 18:28 — Eliminare iconițe Mașină & Link din Header + Remediere definitivă buclă de restart/refresh pe TV LG
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  1. **Eliminare completă iconițe Mașină (<Car>) și Link Extern (<ExternalLink>) din Header (`SmartTvLampaViewCore.tsx`)**:
-     - Au fost șterse complet butoanele `data-header-car-mode-btn="true"` (iconița de mașină) și `data-header-app-window-btn="true"` (iconița de link extern) din bara superioară a Smart TV-ului. În header rămân doar: Setări, Fullscreen, Reîncărcare manuală (`<RefreshCw>`), indicatorul de conexiune și ceasul.
-  2. **Remediere cauză buclă de restart/refresh pe orice pagină pe TV LG**:
-     - S-a identificat cauza pentru care TV-ul LG reîncărca paginile în buclă: Sincronizarea de fundal (`syncProgressAndSaved`) apela la fiecare 10 secunde `setSavedVodItems`, care genera o instanță nouă de array prin `loadSavedVodItems`.
-     - Deoarece `savedVodItems` se afla în dependențele funcției `fetchVodCatalog`, iar `fetchVodCatalog` era în dependențele `useEffect`-ului de catalog, la fiecare 10 secunde catalogul de pe ecran (Acasă, Filme, Seriale, Animații, Catalog, Filtru, Netflix, Max etc.) era șters și reîncărcat de la pagina 1, dând senzația de restart în buclă.
-     - S-a decuplat `savedVodItems` prin `savedVodItemsRef`, s-a eliminat `fetchVodCatalog` din dependențele `useEffect`, iar `setSavedVodItems` returnează instanța intactă `prevSaved` când datele nu s-au schimbat. Catalogul rămâne acum 100% stabil, fără re-încărcări automate.
-- **Fișiere:** `src/views/SmartTvLampaViewCore.tsx`, `.agents/CHANGELOG.md`
-
----
-
-
-### 2026-11-15 17:48 — Consolidare buton Reîncărcare (Refresh <RefreshCw>) pe Smart TV LG & Web Header
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  - S-a asigurat prezența butonului manual de reîncărcare (`<RefreshCw>`) cu atributul `data-header-refresh-btn="true"` în Header-ul interfeței Smart TV (`SmartTvLampaViewCore.tsx`), direct accesibil cu telecomanda sau telecomanda LG Magic Remote.
-  - S-a adăugat butonul de reîncărcare manuală și în Header-ul standard al aplicației (`Header.tsx`), fiind disponibil indiferent dacă aplicația rulează în modul Smart TV, browser TV sau desktop.
-  - S-a reconfirmat că bucla de auto-refresh pe ecranul Acasă rămâne complet eliminată.
-- **Fișiere:** `src/views/SmartTvLampaViewCore.tsx`, `src/components/layout/Header.tsx`, `.agents/CHANGELOG.md`
-
----
-
-
-### 2026-11-15 17:35 — Remediere redare VK Video / Rutube («Шоу «Токсики»») & Optimizare layout Detalii Film/Serial
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  1. **Rezolvare eroare redare VK Video («К сожалению, видео недоступно» pe «Шоу «Токсики»»)**:
-     - Cauză: În VK Video, episoadele oficiale pentru «Шоу «Токсики»» (comunitatea OID `-161938332`) încep de la numărul #8 până la #39 (episoadele 1–7 fiind istorice de pe YouTube). La selectarea emisiunii sau apăsarea tastei Play cu `season=1&episode=1`, căutarea strictă după episodul 1 eșua, iar fallback-ul încerca un embed iframe extern pe care VK Video îl bloca cu mesajul *„К сожалению, видео недоступно”*.
-     - Soluție: În `netlify/functions/vod-stream.mjs` (atât pentru `matchedVkShow` cât și pentru `resolveRutubeCuratedShow`), dacă numărul exact al episodului nu există în catalogul oficial al show-ului, se selectează automat primul episod disponibil (`targetSeason.episodes[epIdx] || targetSeason.episodes[0]`).
-     - Rezultat: Apăsarea tastei Play pe «Шоу «Токсики»» rezolvă instant episodul 8 în stream nativ HLS 4K UHD / 1080p cu audio original rusesc, fără niciun iframe extern sau blocaj.
-  2. **Optimizare layout responsive fișă film/serial (`SmartTvLampaViewCore.tsx`)**:
-     - Trecut containerul fișei de la `lg:flex-row` la `xl:flex-row` și rândul de butoane la `flex-wrap xl:flex-nowrap`.
-     - Pe ecrane mari și Smart TV (1080p / 4K UHD), coloana stângă (poster + acțiuni) și dreaptă (Detalii & Sinopsis) stau aliniate aerisit side-by-side. Pe ecrane mai înguste (< 1280px), panoul de Detalii se așază dedesubt fără a mai fi comprimat pe orizontală.
-- **Fișiere:** `netlify/functions/vod-stream.mjs`, `src/views/SmartTvLampaViewCore.tsx`, `.agents/CHANGELOG.md`
-
----
-
-
-### 2026-11-15 16:47 — Fix Fișă Detalii Film / Serial: Restaurare completă butoane acțiune (Play/Continuă, Trailer, Descarcă, Favorite, Vizionat, Subtitrări, Calitate Video)
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  1. **Identificare & Remediere Cauză Rădăcină (`src/index.css`, `SmartTvLampaViewCore.tsx`)**:
-     - Clasa CSS `html.smart-tv-sub1080 [data-top-hero-card="true"]` (introdusă pentru bannerul billboard de pe ecranul principal) suprascria `height: 195px !important` și `overflow: clip !important` asupra oricărui element cu `data-top-hero-card="true"`.
-     - Deoarece antetul fișei de film/serial (`activeVodItem`) folosea de asemenea `data-top-hero-card="true"`, pe ecrane sau ferestre sub 1080p acesta era forțat la o înălțime de doar 195px, tăind și ascunzând complet întregul rând de butoane de acțiune și bara de progres.
-  2. **Corecție aplicată**:
-     - Fișa de detalii film/serial folosește acum selectorul dedicat `data-vod-detail-hero="true"` și înălțimi flexibile `sm:min-h-[312px] lg:min-h-[337px]`, eliminând `overflow: hidden` rigid.
-     - În `src/index.css`, regula de limitare la 195px a fost izolată strict pentru bannerul billboard de pe Acasă (`[data-home-billboard="true"]`), excluzând explicit `[data-vod-detail-hero="true"]`.
-     - Toate butoanele de acțiune (Play / Continuă vizionarea cu minut salvat, Trailer, Descarcă local, Favorite, Marcare Vizionat cu tasta Galbenă, Subtitrări, Calitate Video & Servere, precum și bara de progres) sunt acum 100% vizibile, aerisite și accesibile la orice rezoluție.
-- **Fișiere:** `src/views/SmartTvLampaViewCore.tsx`, `src/index.css`, `.agents/CHANGELOG.md`
-
----
-
-### 2026-11-15 16:40 — Extindere categorii & filtre Klubnichka 18+ (Russian, Couples, Nudists, Swingers, Orgies, FKK)
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  1. **Adăugare 6 noi filtre de conținut în Klubnichka 18+ (`klubnichkaService.ts`, `SmartTvKlubnichkaSection.tsx`)**:
-     - **Russian (`russian`)**: Rusești HD / Russian HD / Русское HD (`russian hd`).
-     - **Couples (`couples`)**: Cupluri HD / Couples HD / Пары HD (`real couple passionate hd`).
-     - **Nudists (`nudists`)**: Nudiști & Naturism / Nudists & Naturism / Нудисты и Натуризм (`nudist beach naturist nude`).
-     - **Swingers (`swingers`)**: Swingers & Club Parties / Swingers Party HD / Свингеры и Клуб (`swinger swinger party couple swap`).
-     - **Orgies (`orgies`)**: Orgie & Grup / Orgies & Group Sex HD / Оргии и Групповуха HD (`orgy gangbang group sex hd`).
-     - **FKK (`fkk`)**: FKK Nudism (Plajă & Naturism) / FKK Naturism Beach / FKK Натуризм и Пляж (`fkk naturism naturist nudist beach`).
-  2. **Interfață Smart TV**:
-     - Numărul de categorii afișate în selectorul rapid a fost extins la 26 de categorii dedicate, fiecare cu selecție instantă cu D-pad, interogare paralelă pe surse (Eporner 4K / XVideos / XNXX Gold) și memorie de stare la revenire.
-- **Fișiere:** `src/services/klubnichkaService.ts`, `src/components/tv/SmartTvKlubnichkaSection.tsx`, `.agents/CHANGELOG.md`
-
----
-
-### 2026-11-15 16:20 — Implementare Best Practices: Pre-buffering invizibil Episod Următor, Auto-Lock Profil Privat (15 min) & Marcare Vizionat cu Tasta Galbenă
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  1. **Pre-buffering invizibil al episodului următor la seriale (`SmartTvLampaViewCore.tsx`)**:
-     - Când timpul rămas din episodul curent de serial ajunge sub 120 de secunde, sistemul rezolvă în fundal în mod silențios fluxul episodului următor (`S{season}E{episode+1}`) prin `/api/filelist/resolve` și `resolveDirectVodStreamClient`.
-     - Manifestul și URL-ul video sunt pre-încărcate în cache, eliminând complet pauza sau ecranul negru de încărcare la trecerea automată la episodul următor.
-  2. **Auto-Lock / Blocare automată Profil Privat (`p1` / JEKA / PIN 1980 / Klubnichka) (`SmartTvLampaViewCore.tsx`)**:
-     - Timer de securitate de 15 minute de inactivitate utilizator: când utilizatorul este pe profilul privat `p1` și nu există redare video activă (`!isPlayingVod`), la expirarea celor 15 minute ecranul se securizează automat și comută pe profilul de familie, solicitând PIN-ul `1980` pentru redeschidere.
-     - Fiecare apăsare de tastă, clic sau mișcare resetează timer-ul de 15 minute.
-  3. **Marcare Vizionat / Nevizionat cu Tasta Galbenă pe Carduri și Episoade (`SmartTvLampaViewCore.tsx`)**:
-     - Adăugat suport complet pentru urmărirea cardului focalizat prin `lastFocusedVodItemRef` și comutarea stării de vizionare prin funcția `handleToggleWatchedStatus`.
-     - Tasta Galbenă (`405, F3, ColorF2Yellow, Yellow, y`) marchează filmul, episodul focalizat sau întregul serial ca văzut (`100%`) sau nevizionat (`0%`), actualizează instantaneu `watchProgressMap` și stocarea profilului activ și emite toast HUD de confirmare.
-- **Fișiere:** `src/views/SmartTvLampaViewCore.tsx`, `.agents/CHANGELOG.md`
-
----
-
-### 2026-11-15 15:40 — Derulare continuă Stânga/Dreapta fără blocaj OSD (până la 1 min), 4 Butoane Colorate pe telecomandă și Auto-Skip Intro
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  1. **Derulare continuă cu Săgeți Stânga/Dreapta (`ArrowLeft` / `ArrowRight`) fără deturnare focus în OSD (`SmartTvLampaViewCore.tsx`, `VodNativeHlsPlayer.tsx`)**:
-     - S-a eliminat cauza pentru care după prima apăsare a săgeților stânga/dreapta focusul sărea pe butonul de seek din bara OSD și transforma următoarele apăsări în navigare între butoanele meniului.
-     - Acum, de câte ori utilizatorul apasă Stânga sau Dreapta, de atâtea ori derulează filmul direct, fără a deschide sau muta focusul pe butoanele OSD.
-     - Pas de derulare smart înainte și înapoi: 1-a apăsare = 15s, a 2-a apăsare = încă 15s (total 30s), a 3-a apăsare = pas de 30s (total 60s), a 4-a și următoarele = câte 1 minut (60s max per tastă), cu etichetă HUD clară `⏩ +15s`, `⏩ +30s`, `⏩ +1 min` / `⏪ -15s`, `⏪ -30s`, `⏪ -1 min` și afișarea poziției curente și a timpului rămas.
-     - Deschiderea meniului OSD rămâne controlată explicit prin Săgeată Sus / Săgeată Jos / Enter.
-  2. **Cele 4 Butoane Colorate dedicate de pe telecomandă în timpul redării (`SmartTvLampaViewCore.tsx`, `VodNativeHlsPlayer.tsx`)**:
-     - 🟡 **Galben (`405, F3, ColorF2Yellow, Yellow`)**: Fișa Info cu poster, sinopsis și distribuție în timpul redării; comutare Vizionat / Nevizionat în afara redării.
-     - 🟢 **Verde (`404, F2, ColorF1Green, Green, g`)**: Comutare / ciclare instantanee la următoarea pistă audio disponibilă (HLS, DASH sau stream direct), cu toast HUD: `🔊 Audio: [Pistă]`.
-     - 🔵 **Albastru (`406, F4, ColorF3Blue, Blue, b`)**: Comutare rapidă subtitrări în limba română (Activare Română ↔ Dezactivare Oprite), cu toast HUD: `💬 Subtitrări: Română` / `💬 Subtitrări: Oprite`.
-     - 🔴 **Roșu (`403, F1, ColorF0Red, Red, r`)**: Comutare instantanee Favorite pentru filmul sau serialul activ în redare și pe orice card din catalog în afara redării, cu toast HUD: `❤️ Adăugat la Favorite` / `🤍 Eliminat din Favorite`.
-  3. **Auto-Skip Intro & Recapitulare (`VodNativeHlsPlayer.tsx`, `deviceContinuityService.ts`)**:
-     - Când este atins segmentul de intro/recapitulare (consens IntroDB), playerul sare automat la sfârșitul intro-ului cu toast discret `⏭️ Intro Omis Automat`, fără a întrerupe utilizatorul și fără a forța focusul pe ecran.
-     - Adăugată preferința `autoSkipIntro: boolean` în `ProfileMediaPreferences` și `SharedTvProfile`.
-- **Fișiere:** `src/views/SmartTvLampaViewCore.tsx`, `src/components/tv/VodNativeHlsPlayer.tsx`, `src/services/deviceContinuityService.ts`, `.agents/CHANGELOG.md`
-
----
-
-### 2026-11-15 15:25 — Tasta PLAY telecomandă: Redare directă universală pe ORICE card din aplicație (Catalog, Recomandate, Noutăți, Seriale, Filme, Kinozal, Căutare, Favorite, Klubnichka, FileList, YouTube)
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  1. **Redare directă instantanee cu tasta PLAY pe absolut ORICE card (`src/components/tv/SmartTvCatalogSections.tsx`, `src/views/SmartTvLampaViewCore.tsx`, `src/components/tv/SmartTvKlubnichkaSection.tsx`)**:
-     - Implementat helper-ul universal `handleCardPlayKey(e, item)` cu ascultător dedicat `onKeyDown` pe fiecare buton de card din aplicație:
-       - Rândurile și grilele din Catalog (Filme, Seriale, 4K UHD, Top 250, Colecții, Animații).
-       - Rândurile din ecranul Acasă (Continuă vizionarea, Noutăți, Seriale populare, Filme, Desene, Recomandate).
-       - Rezultatele din Căutare (Search VOD & Kinozal).
-       - Cardurile din tab-ul Favorite (`savedVodItems`).
-       - Cardurile de torrente FileList (`flItems`).
-       - Toate videoclipurile YouTube.
-       - Toate videoclipurile 18+ din secțiunea Klubnichka (`SmartTvKlubnichkaSection.tsx`).
-       - Butonul de Detalii din Hero Billboard Banner.
-     - Când utilizatorul este poziționat pe oricare dintre aceste carduri și apasă tasta fizică PLAY / PAUSE (`keyCode 415, 179, 250, 10252, MediaPlay, MediaPlayPause, Play, p`), filmul/serialul/clipul pornește instantaneu în redare directă (cu reluarea sezonului și a minutului salvat), fără a mai afișa ecranul sau fișa intermediară.
-- **Fișiere:** `src/components/tv/SmartTvCatalogSections.tsx`, `src/views/SmartTvLampaViewCore.tsx`, `src/components/tv/SmartTvKlubnichkaSection.tsx`, `.agents/CHANGELOG.md`
-
----
-
-### 2026-11-15 15:15 — Păstrare și consolidare buton Reîncărcare manuală (<RefreshCw>) în Header pe toate ecranele (TV, telefon, desktop)
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  1. **Păstrare și vizibilitate garantată buton manual Reîncărcare în bara de sus (`src/views/SmartTvLampaViewCore.tsx`)**:
-     - Butonul de reîncărcare manuală a aplicației TV (`<RefreshCw>`) este activ, prezent și vizibil permanent (`flex w-9 h-9 rounded-full bg-white/10 border border-white/15`) pe orice rezoluție și dispozitiv (Sony Bravia KD-85X80L, LG OLED 77", telefon, PC), având identificatorul `data-header-refresh-btn="true"`.
-     - Butoanele de Mod Auto (`<Car>`) și Link Extern (`<ExternalLink>`) rămân eliminate conform cerinței utilizatorului.
-  2. **Reconstituire completă a fișierului SmartTvLampaViewCore.tsx (16.689 linii)**:
-     - S-a remediat trunchierea de editor a fișierului, integrând toate funcționalitățile: buton Galben pentru marcare vizionat în fișă/episoade (și Info în timpul redării), pornire directă cu tasta PLAY de pe telecomandă, sertar de sugestii din aceeași categorie Klubnichka pe Săgeată Jos și trecere automată la următorul video.
-- **Fișiere:** `src/views/SmartTvLampaViewCore.tsx`, `.agents/CHANGELOG.md`
-
----
-
-### 2026-11-15 15:00 — Buton Galben pe telecomandă: Marcare ca vizionat/nevizionat în fișa filmului, lista episoadelor și carduri (Galben în redare rămâne Info)
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  1. **Comportament dedicat buton Galben (`keyCode 405, F3, ColorF2Yellow, Yellow, y`) (`src/views/SmartTvLampaViewCore.tsx`)**:
-     - **În redare („în derulare”)**: Butonul galben rămâne dedicat pentru Info / Fișa de descriere a filmului/serialului (sinopsis, distribuție, poster), exact cum a specificat utilizatorul.
-     - **În afara redării („nu în vizionare”)**: Când utilizatorul este în fișa unui film sau serial (`!isPlayingVod`), pe un card din catalog / istoric sau pe un episod din grila de episoade, apăsarea butonului galben comută instant starea de vizionat:
-       - **Pentru Filme**: Marchează filmul ca 100% vizionat (sau îl resetează la 0 dacă era deja văzut).
-       - **Pentru Episoade din Seriale**: Dacă este focusat pe un card de episod sau pe episodul selectat, comută starea acelui episod (apare insigna albastră „Văzut”, bara de progres se umple la 100% sau se resetează).
-       - **Pentru Carduri din Catalog / Istoric**: Dacă este focusat pe orice card, comută direct starea de vizionat a acelui titlu.
-  2. **Buton vizual dedicat în bara de acțiuni a filmului/serialului (`src/views/SmartTvLampaViewCore.tsx`)**:
-     - Adăugat butonul rotunjit cu accent galben „Vizionat (Galben)” lângă butoanele de Play, Trailer, Descărcare și Favorite, oferind feedback vizual instant și acces prin click/telecomandă.
-- **Fișiere:** `src/views/SmartTvLampaViewCore.tsx`, `.agents/CHANGELOG.md`
-
----
-
-### 2026-11-15 14:50 — Redare directă cu tasta PLAY de pe telecomandă pe orice card / istoric, sugestii tematice Klubnichka pe Săgeată Jos & continuitate automată la final
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  1. **Redare directă cu butonul PLAY de pe telecomanda TV (`src/views/SmartTvLampaViewCore.tsx`, `src/components/tv/SmartTvCatalogSections.tsx`)**:
-     - Când utilizatorul este focusat pe un card din istoric („Continuă vizionarea” de pe Acasă sau tab-ul „Istoric”) ori pe orice card din catalog, apăsarea tastei hardware Play / Pause de pe telecomandă (`keyCode 415, 179, 250, 10252, key MediaPlay, MediaPlayPause, Play, p`) declanșează instant redarea (`handleOpenVod(item, true, resumeSeason, resumeEpisode)`), reluând filmul sau serialul exact de la sezonul și episodul respectiv, fără a mai deschide fișa intermediară de detalii.
-     - Când utilizatorul se află pe ecranul Acasă și nu este pe un card anume (banner, header, meniu lateral), apăsarea tastei PLAY reia automat ultimul film/serial vizionat (`triggerHomeQuickPlayRef`).
-  2. **Sugestii tematice din aceeași categorie în timpul redării Klubnichka (`src/views/SmartTvLampaViewCore.tsx`, `src/components/tv/SmartTvKlubnichkaSection.tsx`, `src/services/klubnichkaService.ts`)**:
-     - În timpul redării oricărui videoclip Klubnichka, apăsarea tastei D-pad Săgeată Jos (`ArrowDown`) deschide un sertar/carusel elegant de sugestii conexe din aceeași tematică/categorie.
-     - Navigarea stânga/dreapta (`ArrowLeft` / `ArrowRight`) defilează prin cardurile sugerate, tasta În sus (`ArrowUp`) sau `Back` / `Escape` închide sertarul revenind la comenzi, iar tasta `Enter` / `Play` comută instantaneu la videoclipul selectat.
-  3. **Continuitate completă automată la următorul videoclip (`src/components/tv/VodNativeHlsPlayer.tsx`, `src/views/SmartTvLampaViewCore.tsx`)**:
-     - Când un videoclip din Klubnichka se termină (sau utilizatorul alege acțiunea de final), playerul trece complet automat la următorul videoclip din lista tematică (`nextKlubCard`), afișând eticheta „Următorul: ...” și reluând redarea fără oprire.
-  4. **Eliminare butoane Mod Auto (`<Car>`), Link Extern (`<ExternalLink>`) și Reîncărcare (`<RefreshCw>`) (`src/views/SmartTvLampaViewCore.tsx`)**:
-     - S-a eliminat butonul de mod auto (`data-header-car-mode-btn="true"`) din bara superioară de antet și cel din meniul lateral (`data-sidebar-car-mode-btn="true"`).
-     - S-a eliminat butonul de deschidere în fereastră externă (`data-header-app-window-btn="true"`) și butonul de reîncărcare pagină (`aria-label="Reîncarcă Aplicația TV"`).
-  5. **Remediere refresh automat continuu pe ecranul „Acasă” (`src/views/SmartTvLampaViewCore.tsx`)**:
-     - Decuplat `fetchVodCatalog` și `useEffect` de actualizările de fundal prin `savedVodItemsRef` și `handleFocusVodItemRef`. Catalogul se încarcă o singură dată și rămâne stabil fără nicio reîmprospătare în buclă.
-  6. **Pornire instantanee filme și seriale străine fără eroare FileList (`src/views/SmartTvLampaViewCore.tsx`)**:
-     - Înlocuit ecranul roșu blocant de eroare FileList cu pornire directă pe stream-ul nativ de rezervă VidSrc / Kinogram cu subtitrare RO și audio original.
-- **Fișiere:** `src/views/SmartTvLampaViewCore.tsx`, `src/components/tv/SmartTvKlubnichkaSection.tsx`, `src/components/tv/VodNativeHlsPlayer.tsx`, `src/components/tv/SmartTvCatalogSections.tsx`, `.agents/CHANGELOG.md`
-
----
-
-### 2026-11-14 23:40 — Eliminare ecran blocant filme străine (Heart of the Beast), Scalare Hero Banner Sony Bravia KD-85X80L, Grilă adaptată 6 carduri & Continuitate completă seriale/show-uri rusești (Comedy Club)
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  1. **Eliminare totală a ecranului blocant și pornire garantată a oricărui film străin (`src/views/SmartTvLampaViewCore.tsx`)**:
-     - S-a eliminat cardul modal sintetic (`Pornire în Playerul Nativ Filmio cu Audio Original... [ Pornește S1: FileList.io 1080p ]`) care bloca redarea pe ecran negru când un titlu străin (ex. Heart of the Beast) nu avea torrent activ sau când TV-ul accesa via cloud (`filmio.my`).
-     - Dacă fluxul FileList este în curs de rezolvare, se afișează loader-ul nativ; dacă FileList rezolvă torrentul, pornește direct în `<VodNativeHlsPlayer>`; dacă FileList nu este disponibil, pornește instant redarea în playerul de rezervă (`vidsrc_pm`) cu audio original și subtitrare în română (`ds_lang=ro`). Filmul pornește întotdeauna fără blocaje.
-     - Actualizate toate adresele vechi `192.168.2.57` la IP-ul real al Mac-ului `192.168.101.87`.
-  2. **Scalare proporțională Hero Billboard Banner pe Sony Bravia KD-85X80L (`src/index.css`, `src/views/SmartTvLampaViewCore.tsx`, `src/components/tv/IedemMediatekaSection.tsx`)**:
-     - În `src/index.css`, adăugate reguli dedicate pentru `html.smart-tv-sub1080 [data-top-hero-card="true"]` ce limitează înălțimea bannerului la `195px` (în loc de 460px+ cât ocupa din viewportul de 540px), reducând logo-ul la 28px și textul sinopsis la 2 linii compacte.
-     - Containerul bannerului folosește acum clase responsive în rem (`min-h-[175px] sm:min-h-[210px] lg:min-h-[300px] max-h-[360px] p-3 sm:p-5 lg:p-8`), permițând primului rând de carduri de filme/seriale să fie vizibil direct pe ecran fără a fi împins în jos.
-     - Pe LG webOS 77" OLED (`1920×1080`, unde `smart-tv-sub1080` nu este activ), bannerul își păstrează rezoluția completă 1080p nativă.
-  3. **Adaptare grilă carduri pe ecranul Sony TV — 6 coloane curate fără tăiere la margine (`src/index.css`, `src/views/SmartTvLampaViewCore.tsx`, `src/views/smartTvLampaHelpers.ts`)**:
-     - Înlocuit `repeat(auto-fill, minmax(88px, 1fr))` pe ecrane TV sub-1080p (`<= 1400px`) cu `repeat(6, minmax(0, 1fr)) !important; overflow-x: hidden !important;`. Cardul 7 ("Nocturne") nu mai este tăiat în două la marginea dreaptă a ecranului; toate cele 6 carduri încap simetric și proporțional.
-     - În `formatSeriesCardBadgeText`, etichetele de episoade sunt compactate (`2S • 20E` sau `183 EP` în loc de `SERIAL • 2S 20E`), având `whitespace-nowrap truncate` și `text-[9px]` pentru a nu mai produce deformări pe 3 rânduri în card.
-  4. **Continuitate și istoric garantat pentru show-uri și seriale rusești (Comedy Club) (`src/views/smartTvLampaHelpers.ts`, `src/views/SmartTvLampaViewCore.tsx`)**:
-     - În `smartTvLampaHelpers.ts`, adăugate ID-urile Kinopoisk pentru Comedy Club (`471505`, `471506` etc.) în `CURATED_RU_TV_SHOW_KP_IDS` și recunoaștere regex dedicată înainte de verificarea caracterelor latine, prevenind marcarea eronată a show-urilor rusești cu nume englezești drept titluri străine.
-     - În `SmartTvLampaViewCore.tsx`, s-a adăugat înregistrarea imediată în `watchProgressMap` la pornirea redării (`isPlayingVod`) și un contor continuu la fiecare 15 secunde pentru redarea prin iframe/embed (care nu emit evenimente HTML5 `timeupdate`), garantând că "Comedy Club" și orice alt show căutat prin Search apare instant în "Continuă vizionarea" și în "Istoric" pe profilul curent, cu salvarea sezonului, episodului și poziției secundare.
-  5. **Protecție 100% LG webOS 77" OLED TV**:
-     - Nicio modificare nu atinge rezoluția 1080p a televizorului LG OLED, zoom-ul 21:9 hardware sau funcționarea motorului MSE.
-- **Fișiere:** `src/index.css`, `src/views/SmartTvLampaViewCore.tsx`, `src/views/smartTvLampaHelpers.ts`, `src/components/tv/IedemMediatekaSection.tsx`, `.agents/CHANGELOG.md`
-
----
-
-### 2026-11-14 23:30 — Izolare 100% Multi-Profil (Zero scurgeri de istoric către profiluri noi), Forțare Player Nativ `<VodNativeHlsPlayer>`, Blocare Totală Iframe-uri Rusești (`api.namy.ws`) & Păstrare Nativă LG webOS OLED
-- **Autor:** Antigravity
-- **Ce s-a făcut:**
-  1. **Izolare atomică și completă a progresului între profiluri (`src/views/SmartTvLampaViewCore.tsx`, `src/components/tv/CrossDeviceHandoffModal.tsx`)**:
-     - Creat ref atomic `handleSelectProfileRef` conectat direct la evenimentele `aether:active-profile-changed` și `storage` (`aether_smart_tv_active_profile_v1`). La orice schimbare de profil, se reîncarcă instant `loadWatchProgressMap(nextId)`, `loadSavedVodItems(nextId)`, `loadSmartTvSettings(nextId)` și se actualizează atât state-ul React cât și `watchProgressMapRef.current` și `tvSettingsRef.current`.
 ... [truncated for diff preview]

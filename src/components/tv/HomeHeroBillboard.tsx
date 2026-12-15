@@ -9,6 +9,8 @@ import {
   CinemetaItem,
   STREAMING_PLATFORMS,
   extractVodProductionYear,
+  handleVodPosterImgError,
+  resolveSafeVodPosterUrl,
 } from '../../views/smartTvLampaHelpers';
 
 export interface HomeHeroBillboardProps {
@@ -52,9 +54,10 @@ export const HomeHeroBillboard: React.FC<HomeHeroBillboardProps> = memo(
           `https://images.metahub.space/background/medium/${item.id}/img`;
         const preImg = new Image();
         preImg.src = bg;
-        if (item.poster) {
+        const safePoster = resolveSafeVodPosterUrl(item);
+        if (safePoster && !safePoster.startsWith('data:')) {
           const posterImg = new Image();
-          posterImg.src = item.poster;
+          posterImg.src = safePoster;
         }
       });
     }, [heroBillboardItems]);
@@ -151,14 +154,7 @@ export const HomeHeroBillboard: React.FC<HomeHeroBillboardProps> = memo(
                 src={heroBackdrop}
                 alt={heroItem.name}
                 loading={idx === 0 ? 'eager' : 'lazy'}
-                onError={(e) => {
-                  const fallback =
-                    heroItem.poster ||
-                    `https://images.metahub.space/poster/medium/${heroItem.id}/img`;
-                  if (e.currentTarget.src !== fallback) {
-                    e.currentTarget.src = fallback;
-                  }
-                }}
+                onError={(e) => handleVodPosterImgError(e, heroItem)}
                 className="absolute inset-0 w-full h-full object-cover object-center pointer-events-none select-none"
               />
 

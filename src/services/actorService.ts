@@ -742,18 +742,22 @@ export async function fetchActorFullProfile(
       const isSer = seriesFilmIds.has(f.filmId) || Boolean(cachedMeta?.isSeries);
       const origTitle =
         f.nameEn || cachedMeta?.nameOriginal || f.nameRu || '';
+      const isRussianOrigFilm =
+        Boolean(f.nameRu && /[а-яА-ЯёЁ]/.test(f.nameRu)) &&
+        !f.nameEn &&
+        !cachedMeta?.nameOriginal;
 
       const displayTitle =
-        lang === 'ru'
+        lang === 'ru' || isRussianOrigFilm
           ? f.nameRu || origTitle
           : origTitle || f.nameRu || '';
       if (!displayTitle) continue;
 
       const resolvedImdb = cachedMeta?.imdbId;
-      const kpPoster = `https://kinopoiskapiunofficial.tech/images/posters/kp_small/${f.filmId}.jpg`;
-      // When UI is RO or EN and we have an IMDb ID, use the Original International Poster (with kpPoster as fallback)
+      const kpPoster = `https://kinopoiskapiunofficial.tech/images/posters/kp/${f.filmId}.jpg`;
+      // Keep original Russian poster for Russian films/series; use International Metahub poster for foreign films in RO/EN UI
       const primaryPoster =
-        lang !== 'ru' && resolvedImdb
+        lang !== 'ru' && !isRussianOrigFilm && resolvedImdb
           ? `https://images.metahub.space/poster/medium/${resolvedImdb}/img`
           : kpPoster;
 
@@ -1217,26 +1221,23 @@ export async function fetchRelatedVodSuggestions(params: {
       cachedMeta?.nameOriginal ||
       raw.nameRu ||
       '';
-    const displayTitle =
-      lang === 'ru' ? raw.nameRu || origTitle : origTitle || raw.nameRu || '';
-    if (!displayTitle) return null;
-    if (
-      lang !== 'ru' &&
+    const isRussianOrigRelated =
+      Boolean(raw.nameRu && /[а-яА-ЯёЁ]/.test(raw.nameRu)) &&
       !raw.nameOriginal &&
       !raw.nameEn &&
-      !cachedMeta?.nameOriginal &&
-      /[а-яА-ЯёЁ]/.test(displayTitle)
-    ) {
-      return null;
-    }
+      !cachedMeta?.nameOriginal;
+    const displayTitle =
+      lang === 'ru' || isRussianOrigRelated
+        ? raw.nameRu || origTitle
+        : origTitle || raw.nameRu || '';
+    if (!displayTitle) return null;
 
     const resolvedImdb = cachedMeta?.imdbId;
     const kpPoster =
-      raw.posterUrlPreview ||
-      raw.posterUrl ||
-      `https://kinopoiskapiunofficial.tech/images/posters/kp_small/${fId}.jpg`;
+      (raw.posterUrl || raw.posterUrlPreview || `https://kinopoiskapiunofficial.tech/images/posters/kp/${fId}.jpg`)
+        .replace('/posters/kp_small/', '/posters/kp/');
     const primaryPoster =
-      lang !== 'ru' && resolvedImdb
+      lang !== 'ru' && !isRussianOrigRelated && resolvedImdb
         ? `https://images.metahub.space/poster/medium/${resolvedImdb}/img`
         : kpPoster;
 

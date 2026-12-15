@@ -17,8 +17,23 @@ import {
   resolveRemoteAvailableSeasons,
   resolveRemoteSeriesSortDesc,
   isMovieProgressWatched,
+  isSeriesEpisodeFinished,
+  resolveSeriesContinueTarget,
+  isExactZvyozdyShowItem,
+  resolveVodDirectQueryTitle,
+  shouldMatchCuratedVkShow,
   resolveStageTapZone,
   evaluateDoubleTapSeek,
+  collectVodTitleSubtitleKeys,
+  resolveVodTitleSubtitlePref,
+  resolveVodOutroStartSec,
+  parseMkvChaptersForSkip,
+  recordLearnedSeriesSkipIntro,
+  resolveLearnedSeriesSkipIntro,
+  resolveOriginalCardPosterPreference,
+  pickKinopoiskCardFields,
+  mergeRussianSeriesEpisodes,
+  evaluateMidPlaybackRebufferStorm,
 } from '../src/utils/vodSeekHelpers.ts';
 
 test('episode grid: ArrowRight walks linearly 1->13 and stops at last incomplete row (never jumps up-right)', () => {
@@ -757,4 +772,680 @@ test('resolveStageTapZone and evaluateDoubleTapSeek implement YouTube/VLC left/r
     activeChainUntilMs: 0,
   });
   assert.equal(opposite.action, 'pending_single_tap');
+});
+
+test('resolveSeriesContinueTarget advances finished 99%/credits episode (Polyarny S4:E7 -> S4:E8, Dexter S1:E8 -> S1:E9) instead of sticking at 99%', () => {
+  // 1. Exact real Polyarny S4:E7 (1402/1422 = 98.6% -> 99%) with 17 eps in season, 6 seasons -> MUST advance to S4:E8 at 0s!
+  const polyarny = resolveSeriesContinueTarget({
+    season: 4,
+    episode: 7,
+    currentTime: 1402,
+    duration: 1422,
+    totalEpisodesInSeason: 17,
+    totalSeasons: 6,
+    episodeProgressMap: {
+      S4E6: { currentTime: 1369, duration: 1398, isWatched: true },
+      S4E7: { currentTime: 1406, duration: 1422, isWatched: true },
+    },
+  });
+  assert.deepEqual(polyarny, {
+    season: 4,
+    episode: 8,
+    currentTime: 0,
+    duration: 1422,
+    advancedToNext: true,
+    isNextUp: true,
+    allCompleted: false,
+  });
+
+  // 2. Real Dexter: Resurrection S1:E8 (2628/2705 = 97.2%) -> MUST advance to S1:E9!
+  const dexter = resolveSeriesContinueTarget({
+    season: 1,
+    episode: 8,
+    currentTime: 2628,
+    duration: 2705,
+    totalEpisodesInSeason: 10,
+    totalSeasons: 2,
+    episodeProgressMap: {
+      S1E8: { currentTime: 2628, duration: 2705, isWatched: true },
+    },
+  });
+  assert.equal(dexter.season, 1);
+  assert.equal(dexter.episode, 9);
+  assert.equal(dexter.currentTime, 0);
+  assert.equal(dexter.advancedToNext, true);
+  assert.equal(dexter.isNextUp, true);
+  assert.equal(dexter.allCompleted, false);
+
+  // 3. End of season boundary: S4:E17 (last of 17 eps in S4, totalSeasons=6) finished -> MUST advance to S5:E1!
+  const seasonEnd = resolveSeriesContinueTarget({
+    season: 4,
+    episode: 17,
+    currentTime: 1410,
+    duration: 1420,
+    totalEpisodesInSeason: 17,
+    totalSeasons: 6,
+    episodeProgressMap: {
+      S4E17: { currentTime: 1410, duration: 1420, isWatched: true },
+    },
+  });
+  assert.equal(seasonEnd.season, 5);
+  assert.equal(seasonEnd.episode, 1);
+  assert.equal(seasonEnd.currentTime, 0);
+  assert.equal(seasonEnd.advancedToNext, true);
+  assert.equal(seasonEnd.isNextUp, true);
+  assert.equal(seasonEnd.allCompleted, false);
+
+  // 4. Skips already-watched S4:E8 and preserves partial progress on S4:E9 (320s)!
+  const skipWatched = resolveSeriesContinueTarget({
+    season: 4,
+    episode: 7,
+    currentTime: 1405,
+    duration: 1422,
+    totalEpisodesInSeason: 17,
+    totalSeasons: 6,
+    episodeProgressMap: {
+      S4E7: { currentTime: 1405, duration: 1422, isWatched: true },
+      S4E8: { currentTime: 1340, duration: 1351, isWatched: true },
+      S4E9: { currentTime: 320, duration: 1380, isWatched: false },
+    },
+  });
+  assert.equal(skipWatched.season, 4);
+  assert.equal(skipWatched.episode, 9);
+  assert.equal(skipWatched.currentTime, 320);
+  assert.equal(skipWatched.duration, 1380);
+  assert.equal(skipWatched.advancedToNext, true);
+  assert.equal(skipWatched.isNextUp, false);
+
+  // 5. Final episode of final season finished (S1:E16 of 16, totalSeasons=1) -> allCompleted=true!
+  const seriesDone = resolveSeriesContinueTarget({
+    season: 1,
+    episode: 16,
+    currentTime: 1390,
+    duration: 1404,
+    totalEpisodesInSeason: 16,
+    totalSeasons: 1,
+    episodeProgressMap: {
+      S1E16: { currentTime: 1390, duration: 1404, isWatched: true },
+    },
+  });
+  assert.equal(seriesDone.allCompleted, true);
+  assert.equal(seriesDone.advancedToNext, false);
+
+  // 6. Mid-episode pause at 86% of 60-min drama (8.4 min left, even if legacy isWatched=true) -> stays on S4:E7!
+  assert.equal(
+    isSeriesEpisodeFinished({ currentTime: 3096, duration: 3600, isWatched: true }),
+    false
+  );
+  const midDrama = resolveSeriesContinueTarget({
+    season: 4,
+    episode: 7,
+    currentTime: 3096,
+    duration: 3600,
+    totalEpisodesInSeason: 17,
+    totalSeasons: 6,
+    episodeProgressMap: {
+      S4E7: { currentTime: 3096, duration: 3600, isWatched: true },
+    },
+  });
+  assert.equal(midDrama.season, 4);
+  assert.equal(midDrama.episode, 7);
+  assert.equal(midDrama.currentTime, 3096);
+  assert.equal(midDrama.advancedToNext, false);
+
+  // 7. Already started S4:E8 at 2s right after S4:E7 watched -> stays S4:E8 with isNextUp=true!
+  const justStartedNext = resolveSeriesContinueTarget({
+    season: 4,
+    episode: 8,
+    currentTime: 2,
+    duration: 1351,
+    totalEpisodesInSeason: 17,
+    totalSeasons: 6,
+    episodeProgressMap: {
+      S4E7: { currentTime: 1406, duration: 1422, isWatched: true },
+      S4E8: { currentTime: 2, duration: 1351 },
+    },
+  });
+  assert.equal(justStartedNext.season, 4);
+  assert.equal(justStartedNext.episode, 8);
+  assert.equal(justStartedNext.currentTime, 2);
+  assert.equal(justStartedNext.advancedToNext, false);
+  assert.equal(justStartedNext.isNextUp, true);
+
+  // 8. Credits reached at 92% on 22-min sitcom (105s left, isWatched=true from onCreditsReached) -> advances!
+  assert.equal(
+    isSeriesEpisodeFinished({ currentTime: 1215, duration: 1320, isWatched: true }),
+    true
+  );
+});
+
+test('isExactZvyozdyShowItem matches ONLY NTV/VK Zvyozdy (tt31712367) and NEVER hijacks Zvyozdy v Afrike (tt16294922) or Star Wars', () => {
+  // Real Звёзды (NTV / VK Video) -> true
+  assert.equal(isExactZvyozdyShowItem({ id: 'tt31712367', name: 'Звёзды' }), true);
+  assert.equal(isExactZvyozdyShowItem({ id: 'kp_5508530', name: 'Звёзды' }), true);
+  assert.equal(isExactZvyozdyShowItem({ kpId: '5508530', name: 'Звёзды. Сезон 1' }), true);
+  assert.equal(isExactZvyozdyShowItem({ id: 'vk_zvyozdy', name: 'Звёзды' }), true);
+
+  // Звёзды в Африке (tt16294922 / kp 4761950) -> MUST be false so its poster/card is NEVER hijacked!
+  assert.equal(
+    isExactZvyozdyShowItem({ id: 'tt16294922', kpId: '4761950', name: 'Звёзды в Африке' }),
+    false
+  );
+  assert.equal(
+    isExactZvyozdyShowItem({ id: 'custom_1', name: 'Звёзды в Африке' }),
+    false
+  );
+  assert.equal(
+    isExactZvyozdyShowItem({ id: 'custom_2', name: 'Новые звёзды в Африке' }),
+    false
+  );
+  assert.equal(
+    isExactZvyozdyShowItem({ id: 'custom_3', name: 'Звёзды в джунглях' }),
+    false
+  );
+  assert.equal(
+    isExactZvyozdyShowItem({ id: 'tt0076759', name: 'Звёздные войны' }),
+    false
+  );
+});
+
+test('resolveVodDirectQueryTitle and shouldMatchCuratedVkShow prevent poisoned By the Way from hijacking Slovo Patsana to Kstati', () => {
+  // Russian series MUST query with its Russian name first (never poisoned nameOriginal='By the Way')
+  assert.equal(
+    resolveVodDirectQueryTitle({
+      isForeign: false,
+      name: 'Слово пацана. Кровь на асфальте',
+      nameOriginal: 'By the Way',
+    }),
+    'Слово пацана. Кровь на асфальте'
+  );
+  // Foreign series queries with original Latin title first
+  assert.equal(
+    resolveVodDirectQueryTitle({
+      isForeign: true,
+      name: 'Декстер: Воскрешение',
+      nameOriginal: 'Dexter: Resurrection',
+    }),
+    'Dexter: Resurrection'
+  );
+
+  // Curated VK show (Кстати: kp=5318639, imdb=tt27998787) MUST NEVER match Slovo Patsana (tt28429213 / kp=5304403)
+  // even if title='By the Way' is passed!
+  const kstatiRe = /^(?:шоу\s*)?«?кстати»?(?:\b|$)|\bшоу\s*«?кстати»?|^by\s+the\s+way$/i;
+  assert.equal(
+    shouldMatchCuratedVkShow({
+      showKpIds: ['5318639'],
+      showImdbIds: ['tt27998787'],
+      titleRe: kstatiRe,
+      cleanKp: '5304403',
+      cleanImdb: 'tt28429213',
+      cleanTitle: 'By the Way',
+    }),
+    false
+  );
+  // Real Кстати matches by IMDb, by KP, or by untagged title
+  assert.equal(
+    shouldMatchCuratedVkShow({
+      showKpIds: ['5318639'],
+      showImdbIds: ['tt27998787'],
+      titleRe: kstatiRe,
+      cleanKp: '5318639',
+      cleanImdb: 'tt27998787',
+      cleanTitle: 'Кстати',
+    }),
+    true
+  );
+  assert.equal(
+    shouldMatchCuratedVkShow({
+      showKpIds: ['5318639'],
+      showImdbIds: ['tt27998787'],
+      titleRe: kstatiRe,
+      cleanKp: '',
+      cleanImdb: '',
+      cleanTitle: 'Кстати',
+    }),
+    true
+  );
+});
+
+test('resolveVodTitleSubtitlePref persists subtitles OFF across episodes, alias keys (IMDb/KP), and devices while allowing explicit re-enable', () => {
+  const slovoKeys = collectVodTitleSubtitleKeys({
+    id: 'tt28429213',
+    imdbId: 'tt28429213',
+    kpId: '5304403',
+  });
+  assert.deepEqual(slovoKeys, ['tt28429213', 'kp_5304403']);
+
+  // 1. User turned subtitles OFF on Slovo Patsana (saved locally under kp_5304403 before IMDb resolved) -> MUST stay 'off' even when opened via tt28429213 & defaultSubLang='ro'
+  assert.equal(
+    resolveVodTitleSubtitlePref({
+      keys: slovoKeys,
+      savedSubLang: 'ro',
+      localSubPrefMap: { kp_5304403: 'off' },
+      defaultSubLang: 'ro',
+    }),
+    'off'
+  );
+
+  // 2. Cross-device sync: turned OFF on LG TV -> watchProgressMap synced savedSubLang='off' to iPad/Mac (empty localSubPrefMap) -> MUST stay 'off'
+  assert.equal(
+    resolveVodTitleSubtitlePref({
+      keys: slovoKeys,
+      savedSubLang: 'off',
+      localSubPrefMap: {},
+      defaultSubLang: 'ro',
+    }),
+    'off'
+  );
+
+  // 3. Explicit re-enable on this device: user clicks 'ru' or 'ro' -> localSubPrefMap updated to 'ro' -> overrides stale 'off'
+  assert.equal(
+    resolveVodTitleSubtitlePref({
+      keys: slovoKeys,
+      savedSubLang: 'off',
+      localSubPrefMap: { tt28429213: 'ro' },
+      defaultSubLang: 'ro',
+    }),
+    'ro'
+  );
+
+  // 4. Untouched series (e.g. Dexter, legacy savedSubLang='ro', no per-title override) -> follows global defaultSubLang ('ro' or 'en' or 'off')
+  assert.equal(
+    resolveVodTitleSubtitlePref({
+      keys: ['tt33043892'],
+      savedSubLang: 'ro',
+      localSubPrefMap: { tt28429213: 'off' },
+      defaultSubLang: 'ro',
+    }),
+    'ro'
+  );
+  assert.equal(
+    resolveVodTitleSubtitlePref({
+      keys: ['tt33043892'],
+      savedSubLang: 'ro',
+      localSubPrefMap: { tt28429213: 'off' },
+      defaultSubLang: 'off',
+    }),
+    'off'
+  );
+  assert.equal(
+    resolveVodTitleSubtitlePref({
+      keys: ['tt33043892'],
+      savedSubLang: 'ro',
+      localSubPrefMap: {},
+      defaultSubLang: 'en',
+    }),
+    'en'
+  );
+});
+
+test('resolveVodOutroStartSec triggers Next Episode on FileList/Kinozal torrents using probed durationHintSec (Slovo Patsana, Polyarny) as well as API & chapters', () => {
+  // 1. Slovo Patsana S1:E3 on FileList/Kinozal torrent: videoDurationSec=0 (live pipe), durationHintSec=3161 (52:41) -> MUST return 3071 (last 90s)!
+  assert.equal(
+    resolveVodOutroStartSec({
+      mediaType: 'series',
+      videoDurationSec: 0,
+      durationHintSec: 3161,
+    }),
+    3071
+  );
+
+  // 2. Polyarny S4:E8 sitcom on Kinozal torrent: videoDurationSec=0, durationHintSec=1351 (22:31 < 30m) -> MUST return 1291 (last 60s)!
+  assert.equal(
+    resolveVodOutroStartSec({
+      mediaType: 'series',
+      videoDurationSec: 0,
+      durationHintSec: 1351,
+    }),
+    1291
+  );
+
+  // 3. Exact IntroDB outro wins over duration fallback (Dexter S1:E8 outro=2622, dur=2705)
+  assert.equal(
+    resolveVodOutroStartSec({
+      mediaType: 'series',
+      apiOutroStartSec: 2622,
+      videoDurationSec: 0,
+      durationHintSec: 2705,
+    }),
+    2622
+  );
+
+  // 4. Embedded MKV Credits chapter wins over duration fallback when API outro is null
+  assert.equal(
+    resolveVodOutroStartSec({
+      mediaType: 'series',
+      chapterOutroStartSec: 3045,
+      videoDurationSec: 0,
+      durationHintSec: 3161,
+    }),
+    3045
+  );
+
+  // 5. Movie on FileList torrent with durationHintSec=6600 (110m) -> last 180s (6420)
+  assert.equal(
+    resolveVodOutroStartSec({
+      mediaType: 'movie',
+      videoDurationSec: 0,
+      durationHintSec: 6600,
+    }),
+    6420
+  );
+
+  // 6. Clamps API outro if it sits >= knownDuration - 10 (prevents never firing)
+  assert.equal(
+    resolveVodOutroStartSec({
+      mediaType: 'series',
+      apiOutroStartSec: 3158,
+      videoDurationSec: 3161,
+    }),
+    3071
+  );
+});
+
+test('parseMkvChaptersForSkip extracts exact Recap, Intro, and Credits/Outro chapters in EN/RU', () => {
+  const sampleStderr = `
+    Chapter #0:0: start 0.000000, end 48.000000
+      Metadata:
+        title           : Previously On
+    Chapter #0:1: start 142.000000, end 201.500000
+      Metadata:
+        title           : Заставка
+    Chapter #0:2: start 201.500000, end 2980.000000
+      Metadata:
+        title           : Episode
+    Chapter #0:3: start 2980.000000, end 3100.000000
+      Metadata:
+        title           : End Credits
+  `;
+  const parsed = parseMkvChaptersForSkip(sampleStderr);
+  assert.equal(parsed.skipSegments.length, 2);
+  assert.equal(parsed.skipSegments[0].type, 'recap');
+  assert.equal(parsed.skipSegments[0].startSec, 1);
+  assert.equal(parsed.skipSegments[0].endSec, 48);
+  assert.equal(parsed.skipSegments[1].type, 'intro');
+  assert.equal(parsed.skipSegments[1].startSec, 142);
+  assert.equal(parsed.skipSegments[1].endSec, 202);
+  assert.equal(parsed.outroStartSec, 2980);
+});
+
+test('learned per-series Skip Intro records deliberate opening forward skip (20-130s in first 8m) and restores it on next episodes', () => {
+  const map0: Record<string, { startSec: number; endSec: number; updatedAt: number }> = {};
+  // Deliberate skip from 12s -> 74s (62s intro skip in Slovo Patsana)
+  const map1 = recordLearnedSeriesSkipIntro(map0, ['tt28429213', 'kp_5304403'], 12, 74, 1000);
+  const seg = resolveLearnedSeriesSkipIntro(map1, ['tt28429213']);
+  assert.ok(seg);
+  assert.equal(seg.type, 'intro');
+  assert.equal(seg.startSec, 10);
+  assert.equal(seg.endSec, 74);
+
+  // Small 10s seek or mid-episode seek (at 1200s) MUST NOT overwrite or falsely learn an intro
+  const map2 = recordLearnedSeriesSkipIntro(map1, ['tt28429213'], 1200, 1260, 2000);
+  assert.equal(resolveLearnedSeriesSkipIntro(map2, ['tt28429213'])?.endSec, 74);
+  const map3 = recordLearnedSeriesSkipIntro(map1, ['tt28429213'], 30, 42, 3000);
+  assert.equal(resolveLearnedSeriesSkipIntro(map3, ['tt28429213'])?.endSec, 74);
+});
+
+test('resolveOriginalCardPosterPreference prefers original Russian Kinopoisk posters over English Metahub / stale Zvyozdy for Russian content, while preserving foreign posters', () => {
+  // 1. Полярный (RU series with English THE TERRITORY Metahub poster saved in progress + kpId=1207237) -> MUST return Russian KP poster!
+  assert.equal(
+    resolveOriginalCardPosterPreference({
+      isRussian: true,
+      id: 'tt13795610',
+      imdbId: 'tt13795610',
+      kpId: '1207237',
+      poster: 'https://images.metahub.space/poster/medium/tt13795610/img',
+    }),
+    'https://kinopoiskapiunofficial.tech/images/posters/kp/1207237.jpg'
+  );
+
+  // 2. Слово пацана (RU series with English STREET CREED Metahub poster + kpId=5304403) -> MUST return Russian KP poster!
+  assert.equal(
+    resolveOriginalCardPosterPreference({
+      isRussian: true,
+      id: 'tt28429213',
+      imdbId: 'tt28429213',
+      kpId: '5304403',
+      poster: 'https://images.metahub.space/poster/medium/tt28429213/img',
+    }),
+    'https://kinopoiskapiunofficial.tech/images/posters/kp/5304403.jpg'
+  );
+
+  // 3. Звёзды в Африке (NOT exact Звёзды, stale '/posters/zvyozdy.jpg' saved in cloud + kpId=4761950) -> MUST heal to its own Russian KP poster!
+  assert.equal(
+    resolveOriginalCardPosterPreference({
+      isRussian: true,
+      isExactZvyozdy: false,
+      id: 'tt16294922',
+      kpId: '4761950',
+      poster: '/posters/zvyozdy.jpg',
+    }),
+    'https://kinopoiskapiunofficial.tech/images/posters/kp/4761950.jpg'
+  );
+
+  // 4. Exact Звёзды (tt31712367 / kpId=5508530) -> MUST keep '/posters/zvyozdy.jpg'!
+  assert.equal(
+    resolveOriginalCardPosterPreference({
+      isRussian: true,
+      isExactZvyozdy: true,
+      id: 'tt31712367',
+      kpId: '5508530',
+      poster: 'https://images.metahub.space/poster/medium/tt31712367/img',
+    }),
+    '/posters/zvyozdy.jpg'
+  );
+
+  // 5. Synthetic VK show (kpId=9001012, custom VK poster) -> MUST preserve custom VK poster!
+  assert.equal(
+    resolveOriginalCardPosterPreference({
+      isRussian: true,
+      id: 'kp_9001012',
+      kpId: '9001012',
+      poster: 'https://sun9-6.vkuserphoto.ru/impg/toksiki.jpg',
+    }),
+    'https://sun9-6.vkuserphoto.ru/impg/toksiki.jpg'
+  );
+
+  // 6. Russian KP small poster -> upgrades to high-res /posters/kp/
+  assert.equal(
+    resolveOriginalCardPosterPreference({
+      isRussian: true,
+      id: 'kp_12643436',
+      kpId: '12643436',
+      poster: 'https://kinopoiskapiunofficial.tech/images/posters/kp_small/12643436.jpg',
+    }),
+    'https://kinopoiskapiunofficial.tech/images/posters/kp/12643436.jpg'
+  );
+
+  // 7. Foreign series (MobLand / Dexter) with Metahub poster + kpId -> MUST KEEP original English Metahub poster!
+  assert.equal(
+    resolveOriginalCardPosterPreference({
+      isRussian: false,
+      id: 'tt31510819',
+      imdbId: 'tt31510819',
+      kpId: '5449811',
+      poster: 'https://images.metahub.space/poster/medium/tt31510819/img',
+    }),
+    'https://images.metahub.space/poster/medium/tt31510819/img'
+  );
+});
+
+test('pickKinopoiskCardFields always keeps original Russian title/poster/genres for Russian items regardless of uiLang, and English/original for foreign items', () => {
+  // 1. Russian series with uiLang='ro' -> MUST use Russian title & Russian KP poster, NEVER Street Creed / Metahub!
+  const ruCard = pickKinopoiskCardFields({
+    isRussian: true,
+    uiLang: 'ro',
+    kinopoiskId: 5304403,
+    imdbId: 'tt28429213',
+    nameRu: 'Слово пацана. Кровь на асфальте',
+    nameOriginal: 'Street Creed',
+    posterUrlPreview: 'https://kinopoiskapiunofficial.tech/images/posters/kp_small/5304403.jpg',
+    posterUrl: 'https://kinopoiskapiunofficial.tech/images/posters/kp/5304403.jpg',
+    coverUrl: 'https://cdn.example/cover_ru.jpg',
+    genres: ['драма', 'криминал'],
+  });
+  assert.equal(ruCard.name, 'Слово пацана. Кровь на асфальте');
+  assert.equal(ruCard.poster, 'https://kinopoiskapiunofficial.tech/images/posters/kp/5304403.jpg');
+  assert.equal(ruCard.background, 'https://cdn.example/cover_ru.jpg');
+  assert.deepEqual(ruCard.genres, ['драма', 'криминал']);
+
+  // 2. Foreign series with uiLang='ro' -> MUST use Latin original title & Metahub poster!
+  const foreignCard = pickKinopoiskCardFields({
+    isRussian: false,
+    uiLang: 'ro',
+    kinopoiskId: 5449811,
+    imdbId: 'tt31510819',
+    nameRu: 'Гангстерленд',
+    nameOriginal: 'MobLand',
+    posterUrl: 'https://kinopoiskapiunofficial.tech/images/posters/kp/5449811.jpg',
+    genres: ['криминал'],
+  });
+  assert.equal(foreignCard.name, 'MobLand');
+  assert.equal(foreignCard.poster, 'https://images.metahub.space/poster/medium/tt31510819/img');
+  assert.equal(foreignCard.background, 'https://images.metahub.space/background/medium/tt31510819/img');
+});
+
+test('mergeRussianSeriesEpisodes overlays Russian titles/synopses over English Cinemeta while preserving thumbnails and foreign behavior', () => {
+  const cinemetaEps = [
+    {
+      season: 1,
+      episode: 1,
+      title: 'Episode 1',
+      overview: 'A step outside. Quiet 14-year-old Andrei meets kids...',
+      thumbnail: 'https://episodes.metahub.space/tt28429213/1/1/w780.jpg',
+      released: '2023-11-09',
+    },
+    {
+      season: 1,
+      episode: 2,
+      title: 'Episode 2',
+      overview: 'A completely different disco...',
+      thumbnail: 'https://episodes.metahub.space/tt28429213/1/2/w780.jpg',
+      released: '2023-11-09',
+    },
+  ];
+  const ruEps = [
+    {
+      season: 1,
+      episode: 1,
+      title: 'Серия 1',
+      overview: 'Шаг на улицу. 14-летний тихоня Андрей знакомится с ребятами...',
+      thumbnail: 'https://image.tmdb.org/t/p/w500/sGW0R5.jpg',
+    },
+    {
+      season: 1,
+      episode: 2,
+      title: '',
+      overview: 'Совсем другая дискотека. Брат Марата возвращается...',
+    },
+  ];
+
+  // Russian series -> Russian title & Russian overview MUST win, keeping Cinemeta thumbnail if RU ep lacks one!
+  const mergedRu = mergeRussianSeriesEpisodes({
+    existingEpisodes: cinemetaEps,
+    russianEpisodes: ruEps,
+    preferRussianText: true,
+  });
+  assert.equal(mergedRu.length, 2);
+  assert.equal(mergedRu[0].title, 'Серия 1');
+  assert.equal(mergedRu[0].overview, 'Шаг на улицу. 14-летний тихоня Андрей знакомится с ребятами...');
+  assert.equal(mergedRu[0].thumbnail, 'https://image.tmdb.org/t/p/w500/sGW0R5.jpg');
+  assert.equal(mergedRu[0].released, '2023-11-09');
+  assert.equal(mergedRu[1].overview, 'Совсем другая дискотека. Брат Марата возвращается...');
+  assert.equal(mergedRu[1].thumbnail, 'https://episodes.metahub.space/tt28429213/1/2/w780.jpg');
+
+  // Foreign series -> English Cinemeta title & overview MUST win!
+  const mergedForeign = mergeRussianSeriesEpisodes({
+    existingEpisodes: cinemetaEps,
+    russianEpisodes: ruEps,
+    preferRussianText: false,
+  });
+  assert.equal(mergedForeign[0].title, 'Episode 1');
+  assert.equal(mergedForeign[0].overview, 'A step outside. Quiet 14-year-old Andrei meets kids...');
+});
+
+test('evaluateMidPlaybackRebufferStorm triggers automatic failover after 3 stalls within 75s (e.g. 0.2 MB/s Fisher torrent stalling every 10s), while ignoring seeks/pauses/sparse hiccups', () => {
+  // Ignored during seek grace (< 7s after seek), user pause, startup (< 5s), or near end (<= 35s)
+  const ignoredSeek = evaluateMidPlaybackRebufferStorm({
+    nowMs: 20_000,
+    stallTimestampsMs: [],
+    hasRenderedFirstFrame: true,
+    currentTimeSec: 60,
+    remainingTimeSec: 1200,
+    isSeeking: false,
+    isUserPaused: false,
+    lastSeekAtMs: 16_000, // 4s ago -> still in seek grace
+  });
+  assert.equal(ignoredSeek.shouldFailover, false);
+  assert.equal(ignoredSeek.nextTimestampsMs.length, 0);
+
+  // Real mid-playback stall #1 at t=30s
+  const s1 = evaluateMidPlaybackRebufferStorm({
+    nowMs: 30_000,
+    stallTimestampsMs: [],
+    hasRenderedFirstFrame: true,
+    currentTimeSec: 45,
+    remainingTimeSec: 1200,
+    isSeeking: false,
+    isUserPaused: false,
+    lastSeekAtMs: 0,
+  });
+  assert.equal(s1.shouldFailover, false);
+  assert.equal(s1.nextTimestampsMs.length, 1);
+
+  // Duplicate waiting event 2s later during the SAME stall -> debounced (still 1)
+  const s1Dup = evaluateMidPlaybackRebufferStorm({
+    nowMs: 32_000,
+    stallTimestampsMs: s1.nextTimestampsMs,
+    hasRenderedFirstFrame: true,
+    currentTimeSec: 45,
+    remainingTimeSec: 1200,
+    isSeeking: false,
+    isUserPaused: false,
+    lastSeekAtMs: 0,
+  });
+  assert.equal(s1Dup.shouldFailover, false);
+  assert.equal(s1Dup.nextTimestampsMs.length, 1);
+
+  // Stall #2 at t=44s (14s later) -> count 2, no failover yet
+  const s2 = evaluateMidPlaybackRebufferStorm({
+    nowMs: 44_000,
+    stallTimestampsMs: s1Dup.nextTimestampsMs,
+    hasRenderedFirstFrame: true,
+    currentTimeSec: 55,
+    remainingTimeSec: 1190,
+    isSeeking: false,
+    isUserPaused: false,
+    lastSeekAtMs: 0,
+  });
+  assert.equal(s2.shouldFailover, false);
+  assert.equal(s2.nextTimestampsMs.length, 2);
+
+  // Stall #3 at t=58s (14s later) -> 3 stalls inside 75s -> FAILOVER IMMEDIATELY!
+  const s3 = evaluateMidPlaybackRebufferStorm({
+    nowMs: 58_000,
+    stallTimestampsMs: s2.nextTimestampsMs,
+    hasRenderedFirstFrame: true,
+    currentTimeSec: 65,
+    remainingTimeSec: 1180,
+    isSeeking: false,
+    isUserPaused: false,
+    lastSeekAtMs: 0,
+  });
+  assert.equal(s3.shouldFailover, true);
+  assert.equal(s3.recentCount, 3);
+
+  // Sparse stalls spaced 90s apart expire out of the 75s window -> NO false failover!
+  const sparse = evaluateMidPlaybackRebufferStorm({
+    nowMs: 130_000,
+    stallTimestampsMs: [30_000, 44_000],
+    hasRenderedFirstFrame: true,
+    currentTimeSec: 300,
+    remainingTimeSec: 900,
+    isSeeking: false,
+    isUserPaused: false,
+    lastSeekAtMs: 0,
+  });
+  assert.equal(sparse.shouldFailover, false);
+  assert.equal(sparse.nextTimestampsMs.length, 1);
 });
