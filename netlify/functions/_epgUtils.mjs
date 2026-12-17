@@ -1,4 +1,8 @@
 import zlib from 'node:zlib';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import crypto from 'node:crypto';
 import { Readable } from 'node:stream';
 import { StringDecoder } from 'node:string_decoder';
 
@@ -6,6 +10,44 @@ const epgFeedCache = new Map();
 const inflightFeedFetches = new Map();
 const EPG_CACHE_TTL_MS = 30 * 60 * 1000;
 const EPG_STALE_MAX_MS = 4 * 60 * 60 * 1000;
+
+function getDiskCachePath(cacheKey) {
+  const hash = crypto.createHash('sha1').update(cacheKey).digest('hex').slice(0, 16);
+  return path.join(os.tmpdir(), `filmio-epg-v1-${hash}.json`);
+}
+
+function readDiskEpgCache(cacheKey, now) {
+  try {
+    const p = getDiskCachePath(cacheKey);
+    if (!fs.existsSync(p)) return null;
+    const raw = fs.readFileSync(p, 'utf8');
+    const parsed = JSON.parse(raw);
+    if (
+      parsed &&
+      typeof parsed.timestamp === 'number' &&
+      now - parsed.timestamp < EPG_STALE_MAX_MS &&
+      parsed.channels &&
+      Object.keys(parsed.channels).length > 0
+    ) {
+      return parsed;
+    }
+  } catch {
+    // ignore read-only / corrupt disk cache
+  }
+  return null;
+}
+
+function writeDiskEpgCache(cacheKey, data) {
+  try {
+    if (!data?.channels || Object.keys(data.channels).length === 0) return;
+    const p = getDiskCachePath(cacheKey);
+    const tmp = `${p}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(data), 'utf8');
+    fs.renameSync(tmp, p);
+  } catch {
+    // ignore read-only serverless FS
+  }
+}
 
 export function normalizeEpgKey(raw, stripGenericWords = false) {
   let s = (raw || '')
@@ -26,14 +68,68 @@ export function normalizeEpgKey(raw, stripGenericWords = false) {
   return s.replace(/[^a-z0-9а-яё+]+/gi, '').trim();
 }
 
-function parseXmltvTimestamp(raw) {
-  const m = raw
-    .trim()
-    .match(/^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})\s*([+-]\d{4})?/);
-  if (!m) return 0;
-  const tz = m[7] ? `${m[7].slice(0, 3)}:${m[7].slice(3)}` : 'Z';
-  const iso = `${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6]}${tz}`;
-  return Date.parse(iso) || 0;
+function toYmdIntUtc(ms) {
+  const d = new Date(ms);
+  return d.getUTCFullYear() * 10000 + (d.getUTCMonth() + 1) * 100 + d.getUTCDate();
+}
+
+function parseYmdPrefixFast(raw) {
+  if (!raw || raw.length < 8) return 0;
+  let n = 0;
+  for (let i = 0; i < 8; i++) {
+    const c = raw.charCodeAt(i) - 48;
+    if (c < 0 || c > 9) return 0;
+    n = n * 10 + c;
+  }
+  return n;
+}
+
+/**
+ * Zero-regex, zero-Date.parse XMLTV timestamp parser ("YYYYMMDDHHmmss +0300").
+ * ~20x faster than Date.parse() on 1.6M timestamps in 220MB+ RU feeds.
+ */
+export function parseXmltvTimestampFast(raw) {
+  if (!raw) return 0;
+  let i = 0;
+  const len = raw.length;
+  while (i < len && raw.charCodeAt(i) <= 32) i++;
+  if (len - i < 14) return 0;
+
+  const dig = (idx) => {
+    const c = raw.charCodeAt(idx) - 48;
+    return c >= 0 && c <= 9 ? c : -1;
+  };
+  const d0 = dig(i), d1 = dig(i + 1), d2 = dig(i + 2), d3 = dig(i + 3);
+  const d4 = dig(i + 4), d5 = dig(i + 5);
+  const d6 = dig(i + 6), d7 = dig(i + 7);
+  const d8 = dig(i + 8), d9 = dig(i + 9);
+  const d10 = dig(i + 10), d11 = dig(i + 11);
+  const d12 = dig(i + 12), d13 = dig(i + 13);
+  if ((d0 | d1 | d2 | d3 | d4 | d5 | d6 | d7 | d8 | d9 | d10 | d11 | d12 | d13) < 0) {
+    return 0;
+  }
+  const year = d0 * 1000 + d1 * 100 + d2 * 10 + d3;
+  const month = d4 * 10 + d5;
+  const day = d6 * 10 + d7;
+  const hour = d8 * 10 + d9;
+  const min = d10 * 10 + d11;
+  const sec = d12 * 10 + d13;
+
+  let tzOffsetMs = 0;
+  let j = i + 14;
+  while (j < len && raw.charCodeAt(j) <= 32) j++;
+  if (j + 4 < len) {
+    const signChar = raw.charCodeAt(j);
+    if (signChar === 43 || signChar === 45) {
+      const th0 = dig(j + 1), th1 = dig(j + 2), tm0 = dig(j + 3), tm1 = dig(j + 4);
+      if ((th0 | th1 | tm0 | tm1) >= 0) {
+        const tzMins = (th0 * 10 + th1) * 60 + (tm0 * 10 + tm1);
+        tzOffsetMs = (signChar === 43 ? 1 : -1) * tzMins * 60000;
+      }
+    }
+  }
+
+  return Date.UTC(year, month - 1, day, hour, min, sec) - tzOffsetMs;
 }
 
 function decodeXmlEntities(str) {
@@ -78,6 +174,9 @@ export async function parseXmltvStreamChunks(chunkIterable, options = {}) {
   const minLiveStop = now - 5 * 60 * 1000;
   const minKeepStop = includeArchive ? minArchiveStop : minLiveStop;
   const maxStart = now + 12 * 60 * 60 * 1000;
+  // Fast day-level bounds (with ±1 day timezone margin) reject ~80% of multi-day programmes in nanoseconds!
+  const minKeepYmd = toYmdIntUtc(minKeepStop - 24 * 60 * 60 * 1000);
+  const maxStartYmd = toYmdIntUtc(maxStart + 24 * 60 * 60 * 1000);
 
   const channels = {};
   const archiveChannels = includeArchive ? {} : null;
@@ -156,15 +255,21 @@ export async function parseXmltvStreamChunks(chunkIterable, options = {}) {
     const archEntry = archiveChannels ? archiveChannels[chId] : null;
 
     const wantsArchive = Boolean(archEntry && archEntry.programmes.length < 240);
-    const wantsLiveSlot = chEntry.programmes.length < 6;
+    const wantsLiveSlot = chEntry.programmes.length < 4;
     if (!wantsArchive && !wantsLiveSlot) return;
 
     const startStr = extractAttr(header, 'start');
     const stopStr = extractAttr(header, 'stop');
     if (!startStr || !stopStr) return;
 
-    const s = parseXmltvTimestamp(startStr);
-    const e = parseXmltvTimestamp(stopStr);
+    const startYmd = parseYmdPrefixFast(startStr);
+    const stopYmd = parseYmdPrefixFast(stopStr);
+    if (startYmd && stopYmd && (stopYmd < minKeepYmd || startYmd > maxStartYmd)) {
+      return;
+    }
+
+    const s = parseXmltvTimestampFast(startStr);
+    const e = parseXmltvTimestampFast(stopStr);
     if (!s || !e || e < minKeepStop || s > maxStart) return;
 
     const wantsLive = e >= minLiveStop && wantsLiveSlot;
@@ -174,34 +279,56 @@ export async function parseXmltvStreamChunks(chunkIterable, options = {}) {
     const titleRaw = extractFirstTagText(body, 'title').trim();
     if (!titleRaw) return;
 
-    const descRaw = extractFirstTagText(body, 'desc').trim();
-    const catRaw = extractFirstTagText(body, 'category').trim();
-
-    const item = {
-      t: decodeXmlEntities(titleRaw),
-      d: descRaw ? decodeXmlEntities(descRaw).slice(0, 260) : undefined,
-      c: catRaw ? decodeXmlEntities(catRaw) : undefined,
-      s,
-      e,
-    };
+    const includeLiveDetails = chEntry.programmes.length < 2;
+    const needMeta = wantsArchive || includeLiveDetails;
+    const descRaw = needMeta ? extractFirstTagText(body, 'desc').trim() : '';
+    const catRaw = needMeta ? extractFirstTagText(body, 'category').trim() : '';
 
     if (wantsArchive && archEntry) {
-      archEntry.programmes.push(item);
+      archEntry.programmes.push({
+        t: decodeXmlEntities(titleRaw),
+        d: descRaw ? decodeXmlEntities(descRaw).slice(0, 260) : undefined,
+        c: catRaw ? decodeXmlEntities(catRaw) : undefined,
+        s,
+        e,
+      });
     }
     if (wantsLive) {
-      chEntry.programmes.push(item);
+      const liveItem = {
+        t: decodeXmlEntities(titleRaw),
+        s,
+        e,
+      };
+      if (includeLiveDetails && descRaw) {
+        liveItem.d = decodeXmlEntities(descRaw).slice(0, 120);
+      }
+      if (includeLiveDetails && catRaw) {
+        liveItem.c = decodeXmlEntities(catRaw);
+      }
+      chEntry.programmes.push(liveItem);
     }
   };
 
   const sourceStream = Readable.from(chunkIterable);
-  const textStream = isGzip ? sourceStream.pipe(zlib.createGunzip()) : sourceStream;
+  let textStream = sourceStream;
+  if (isGzip) {
+    const gunzip = zlib.createGunzip();
+    sourceStream.on('error', (err) => {
+      gunzip.destroy(err);
+    });
+    textStream = sourceStream.pipe(gunzip);
+  }
   const decoder = new StringDecoder('utf8');
   let buffer = '';
 
   const drainBuffer = () => {
     let cursor = 0;
+    // Check ONCE per chunk whether any <channel tag exists (eliminates O(N^2) 25GB rescans across 800k programmes!)
+    let nextCh = buffer.indexOf('<channel ', cursor);
     while (cursor < buffer.length) {
-      const nextCh = buffer.indexOf('<channel ', cursor);
+      if (nextCh >= 0 && nextCh < cursor) {
+        nextCh = buffer.indexOf('<channel ', cursor);
+      }
       const nextPr = buffer.indexOf('<programme ', cursor);
 
       if (nextCh < 0 && nextPr < 0) {
@@ -233,7 +360,7 @@ export async function parseXmltvStreamChunks(chunkIterable, options = {}) {
 
   for await (const chunk of textStream) {
     buffer += typeof chunk === 'string' ? chunk : decoder.write(chunk);
-    if (buffer.length >= 64 * 1024) {
+    if (buffer.length >= 128 * 1024) {
       drainBuffer();
     }
   }
@@ -261,6 +388,20 @@ export async function parseXmltvStreamChunks(chunkIterable, options = {}) {
       }
     }
     keyMap[k] = bestId;
+  }
+
+  // For live EPG responses, prune 0-programme dead channels from payload (keeps JSON ~5x smaller & faster!)
+  if (!includeArchive) {
+    for (const cid of Object.keys(channels)) {
+      if (!channels[cid]?.programmes?.length) {
+        delete channels[cid];
+      }
+    }
+    for (const [k, cid] of Object.entries(keyMap)) {
+      if (!channels[cid]) {
+        delete keyMap[k];
+      }
+    }
   }
 
   return {
@@ -320,7 +461,14 @@ export async function fetchAndParseXmltvFeed(feedUrl, options = {}) {
   const includeArchive = Boolean(options.includeArchive);
   const cacheKey = `${feedUrl}|arch=${includeArchive ? 1 : 0}`;
   const now = Date.now();
-  const cached = epgFeedCache.get(cacheKey);
+  let cached = epgFeedCache.get(cacheKey);
+  if (!cached && !includeArchive) {
+    const diskCached = readDiskEpgCache(cacheKey, now);
+    if (diskCached) {
+      epgFeedCache.set(cacheKey, diskCached);
+      cached = diskCached;
+    }
+  }
   if (cached && now - cached.timestamp < EPG_CACHE_TTL_MS) {
     return cached;
   }
@@ -330,7 +478,7 @@ export async function fetchAndParseXmltvFeed(feedUrl, options = {}) {
     if (existing) return existing;
     const promise = (async () => {
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 45000);
+      const timeoutId = setTimeout(() => controller.abort(), 75000);
       try {
         const res = await fetch(feedUrl, {
           headers: {
@@ -354,6 +502,9 @@ export async function fetchAndParseXmltvFeed(feedUrl, options = {}) {
         }
         clearTimeout(timeoutId);
         epgFeedCache.set(cacheKey, parsed);
+        if (!includeArchive) {
+          writeDiskEpgCache(cacheKey, parsed);
+        }
         return parsed;
       } catch (err) {
         clearTimeout(timeoutId);
@@ -377,6 +528,27 @@ export async function fetchAndParseXmltvFeed(feedUrl, options = {}) {
   }
 
   return startFetch();
+}
+
+/**
+ * Warms live EPG feeds in the background on local QNAP Node startup so clients never hit a cold cache.
+ */
+export async function warmLiveEpgFeedsForCountries(countries = ['RU', 'RO']) {
+  for (const code of countries) {
+    const urls = getEpgFeedUrlsForCountry(code);
+    if (!urls.length) continue;
+    try {
+      const primary = await fetchAndParseXmltvFeed(urls[0], { includeArchive: false });
+      const liveCount = Object.keys(primary?.channels || {}).length;
+      if (liveCount < 100 && urls[1]) {
+        await fetchAndParseXmltvFeed(urls[1], { includeArchive: false }).catch(() => null);
+      }
+    } catch {
+      if (urls[1]) {
+        await fetchAndParseXmltvFeed(urls[1], { includeArchive: false }).catch(() => null);
+      }
+    }
+  }
 }
 
 export function getEpgFeedUrlsForCountry(countryCode) {

@@ -145,6 +145,7 @@ import {
 import {
   SMART_TV_UA_REGEX,
   MOBILE_PHONE_UA_REGEX,
+  isHardwareTvDevice,
 } from '../utils/platformCapabilities';
 import {
   isProgressEntryCleared,
@@ -214,6 +215,14 @@ import {
   collectVodTitleSubtitleKeys,
   resolveVodTitleSubtitlePref,
   normalizeVodSubtitlePref,
+  evaluateTripleBackToHome,
+  isCinemetaTitleMatch,
+  resolveSameEpisodePlaybackCurSec,
+  inferVodQualityTier,
+  isSeriesSeasonPackRelease,
+  resolveSeriesSavedSourceForEpisode,
+  loadSeriesPreferredSource,
+  saveSeriesPreferredSource,
   type VodSubtitlePrefValue,
 } from '../utils/vodSeekHelpers';
 import { OnlineSubtitleFinderModal } from '../components/tv/OnlineSubtitleFinderModal';
@@ -245,6 +254,7 @@ import {
   retryProbeLocalBridge,
   isFileListExclusiveRomanianTitle,
   buildFileListApiUrl,
+  buildPreferredHomeProxyUrl,
   getFileListServerBase,
   normalizeFileListResolveData,
   isProfileRememberedOnDevice,
@@ -260,6 +270,12 @@ import { RadioPipPlayer } from '../components/player/RadioPipPlayer';
 import { MusicPipPlayer, toggleMusicPip } from '../components/player/MusicPipPlayer';
 import { useAudioPlayer } from '../hooks/useAudioPlayer';
 import { useFilmioRemoteReceiver } from '../hooks/useFilmioRemoteReceiver';
+import { inferLiveTvQualityBadge } from '../utils/remoteControlProtocol';
+import {
+  fetchRemoteDevicesSnapshot,
+  sendRemoteCommand,
+} from '../services/remoteControlClient';
+import { findHandoffTargetTvDevice } from '../utils/remoteSmartHelpers';
 import {
   resolveEpisodeGridNavigation,
   inferGridColumnCount,
@@ -396,8 +412,7 @@ import {
   isEpisodeProgressWatched,
   getSeriesWatchedEpisodesCount,
   isVodEntryWatched,
-  MOVIE_WATCHED_PROGRESS_THRESHOLD,
-  EPISODE_WATCHED_PROGRESS_THRESHOLD,
+  hasReachedWatchedPercent,
   resolveSeriesContinueTarget,
   isExactZvyozdyShowItem,
   SMART_TV_SETTINGS_STORAGE_KEY,
@@ -3574,6 +3589,7 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
   const vodAudioBtnRef = useRef<HTMLButtonElement | null>(null);
   const osdTimerRef = useRef<number | null>(null);
   const lastBackHandledAtRef = useRef<number>(0);
+  const backPressTimestampsRef = useRef<number[]>([]);
   const lastBackHideOsdAtRef = useRef<number>(0);
   const lastVodPointerPosRef = useRef<{ x: number; y: number } | null>(null);
   const vodBackTouchStartRef = useRef<{ x: number; y: number } | null>(null);
@@ -4106,7 +4122,7 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                 });
               if (matchedEp?.url) {
                 list.push({
-                  url: `/api/tv-proxy?url=${encodeURIComponent(matchedEp.url)}`,
+                  url: buildPreferredHomeProxyUrl(`/api/tv-proxy?url=${encodeURIComponent(matchedEp.url)}`),
                   sourceLabel: 'iEdem VIP',
                   audioNames: resolvedDirectStream?.audioNames?.length
                     ? resolvedDirectStream.audioNames
@@ -4122,7 +4138,7 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                 '';
               if (directIedemTarget) {
                 list.push({
-                  url: `/api/tv-proxy?url=${encodeURIComponent(directIedemTarget)}`,
+                  url: buildPreferredHomeProxyUrl(`/api/tv-proxy?url=${encodeURIComponent(directIedemTarget)}`),
                   sourceLabel: 'iEdem VIP',
                   audioNames: resolvedDirectStream?.audioNames?.length
                     ? resolvedDirectStream.audioNames
@@ -4877,6 +4893,130 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
     }
   }, []);
 
+  // Atomic "Go Directly Home" action (used by rapid 3x Back shortcut from anywhere in the TV app)
+  const goDirectlyHomeRef = useRef<() => void>(() => {});
+  goDirectlyHomeRef.current = () => {
+    if (isPinLockRequired) return;
+
+    if (isPlayingVod) {
+      flushPlaybackOnCloseRef.current();
+    }
+    setIsPlayingVod(false);
+    setIsKlubSuggestionsOpen(false);
+    setIsInfoSheetOpen(false);
+    setIsFallbackSourcePickerOpen(false);
+    setIsEpisodesDrawerOpen(false);
+    setPendingResumePromptSec(null);
+
+    if (useRadioStore.getState().currentTvChannel) {
+      closeTvPlayer();
+    }
+
+    setActiveVodItem(null);
+    setOpenVodCompactPanel(null);
+    setSelectedActor(null);
+    setIsTvRadioPlayerOpen(false);
+    setIsTrailerModalOpen(false);
+    setIsSettingsDrawerOpen(false);
+    setSettingsSubMenu(null);
+    setIsFilterDrawerOpen(false);
+    setFilterSubMenu(null);
+    setIsCatalogDrawerOpen(false);
+    setIsSubFinderOpen(false);
+    setIsDownloadModalOpen(false);
+    setIsProfilePickerOpen(false);
+    setEditingProfileId(null);
+    setIsHandoffModalOpen(false);
+    setIsFlKeyboardOpen(false);
+    setIsTvKeyboardOpen(false);
+    setIsRadioKeyboardOpen(false);
+    setIsYtKeyboardOpen(false);
+
+    if (document.querySelector('[data-weather-modal="true"]')) {
+      window.dispatchEvent(new CustomEvent('aether:close-weather-modal'));
+    }
+    if (document.querySelector('[data-iedem-detail-modal="true"]')) {
+      window.dispatchEvent(new CustomEvent('aether:close-iedem-detail'));
+    }
+    if (document.querySelector('[data-music-fullscreen-modal="true"]')) {
+      window.dispatchEvent(new CustomEvent('aether:close-music-fullscreen'));
+    }
+    if (document.querySelector('[data-tv-keyboard-open="true"]')) {
+      window.dispatchEvent(new CustomEvent('aether:close-tv-keyboard'));
+    }
+    if (
+      rootContainerRef.current?.querySelector('[data-imdb-dropdown-popover="true"]')
+    ) {
+      window.dispatchEvent(new CustomEvent('aether:imdb-close-dropdown'));
+    }
+    window.dispatchEvent(new CustomEvent('aether:vod-close-menu'));
+    const klubExitBtn = document.querySelector<HTMLElement>('[data-klub-exit-btn="true"]');
+    if (klubExitBtn) {
+      klubExitBtn.click();
+    }
+
+    isMobileChromeHiddenRef.current = false;
+    scrollDeltaAccumRef.current = 0;
+    lastMainScrollTopRef.current = 0;
+    setIsMobileChromeHidden(false);
+    if (
+      isCarMode ||
+      isMobilePhone ||
+      (typeof window !== 'undefined' && window.innerWidth < 768)
+    ) {
+      setIsSidebarOpen(false);
+    }
+    setSection('home');
+    window.setTimeout(() => {
+      rootContainerRef.current
+        ?.querySelector<HTMLElement>('main')
+        ?.scrollTo({ top: 0, behavior: 'auto' });
+    }, 30);
+  };
+
+  // Capture-phase listener: 3x rapid Back from ANYWHERE (including TV OSD, Groups, VOD, Klubnichka, modals) jumps straight Home
+  useEffect(() => {
+    const onTripleBackKeyCapture = (e: KeyboardEvent) => {
+      if (e.repeat) return;
+      const activeTag = (
+        document.activeElement as HTMLElement | null
+      )?.tagName?.toLowerCase();
+      const isInputFocused =
+        activeTag === 'input' || activeTag === 'textarea';
+      const isExplicitBackKey =
+        e.key === 'Escape' ||
+        e.key === 'GoBack' ||
+        e.key === 'BrowserBack' ||
+        e.keyCode === 27 ||
+        e.keyCode === 461 ||
+        e.keyCode === 10009 ||
+        e.keyCode === 166;
+      const isNonInputBackspace =
+        (e.key === 'Backspace' || e.keyCode === 8) &&
+        !isInputFocused &&
+        !document.querySelector('[data-tv-osd-search-open="true"]') &&
+        !document.querySelector('[data-tv-keyboard-open="true"]');
+      if (!isExplicitBackKey && !isNonInputBackspace) return;
+      if (isPinLockRequired) return;
+
+      const now = Date.now();
+      const decision = evaluateTripleBackToHome(
+        backPressTimestampsRef.current,
+        now
+      );
+      backPressTimestampsRef.current = decision.nextTimestamps;
+      if (decision.triggered) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        lastBackHandledAtRef.current = now;
+        goDirectlyHomeRef.current();
+      }
+    };
+    window.addEventListener('keydown', onTripleBackKeyCapture, true);
+    return () =>
+      window.removeEventListener('keydown', onTripleBackKeyCapture, true);
+  }, [isPinLockRequired]);
+
   // Support Browser Back / TV Remote Back popstate to navigate back internally without exiting MSX
   useEffect(() => {
     const onPopState = () => {
@@ -4887,10 +5027,24 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
         // ignore
       }
 
-      if (Date.now() - lastBackHandledAtRef.current < 320) {
+      const now = Date.now();
+      if (!isPinLockRequired) {
+        const tripleDecision = evaluateTripleBackToHome(
+          backPressTimestampsRef.current,
+          now
+        );
+        backPressTimestampsRef.current = tripleDecision.nextTimestamps;
+        if (tripleDecision.triggered) {
+          lastBackHandledAtRef.current = now;
+          goDirectlyHomeRef.current();
+          return;
+        }
+      }
+
+      if (now - lastBackHandledAtRef.current < 140) {
         return;
       }
-      lastBackHandledAtRef.current = Date.now();
+      lastBackHandledAtRef.current = now;
 
       if (document.querySelector('[data-weather-modal="true"]')) {
         window.dispatchEvent(new CustomEvent('aether:close-weather-modal'));
@@ -5110,6 +5264,7 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
     filterSubMenu,
     isCatalogDrawerOpen,
     isSubFinderOpen,
+    isDownloadModalOpen,
     section,
   ]);
 
@@ -5144,7 +5299,7 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
         e.preventDefault();
         e.stopPropagation();
 
-        if (Date.now() - lastBackHandledAtRef.current < 320) {
+        if (Date.now() - lastBackHandledAtRef.current < 140) {
           return;
         }
         lastBackHandledAtRef.current = Date.now();
@@ -7385,6 +7540,7 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
     isCatalogDrawerOpen,
     isTrailerModalOpen,
     isHandoffModalOpen,
+    isDownloadModalOpen,
     isPinLockRequired,
     isProfilePickerOpen,
     editingProfileId,
@@ -8774,7 +8930,7 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                 : 0)
           : (saved?.duration && saved.duration > 60 ? saved.duration : 0);
       const startSec =
-        targetEpDur > 60 && rawStartSec >= targetEpDur * EPISODE_WATCHED_PROGRESS_THRESHOLD
+        hasReachedWatchedPercent(rawStartSec, targetEpDur, 95)
           ? 0
           : rawStartSec;
 
@@ -8917,10 +9073,22 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
           : tvSettings.defaultVodServer === 'filelist_torrent' && !canUseLocalFl
             ? 'kinogram_hls'
             : tvSettings.defaultVodServer;
+      const savedSeriesSrcPref =
+        normalizedItem.type === 'series'
+          ? loadSeriesPreferredSource(normalizedItem)
+          : null;
+      const savedSeriesSrv =
+        savedSeriesSrcPref?.server === 'filelist_torrent' && canUseLocalFl
+          ? 'filelist_torrent'
+          : savedSeriesSrcPref?.server === 'kinogram_hls'
+            ? 'kinogram_hls'
+            : undefined;
       setActiveServer(
         isAdultKlubOnly
           ? 'kinogram_hls'
-          : isRoShow
+          : savedSeriesSrv
+            ? savedSeriesSrv
+            : isRoShow
             ? (canUseLocalFl &&
               (savedSrv === 'filelist_torrent' ||
                 ((isExplicitTorrentCardOpen || isFileListExclusiveRomanianTitle(normalizedItem)) &&
@@ -8989,6 +9157,7 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
       }
     },
     [
+      activeVodItem,
       watchProgressMap,
       section,
       isMobilePhone,
@@ -9122,6 +9291,10 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
       selectedSeason,
       selectedEpisode,
       resumeStartSeconds,
+      resolvedDirectStream,
+      isCurrentVodForeign,
+      activeServer,
+      resolvedFileListStream,
       ensureTvFullscreen,
       isMobilePhone,
       wakeVodOsd,
@@ -9530,6 +9703,7 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
 
   const userManuallySelectedServerRef = useRef<boolean>(false);
   const userSelectedFlTorrentIdRef = useRef<number | null>(null);
+  const isReusedSeriesPackTorrentRef = useRef<boolean>(false);
   const lastResolvedItemKeyRef = useRef<string>('');
   const lastResolvedEpKeyRef = useRef<string>('');
   const cachedSeriesSeasonsRef = useRef<{
@@ -9545,6 +9719,7 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
       setResolvedDirectStream(null);
       userManuallySelectedServerRef.current = false;
       userSelectedFlTorrentIdRef.current = null;
+      isReusedSeriesPackTorrentRef.current = false;
       lastResolvedItemKeyRef.current = '';
       lastResolvedEpKeyRef.current = '';
       cachedSeriesSeasonsRef.current = { itemKey: '', seasons: [] };
@@ -9617,6 +9792,13 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
 
     const itemKey = activeVodItem.id;
     const epKey = `S${selectedSeason}E${selectedEpisode}`;
+    const savedSeriesSrc =
+      activeVodItem.type === 'series'
+        ? resolveSeriesSavedSourceForEpisode(
+            loadSeriesPreferredSource(activeVodItem),
+            selectedSeason
+          )
+        : {};
     const isNewVodItem = lastResolvedItemKeyRef.current !== itemKey;
     if (isNewVodItem) {
       lastResolvedItemKeyRef.current = itemKey;
@@ -9642,22 +9824,63 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
         section === 'torrents' ||
         activeVodItem.id.startsWith('fl:') ||
         activeVodItem.id.startsWith('kinozal_');
-      userSelectedFlTorrentIdRef.current =
+      const explicitCardTid =
         isExplicitTorrentActiveCard &&
         matchesCurrentEp &&
         activeVodItem.flTorrentId &&
         isLocalHomeServer()
           ? Number(activeVodItem.flTorrentId)
           : null;
+      if (explicitCardTid !== null) {
+        userSelectedFlTorrentIdRef.current = explicitCardTid;
+        isReusedSeriesPackTorrentRef.current = false;
+      } else if (savedSeriesSrc.reusePackTorrentId && isLocalHomeServer()) {
+        userSelectedFlTorrentIdRef.current = savedSeriesSrc.reusePackTorrentId;
+        isReusedSeriesPackTorrentRef.current = true;
+      } else {
+        userSelectedFlTorrentIdRef.current = null;
+        isReusedSeriesPackTorrentRef.current = false;
+      }
       userManuallySelectedServerRef.current = Boolean(
-        userSelectedFlTorrentIdRef.current !== null && isLocalHomeServer()
+        (userSelectedFlTorrentIdRef.current !== null && isLocalHomeServer()) ||
+          (savedSeriesSrc.preferredServer === 'filelist_torrent' && isLocalHomeServer()) ||
+          savedSeriesSrc.preferredServer === 'kinogram_hls'
       );
+      if (
+        savedSeriesSrc.preferredServer === 'filelist_torrent' &&
+        isLocalHomeServer()
+      ) {
+        setActiveServer('filelist_torrent');
+      } else if (savedSeriesSrc.preferredServer === 'kinogram_hls') {
+        setActiveServer('kinogram_hls');
+      }
       setResolvedFileListStream(null);
       setResolvedDirectStream(null);
     } else if (lastResolvedEpKeyRef.current !== epKey) {
       lastResolvedEpKeyRef.current = epKey;
-      userSelectedFlTorrentIdRef.current = null;
-      userManuallySelectedServerRef.current = false;
+      if (savedSeriesSrc.reusePackTorrentId && isLocalHomeServer()) {
+        userSelectedFlTorrentIdRef.current = savedSeriesSrc.reusePackTorrentId;
+        isReusedSeriesPackTorrentRef.current = true;
+        userManuallySelectedServerRef.current = true;
+        setActiveServer('filelist_torrent');
+      } else if (
+        savedSeriesSrc.preferredServer === 'filelist_torrent' &&
+        isLocalHomeServer()
+      ) {
+        userSelectedFlTorrentIdRef.current = null;
+        isReusedSeriesPackTorrentRef.current = false;
+        userManuallySelectedServerRef.current = true;
+        setActiveServer('filelist_torrent');
+      } else if (savedSeriesSrc.preferredServer === 'kinogram_hls') {
+        userSelectedFlTorrentIdRef.current = null;
+        isReusedSeriesPackTorrentRef.current = false;
+        userManuallySelectedServerRef.current = true;
+        setActiveServer('kinogram_hls');
+      } else {
+        userSelectedFlTorrentIdRef.current = null;
+        isReusedSeriesPackTorrentRef.current = false;
+        userManuallySelectedServerRef.current = false;
+      }
       iedemAltDirectStreamRef.current = null;
       userRequestedOriginalAudioRef.current = false;
       setResolvedFileListStream(null);
@@ -9810,12 +10033,15 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
         (selectedSeason || 1) === iedemCardSeason;
 
       if (isEarlyRuIedem && activeVodItem.iedemStreamUrl && activeVodItem.type !== 'series') {
+        const iedemRelProxy = `/api/tv-proxy?url=${encodeURIComponent(activeVodItem.iedemStreamUrl)}`;
+        const iedemPrefProxy = buildPreferredHomeProxyUrl(iedemRelProxy);
         setResolvedDirectStream({
           ok: true,
           type: 'movie',
           sourcePath: `iEdem Mediateka VIP • ${iedemQualityLabel}`,
           title: activeVodItem.name,
-          hlsUrl: `/api/tv-proxy?url=${encodeURIComponent(activeVodItem.iedemStreamUrl)}`,
+          hlsUrl: iedemPrefProxy,
+          fallbackHlsUrl: iedemPrefProxy !== iedemRelProxy ? iedemRelProxy : undefined,
           audioNames: [`Русский (iEdem VIP • ${iedemQualityLabel})`],
         });
         setIsDirectStreamLoading(false);
@@ -9880,6 +10106,12 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                 ) {
                   return { ...prev, seasons: mergedSeasons };
                 }
+                const seriesRelProxy = streamTarget
+                  ? `/api/tv-proxy?url=${encodeURIComponent(streamTarget)}`
+                  : undefined;
+                const seriesPrefProxy = seriesRelProxy
+                  ? buildPreferredHomeProxyUrl(seriesRelProxy)
+                  : undefined;
                 return {
                   ok: Boolean(streamTarget),
                   type: 'series',
@@ -9887,9 +10119,11 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                   episode: chosenEp?.episode || selectedEpisode,
                   sourcePath: `iEdem Mediateka VIP • ${iedemQualityLabel}`,
                   title: chosenEp?.title || activeVodItem.name,
-                  hlsUrl: streamTarget
-                    ? `/api/tv-proxy?url=${encodeURIComponent(streamTarget)}`
-                    : undefined,
+                  hlsUrl: seriesPrefProxy,
+                  fallbackHlsUrl:
+                    seriesRelProxy && seriesPrefProxy !== seriesRelProxy
+                      ? seriesRelProxy
+                      : undefined,
                   audioNames: [`Русский (iEdem VIP • ${iedemQualityLabel})`],
                   seasons: mergedSeasons,
                 };
@@ -9915,12 +10149,16 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                   ) {
                     return prev;
                   }
+                  const directRelProxy = `/api/tv-proxy?url=${encodeURIComponent(directTarget)}`;
+                  const directPrefProxy = buildPreferredHomeProxyUrl(directRelProxy);
                   return {
                     ok: true,
                     type: 'movie',
                     sourcePath: `iEdem Mediateka VIP • ${iedemQualityLabel}`,
                     title: activeVodItem.name,
-                    hlsUrl: `/api/tv-proxy?url=${encodeURIComponent(directTarget)}`,
+                    hlsUrl: directPrefProxy,
+                    fallbackHlsUrl:
+                      directPrefProxy !== directRelProxy ? directRelProxy : undefined,
                     audioNames: [`Русский (iEdem VIP • ${iedemQualityLabel})`],
                   };
                 });
@@ -9967,7 +10205,12 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
           });
           if (userSelectedFlTorrentIdRef.current) {
             earlyFlParams.set('id', String(userSelectedFlTorrentIdRef.current));
-            earlyFlParams.set('strictId', '1');
+            if (!isReusedSeriesPackTorrentRef.current) {
+              earlyFlParams.set('strictId', '1');
+            }
+          }
+          if (savedSeriesSrc.preferredMaxQ) {
+            earlyFlParams.set('maxQ', savedSeriesSrc.preferredMaxQ);
           }
           fetch(buildFileListApiUrl(`/api/filelist/resolve?${earlyFlParams.toString()}`))
             .then((r) => (r.ok ? r.json() : null))
@@ -10033,160 +10276,156 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
           let origName = '';
           let kpResolvedCountry = '';
           try {
-            const kpSearchRes = await fetch(
-              `https://kinopoiskapiunofficial.tech/api/v2.1/films/search-by-keyword?keyword=${encodeURIComponent(
-                searchCleanTitle
-              )}&page=1`,
-              {
-                headers: {
-                  'X-API-KEY': '8c8e1a50-6322-4135-8875-5d40a5420d86',
-                },
+            let matchedFilmYear: string | number | undefined;
+            if (!foundKpId) {
+              const kpSearchRes = await fetch(
+                `https://kinopoiskapiunofficial.tech/api/v2.1/films/search-by-keyword?keyword=${encodeURIComponent(
+                  searchCleanTitle
+                )}&page=1`,
+                {
+                  headers: {
+                    'X-API-KEY': '8c8e1a50-6322-4135-8875-5d40a5420d86',
+                  },
+                }
+              );
+              const searchData = kpSearchRes.ok ? await kpSearchRes.json() : null;
+              if (!cancelled && Array.isArray(searchData?.films) && searchData.films.length > 0) {
+                const normF = (s?: string) =>
+                  String(s || '')
+                    .toLowerCase()
+                    .replace(/ё/g, 'е')
+                    .replace(/[^\p{L}\p{N}]+/gu, '');
+                const wantSeries = activeVodItem.type === 'series';
+                const isSeriesFilm = (f: any) =>
+                  f?.type === 'TV_SERIES' ||
+                  f?.type === 'MINI_SERIES' ||
+                  f?.type === 'TV_SHOW';
+                const matchesYr = (fy: any) => {
+                  if (!fy || fy === 'null') return false;
+                  if (!targetYear) return true;
+                  const py = Number(String(fy).slice(0, 4));
+                  const ty = Number(targetYear);
+                  return Number.isFinite(py) && Number.isFinite(ty) ? Math.abs(py - ty) <= 1 : true;
+                };
+                const matchedFilm =
+                  searchData.films.find(
+                    (f: any) =>
+                      normF(f.nameRu) === normCleanTitle &&
+                      isSeriesFilm(f) === wantSeries &&
+                      matchesYr(f.year)
+                  ) ||
+                  searchData.films.find(
+                    (f: any) =>
+                      normF(f.nameRu) === normCleanTitle &&
+                      isSeriesFilm(f) === wantSeries &&
+                      (!f.year || f.year === 'null')
+                  ) ||
+                  searchData.films.find(
+                    (f: any) =>
+                      normF(f.nameRu) === normCleanTitle &&
+                      isSeriesFilm(f) === wantSeries
+                  );
+                if (matchedFilm?.filmId) {
+                  foundKpId = String(matchedFilm.filmId);
+                  matchedFilmYear = matchedFilm.year;
+                  if (typeof matchedFilm.nameEn === 'string' && matchedFilm.nameEn.trim()) {
+                    origName = matchedFilm.nameEn.trim();
+                  }
+                }
               }
-            );
-            const searchData = kpSearchRes.ok ? await kpSearchRes.json() : null;
-            if (!cancelled && Array.isArray(searchData?.films) && searchData.films.length > 0) {
-              const normF = (s?: string) =>
-                String(s || '')
-                  .toLowerCase()
-                  .replace(/ё/g, 'е')
-                  .replace(/[^\p{L}\p{N}]+/gu, '');
-              const wantSeries = activeVodItem.type === 'series';
-              const isSeriesFilm = (f: any) =>
-                f?.type === 'TV_SERIES' ||
-                f?.type === 'MINI_SERIES' ||
-                f?.type === 'TV_SHOW';
-              const matchesYr = (fy: any) => {
-                if (!fy || fy === 'null') return false;
-                if (!targetYear) return true;
-                const py = Number(String(fy).slice(0, 4));
-                const ty = Number(targetYear);
-                return Number.isFinite(py) && Number.isFinite(ty) ? Math.abs(py - ty) <= 1 : true;
-              };
-              const matchedFilm =
-                searchData.films.find(
-                  (f: any) =>
-                    normF(f.nameRu) === normCleanTitle &&
-                    isSeriesFilm(f) === wantSeries &&
-                    matchesYr(f.year)
-                ) ||
-                searchData.films.find(
-                  (f: any) =>
-                    normF(f.nameRu) === normCleanTitle &&
-                    isSeriesFilm(f) === wantSeries &&
-                    (!f.year || f.year === "null")
-                ) ||
-                searchData.films.find(
-                  (f: any) =>
-                    normF(f.nameRu) === normCleanTitle &&
-                    isSeriesFilm(f) === wantSeries
-                ) ||
-                searchData.films.find(
-                  (f: any) =>
-                    normF(f.nameRu) === normCleanTitle &&
-                    matchesYr(f.year)
-                ) ||
-                searchData.films.find(
-                  (f: any) =>
-                    normF(f.nameRu) === normCleanTitle &&
-                    (!f.year || f.year === "null")
-                );
-              if (matchedFilm?.filmId) {
-                foundKpId = String(matchedFilm.filmId);
-                if (typeof matchedFilm.nameEn === 'string' && matchedFilm.nameEn.trim()) {
-                  origName = matchedFilm.nameEn.trim();
+            }
+            if (!cancelled && foundKpId) {
+              const kpDetailRes = await fetch(
+                `https://kinopoiskapiunofficial.tech/api/v2.2/films/${foundKpId}`,
+                {
+                  headers: {
+                    'X-API-KEY': '8c8e1a50-6322-4135-8875-5d40a5420d86',
+                  },
                 }
-                const kpDetailRes = await fetch(
-                  `https://kinopoiskapiunofficial.tech/api/v2.2/films/${foundKpId}`,
-                  {
-                    headers: {
-                      'X-API-KEY': '8c8e1a50-6322-4135-8875-5d40a5420d86',
-                    },
-                  }
-                );
-                const kpData = kpDetailRes.ok ? await kpDetailRes.json() : null;
-                if (!cancelled && kpData) {
-                  if (typeof kpData.imdbId === 'string' && kpData.imdbId.startsWith('tt')) {
-                    resolvedImdb = kpData.imdbId.trim();
-                  }
-                  if (typeof kpData.nameOriginal === 'string' && kpData.nameOriginal.trim()) {
-                    origName = kpData.nameOriginal.trim();
-                  } else if (typeof kpData.nameEn === 'string' && kpData.nameEn.trim()) {
-                    origName = kpData.nameEn.trim();
-                  }
-                  const kpYearStr =
-                    kpData.year && String(kpData.year) !== 'null'
-                      ? String(kpData.year).slice(0, 4)
-                      : matchedFilm.year && String(matchedFilm.year) !== 'null'
-                        ? String(matchedFilm.year).slice(0, 4)
-                        : undefined;
-                  const countriesStr = Array.isArray(kpData.countries)
-                    ? kpData.countries
-                      .map((c: { country: string }) => c.country)
-                      .filter(Boolean)
-                      .join(', ')
-                    : undefined;
-                  if (countriesStr) {
-                    kpResolvedCountry = countriesStr;
-                  }
-                  const genresArr = Array.isArray(kpData.genres)
-                    ? kpData.genres
-                      .map((g: { genre: string }) => g.genre)
-                      .filter(Boolean)
-                    : undefined;
-                  const ageStr = kpData.ratingAgeLimits
-                    ? `${String(kpData.ratingAgeLimits).replace(/^age/i, '')}+`
-                    : undefined;
-                  const runtimeStr = kpData.filmLength
-                    ? `${kpData.filmLength} min`
-                    : undefined;
-                  setDetailedMeta((prev) => {
-                    const base = prev || { ...sanitizedVodItem };
-                    const hasTechnicalTorrentDesc = /Kinozal VIP|сидов|semințe|WEB-DL|WEBRip/i.test(
-                      String(base.description || "")
-                    );
-                    return {
-                      ...base,
-                      kpId: foundKpId,
-                      imdbId:
-                        resolvedImdb ||
-                        (base.id.startsWith("tt") ? base.id : undefined),
-                      nameOriginal: origName || undefined,
-                      releaseInfo: kpYearStr || base.releaseInfo,
-                      year: kpYearStr || base.year,
-                      poster:
-                        kpData.posterUrl ||
-                        kpData.posterUrlPreview ||
-                        base.poster,
-                      description:
-                        hasTechnicalTorrentDesc
-                          ? kpData.description ||
-                          kpData.shortDescription ||
-                          base.description
-                          : base.description ||
-                          kpData.description ||
-                          kpData.shortDescription,
-                      slogan: kpData.slogan || base.slogan,
-                      ratingKinopoisk: kpData.ratingKinopoisk
-                        ? String(kpData.ratingKinopoisk)
-                        : base.ratingKinopoisk,
-                      imdbRating: kpData.ratingImdb
-                        ? String(kpData.ratingImdb)
-                        : base.imdbRating,
-                      country:
-                        countriesStr ||
-                        base.country ||
-                        (origName ? undefined : "Россия"),
-                      genres: genresArr?.length ? genresArr : base.genres,
-                      ageRating: ageStr || base.ageRating,
-                      runtime: runtimeStr || base.runtime,
-                      background:
-                        kpData.coverUrl ||
-                        kpData.posterUrl ||
-                        kpData.posterUrlPreview ||
-                        base.poster,
-                    };
-                  });
+              );
+              const kpData = kpDetailRes.ok ? await kpDetailRes.json() : null;
+              if (!cancelled && kpData) {
+                if (typeof kpData.imdbId === 'string' && kpData.imdbId.startsWith('tt')) {
+                  resolvedImdb = kpData.imdbId.trim();
                 }
+                if (typeof kpData.nameOriginal === 'string' && kpData.nameOriginal.trim()) {
+                  origName = kpData.nameOriginal.trim();
+                } else if (typeof kpData.nameEn === 'string' && kpData.nameEn.trim()) {
+                  origName = kpData.nameEn.trim();
+                }
+                const kpYearStr =
+                  kpData.year && String(kpData.year) !== 'null'
+                    ? String(kpData.year).slice(0, 4)
+                    : matchedFilmYear && String(matchedFilmYear) !== 'null'
+                      ? String(matchedFilmYear).slice(0, 4)
+                      : undefined;
+                const countriesStr = Array.isArray(kpData.countries)
+                  ? kpData.countries
+                    .map((c: { country: string }) => c.country)
+                    .filter(Boolean)
+                    .join(', ')
+                  : undefined;
+                if (countriesStr) {
+                  kpResolvedCountry = countriesStr;
+                }
+                const genresArr = Array.isArray(kpData.genres)
+                  ? kpData.genres
+                    .map((g: { genre: string }) => g.genre)
+                    .filter(Boolean)
+                  : undefined;
+                const ageStr = kpData.ratingAgeLimits
+                  ? `${String(kpData.ratingAgeLimits).replace(/^age/i, '')}+`
+                  : undefined;
+                const runtimeStr = kpData.filmLength
+                  ? `${kpData.filmLength} min`
+                  : undefined;
+                setDetailedMeta((prev) => {
+                  const base = prev || { ...sanitizedVodItem };
+                  const hasTechnicalTorrentDesc = /Kinozal VIP|сидов|semințe|WEB-DL|WEBRip/i.test(
+                    String(base.description || '')
+                  );
+                  return {
+                    ...base,
+                    kpId: foundKpId,
+                    imdbId:
+                      resolvedImdb ||
+                      (base.id.startsWith('tt') ? base.id : undefined),
+                    nameOriginal: origName || undefined,
+                    releaseInfo: kpYearStr || base.releaseInfo,
+                    year: kpYearStr || base.year,
+                    poster:
+                      kpData.posterUrl ||
+                      kpData.posterUrlPreview ||
+                      base.poster,
+                    description:
+                      hasTechnicalTorrentDesc
+                        ? kpData.description ||
+                        kpData.shortDescription ||
+                        base.description
+                        : base.description ||
+                        kpData.description ||
+                        kpData.shortDescription,
+                    slogan: kpData.slogan || base.slogan,
+                    ratingKinopoisk: kpData.ratingKinopoisk
+                      ? String(kpData.ratingKinopoisk)
+                      : base.ratingKinopoisk,
+                    imdbRating: kpData.ratingImdb
+                      ? String(kpData.ratingImdb)
+                      : base.imdbRating,
+                    country:
+                      countriesStr ||
+                      base.country ||
+                      (origName ? undefined : 'Россия'),
+                    genres: genresArr?.length ? genresArr : base.genres,
+                    ageRating: ageStr || base.ageRating,
+                    runtime: runtimeStr || base.runtime,
+                    background:
+                      kpData.coverUrl ||
+                      kpData.posterUrl ||
+                      kpData.posterUrlPreview ||
+                      base.poster,
+                  };
+                });
               }
             }
           } catch {
@@ -10369,9 +10608,6 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
               })
               .catch(() => {
                 iedemVkFinished = true;
-                if (!cancelled && !isMatchingIedemCardSeason) {
-                  setIsDirectStreamLoading(false);
-                }
                 if (
                   !cancelled &&
                   isRuTvShowIedem &&
@@ -10381,6 +10617,12 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                   userSelectedFlTorrentIdRef.current === null
                 ) {
                   setActiveServer('filelist_torrent');
+                }
+              })
+              .finally(() => {
+                iedemVkFinished = true;
+                if (!cancelled && !isMatchingIedemCardSeason) {
+                  setIsDirectStreamLoading(false);
                 }
               });
           } else {
@@ -10407,6 +10649,12 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                 : {}),
               ru: isForeignIedemItem ? '0' : '1',
             });
+            if (savedSeriesSrc.preferredMaxQ) {
+              flParams.set('maxQ', savedSeriesSrc.preferredMaxQ);
+            }
+            if (userSelectedFlTorrentIdRef.current) {
+              flParams.set('id', String(userSelectedFlTorrentIdRef.current));
+            }
             fetch(buildFileListApiUrl(`/api/filelist/resolve?${flParams.toString()}`))
               .then((r) => (r.ok ? r.json() : null))
               .then((rawFlData: ResolvedFileListStream | null) => {
@@ -10552,6 +10800,7 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                 : {
                   ...prev,
                   ...d.meta,
+                  id: prev?.id || sanitizedVodItem.id,
                   imdbId: imdb,
                   kpId: kp || prev?.kpId,
                 }
@@ -10743,11 +10992,22 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
         )
           .then((r) => (r.ok ? r.json() : null))
           .then((searchRes) => {
-            const firstMatch = searchRes?.metas?.[0];
-            const foundTt =
-              firstMatch?.id && String(firstMatch.id).startsWith('tt')
-                ? String(firstMatch.id)
-                : '';
+            const candidateMetas = Array.isArray(searchRes?.metas)
+              ? (searchRes.metas as Array<{
+                  id?: string;
+                  name?: string;
+                  releaseInfo?: string;
+                  year?: string | number;
+                }>)
+              : [];
+            const queryYear = activeVodItem.releaseInfo || activeVodItem.year;
+            const firstMatch = candidateMetas.find(
+              (m) =>
+                m?.id &&
+                String(m.id).startsWith('tt') &&
+                isCinemetaTitleMatch(cleanName, m.name || '', queryYear, m.releaseInfo || m.year)
+            );
+            const foundTt = firstMatch?.id ? String(firstMatch.id) : '';
             if (!cancelled && foundTt) {
               setDetailedMeta((prev) =>
                 prev ? { ...prev, imdbId: prev.imdbId || foundTt } : prev
@@ -10761,6 +11021,7 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                     setDetailedMeta((prev) => ({
                       ...prev,
                       ...d.meta,
+                      id: prev?.id || sanitizedVodItem.id,
                       imdbId: foundTt,
                     }));
                   }
@@ -10974,6 +11235,7 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                     setDetailedMeta((prev) => ({
                       ...prev,
                       ...d.meta,
+                      id: prev?.id || sanitizedVodItem.id,
                       name:
                         !isForeignVod || uiLang === 'ru'
                           ? kpData.nameRu || prev?.name || d.meta.name
@@ -11118,6 +11380,9 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                     'id',
                     String(userSelectedFlTorrentIdRef.current)
                   );
+                }
+                if (savedSeriesSrc.preferredMaxQ) {
+                  extraFlParams.set('maxQ', savedSeriesSrc.preferredMaxQ);
                 }
                 fetch(buildFileListApiUrl(`/api/filelist/resolve?${extraFlParams.toString()}`))
                   .then((r) => (r.ok ? r.json() : null))
@@ -11425,6 +11690,7 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
         if (!cancelled) setIsDirectStreamLoading(false);
       });
 
+    let deferredFlTimer: number | null = null;
     // Resolve Kinozal (for Russian VOD) + FileList.io Live Torrents in parallel (Only on Local Home Server)
     if (isLocalHomeServer()) {
       const isRuVod = !isRoVod && (!isForeignVod || isRussianVodItem(activeVodItem));
@@ -11455,80 +11721,110 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
           syncPreferredVodServer();
         }
       } else {
-        setIsFileListStreamLoading(true);
-        const cleanFlQuery =
-          activeVodItem.type === 'series'
-            ? rawFlQuery
-              .replace(/\s*\([^)]*\)\s*/gi, ' ')
-              .replace(/•.*$/g, ' ')
-              .replace(/\bS\d{1,2}[.\s_-]*E\d{1,2}\b/gi, ' ')
-              .replace(/[.\s-]*Сезон\s*\d+\.?/gi, ' ')
-              .replace(/\s{2,}/g, ' ')
-              .trim() || rawFlQuery
-            : rawFlQuery;
-        const flParams = new URLSearchParams({
-          type: activeVodItem.type,
-          ...(activeVodItem.type === 'series'
-            ? { s: String(selectedSeason), e: String(selectedEpisode) }
-            : {}),
-          q: cleanFlQuery,
-          ru: isRuVod ? '1' : '0',
-        });
-        if (userSelectedFlTorrentIdRef.current) {
-          flParams.set('id', String(userSelectedFlTorrentIdRef.current));
-          flParams.set('strictId', '1');
-        } else if (
-          activeVodItem.flTorrentId &&
-          activeVodItem.type !== 'series'
-        ) {
-          flParams.set('id', String(activeVodItem.flTorrentId));
-        }
-        if (imdb) {
-          flParams.set('imdb', imdb);
-        }
-        if (kp) {
-          flParams.set('kp', String(kp));
-        }
-
-        fetch(buildFileListApiUrl(`/api/filelist/resolve?${flParams.toString()}`))
-          .then((r) => (r.ok ? r.json() : { ok: false }))
-          .then((rawFlData: ResolvedFileListStream) => {
-            const flData = normalizeFileListResolveData(rawFlData);
-            if (cancelled) return;
+        const startFileListResolve = () => {
+          if (cancelled) return;
+          // Curated VK Russian TV shows (Кстати, Звёзды, Большое шоу, etc.) play natively on VK Direct;
+          // skip the 6s Kinozal/FileList/Torrentio scrape completely once VK Direct has already resolved!
+          if (
+            isRuTvShow &&
+            directIsVk &&
+            !activeVodItem.flTorrentId &&
+            !userSelectedFlTorrentIdRef.current
+          ) {
             flFinished = true;
-            flResolvedOk = Boolean(flData?.ok);
-            setResolvedFileListStream((prev) => {
-              if (
-                userSelectedFlTorrentIdRef.current &&
-                prev?.ok &&
-                prev.torrentId === userSelectedFlTorrentIdRef.current &&
-                flData?.torrentId !== userSelectedFlTorrentIdRef.current
-              ) {
-                return prev;
-              }
-              return !flData?.ok && prev?.ok && prev.streamUrl ? prev : flData;
-            });
-            if (userSelectedFlTorrentIdRef.current !== null && flData?.ok) {
-              setActiveServer('filelist_torrent');
-            } else {
-              syncPreferredVodServer();
+            setIsFileListStreamLoading(false);
+            return;
+          }
+          setIsFileListStreamLoading(true);
+          const cleanFlQuery =
+            activeVodItem.type === 'series'
+              ? rawFlQuery
+                .replace(/\s*\([^)]*\)\s*/gi, ' ')
+                .replace(/•.*$/g, ' ')
+                .replace(/\bS\d{1,2}[.\s_-]*E\d{1,2}\b/gi, ' ')
+                .replace(/[.\s-]*Сезон\s*\d+\.?/gi, ' ')
+                .replace(/\s{2,}/g, ' ')
+                .trim() || rawFlQuery
+              : rawFlQuery;
+          const flParams = new URLSearchParams({
+            type: activeVodItem.type,
+            ...(activeVodItem.type === 'series'
+              ? { s: String(selectedSeason), e: String(selectedEpisode) }
+              : {}),
+            q: cleanFlQuery,
+            ru: isRuVod ? '1' : '0',
+          });
+          if (userSelectedFlTorrentIdRef.current) {
+            flParams.set('id', String(userSelectedFlTorrentIdRef.current));
+            if (!isReusedSeriesPackTorrentRef.current) {
+              flParams.set('strictId', '1');
             }
-          })
-          .catch(() => {
-            if (!cancelled) {
+          } else if (
+            activeVodItem.flTorrentId &&
+            activeVodItem.type !== 'series'
+          ) {
+            flParams.set('id', String(activeVodItem.flTorrentId));
+          }
+          if (savedSeriesSrc.preferredMaxQ) {
+            flParams.set('maxQ', savedSeriesSrc.preferredMaxQ);
+          }
+          if (imdb) {
+            flParams.set('imdb', imdb);
+          }
+          if (kp) {
+            flParams.set('kp', String(kp));
+          }
+
+          fetch(buildFileListApiUrl(`/api/filelist/resolve?${flParams.toString()}`))
+            .then((r) => (r.ok ? r.json() : { ok: false }))
+            .then((rawFlData: ResolvedFileListStream) => {
+              const flData = normalizeFileListResolveData(rawFlData);
+              if (cancelled) return;
               flFinished = true;
-              flResolvedOk = false;
-              if (!userSelectedFlTorrentIdRef.current) {
-                setResolvedFileListStream({ ok: false });
+              flResolvedOk = Boolean(flData?.ok);
+              setResolvedFileListStream((prev) => {
+                if (
+                  userSelectedFlTorrentIdRef.current &&
+                  prev?.ok &&
+                  prev.torrentId === userSelectedFlTorrentIdRef.current &&
+                  flData?.torrentId !== userSelectedFlTorrentIdRef.current
+                ) {
+                  return prev;
+                }
+                return !flData?.ok && prev?.ok && prev.streamUrl ? prev : flData;
+              });
+              if (userSelectedFlTorrentIdRef.current !== null && flData?.ok) {
+                setActiveServer('filelist_torrent');
+              } else {
                 syncPreferredVodServer();
               }
-            }
-          })
-          .finally(() => {
-            if (!cancelled) {
-              setIsFileListStreamLoading(false);
-            }
-          });
+            })
+            .catch(() => {
+              if (!cancelled) {
+                flFinished = true;
+                flResolvedOk = false;
+                if (!userSelectedFlTorrentIdRef.current) {
+                  setResolvedFileListStream({ ok: false });
+                  syncPreferredVodServer();
+                }
+              }
+            })
+            .finally(() => {
+              if (!cancelled) {
+                setIsFileListStreamLoading(false);
+              }
+            });
+        };
+
+        if (
+          isRuTvShow &&
+          !activeVodItem.flTorrentId &&
+          !userSelectedFlTorrentIdRef.current
+        ) {
+          deferredFlTimer = window.setTimeout(startFileListResolve, 2500);
+        } else {
+          startFileListResolve();
+        }
       }
     } else if (isLocalBridgeProbePending()) {
       setIsFileListStreamLoading(true);
@@ -11558,6 +11854,9 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
 
     return () => {
       cancelled = true;
+      if (deferredFlTimer !== null) {
+        window.clearTimeout(deferredFlTimer);
+      }
     };
   }, [
     activeVodItem,
@@ -11926,11 +12225,41 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
     uiLang,
   ]);
 
+  const flManualSelectSeqRef = useRef<number>(0);
+
   const handleSelectFileListTorrent = useCallback(
-    (torrentId: number, fileIdx?: number, autoPlay = true) => {
+    (torrentId: number, fileIdx?: number, autoPlay = true, isUserChoice = true) => {
       if (!activeVodItem) return;
+      const reqSeq = ++flManualSelectSeqRef.current;
+      const reqVodId = activeVodItem.id;
+      const reqVodType = activeVodItem.type;
+      const reqSeason = selectedSeason;
+      const reqEpisode = selectedEpisode;
       userManuallySelectedServerRef.current = true;
       userSelectedFlTorrentIdRef.current = torrentId;
+      isReusedSeriesPackTorrentRef.current = false;
+      if (isUserChoice && activeVodItem.type === 'series') {
+        const knownTor =
+          resolvedFileListStream?.torrents?.find((t) => t.id === torrentId) ||
+          (resolvedFileListStream?.selectedTorrent?.id === torrentId
+            ? resolvedFileListStream.selectedTorrent
+            : undefined);
+        const relTitle = knownTor?.releaseTitle || knownTor?.name || '';
+        const qTier = inferVodQualityTier(knownTor?.quality, relTitle);
+        saveSeriesPreferredSource(
+          activeVodItem,
+          {
+            server: 'filelist_torrent',
+            preferQuality: qTier,
+            torrentId,
+            season: selectedSeason,
+            isSeasonPack: isSeriesSeasonPackRelease(relTitle, selectedSeason),
+            releaseTitle: relTitle || undefined,
+            updatedAt: Date.now(),
+          },
+          detailedMeta
+        );
+      }
       setSelectedAudioTrackIdx(0);
       setResolvedFileListStream((prev) => {
         if (!prev) return prev;
@@ -12003,12 +12332,37 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
         .then((rawFlData: ResolvedFileListStream) => {
           const flData = normalizeFileListResolveData(rawFlData);
           if (
-            userSelectedFlTorrentIdRef.current &&
-            userSelectedFlTorrentIdRef.current !== torrentId
+            flManualSelectSeqRef.current !== reqSeq ||
+            userSelectedFlTorrentIdRef.current !== torrentId ||
+            lastResolvedItemKeyRef.current !== reqVodId ||
+            (reqVodType === 'series' &&
+              (selectedSeasonRef.current !== reqSeason ||
+                selectedEpisodeRef.current !== reqEpisode))
           ) {
             return;
           }
           const selRel = flData?.selectedTorrent?.releaseTitle || '';
+          if (isUserChoice && reqVodType === 'series' && flData?.ok && flData.selectedTorrent) {
+            const qTier = inferVodQualityTier(
+              flData.selectedTorrent.quality,
+              selRel || flData.selectedTorrent.name
+            );
+            saveSeriesPreferredSource(
+              activeVodItem,
+              {
+                server: 'filelist_torrent',
+                preferQuality: qTier,
+                torrentId: flData.torrentId || torrentId,
+                season: reqSeason,
+                isSeasonPack:
+                  (Array.isArray(flData.files) && flData.files.length > 1) ||
+                  isSeriesSeasonPackRelease(selRel || flData.selectedTorrent.name, reqSeason),
+                releaseTitle: selRel || undefined,
+                updatedAt: Date.now(),
+              },
+              detailedMeta
+            );
+          }
           const seMatch = selRel.match(/\bS(\d{1,2})[.\s_-]*E(\d{1,2})\b/i);
           if (seMatch && section === 'torrents') {
             const parsedS = Number(seMatch[1]);
@@ -12035,7 +12389,12 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
         })
         .catch(() => { })
         .finally(() => {
-          setIsFileListStreamLoading(false);
+          if (
+            flManualSelectSeqRef.current === reqSeq &&
+            lastResolvedItemKeyRef.current === reqVodId
+          ) {
+            setIsFileListStreamLoading(false);
+          }
         });
     },
     [
@@ -12221,6 +12580,19 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
         onSelect: () => {
           userManuallySelectedServerRef.current = true;
           userSelectedFlTorrentIdRef.current = null;
+          isReusedSeriesPackTorrentRef.current = false;
+          if (activeVodItem?.type === 'series') {
+            saveSeriesPreferredSource(
+              activeVodItem,
+              {
+                server: 'kinogram_hls',
+                preferQuality: q.height >= 2160 ? '4k' : q.height >= 1080 ? '1080' : '720',
+                season: selectedSeason,
+                updatedAt: Date.now(),
+              },
+              detailedMeta
+            );
+          }
           setActiveServer('kinogram_hls');
           setResolvedDirectStream((prev) =>
             prev
@@ -12295,6 +12667,19 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
           onSelect: () => {
             userManuallySelectedServerRef.current = true;
             userSelectedFlTorrentIdRef.current = null;
+            isReusedSeriesPackTorrentRef.current = false;
+            if (activeVodItem?.type === 'series') {
+              saveSeriesPreferredSource(
+                activeVodItem,
+                {
+                  server: 'kinogram_hls',
+                  preferQuality: dHeight >= 2160 ? '4k' : dHeight >= 1080 ? '1080' : '720',
+                  season: selectedSeason,
+                  updatedAt: Date.now(),
+                },
+                detailedMeta
+              );
+            }
             if (isCurrentVodForeign && directOrigIdx >= 0) {
               setSelectedAudioTrackIdx(directOrigIdx);
             }
@@ -13168,14 +13553,18 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
       }
       const isEpDoneNow =
         Boolean(markWatched) ||
-        (cleanDur > 60 && cleanTime >= cleanDur * EPISODE_WATCHED_PROGRESS_THRESHOLD);
+        hasReachedWatchedPercent(cleanTime, cleanDur, 95);
       const isMovieDoneNow =
         Boolean(markWatched) ||
-        (cleanDur > 60 && cleanTime >= cleanDur * MOVIE_WATCHED_PROGRESS_THRESHOLD);
+        hasReachedWatchedPercent(cleanTime, cleanDur, 95);
       const existingEpProg = existing?.episodeProgressMap?.[epKey];
+      const keepSeriesCreditsWatched =
+        existingEpProg?.isWatched === true &&
+        cleanDur > 60 &&
+        (cleanTime >= cleanDur * 0.9 || cleanDur - cleanTime <= 120);
       const nextEpWatched =
         mergedItem.type === 'series'
-          ? isEpDoneNow
+          ? isEpDoneNow || keepSeriesCreditsWatched
             ? true
             : cleanTime >= 15
               ? false
@@ -13396,7 +13785,7 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
     isMobileChromeHiddenRef.current = false;
     scrollDeltaAccumRef.current = 0;
     lastMainScrollTopRef.current = 0;
-    flushPlaybackOnClose();
+    flushPlaybackOnCloseRef.current();
     setIsMobileChromeHidden(false);
     setIsPlayingVod(false);
     setIsInfoSheetOpen(false);
@@ -13494,6 +13883,8 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
         (isRussianVodItem(detailedMeta || activeVodItem) ? detailedMeta?.name : undefined) ||
         resolveRussianCardDisplayTitle(activeVodItem) ||
         activeVodItem.name,
+      nameOriginal: detailedMeta?.nameOriginal || activeVodItem.nameOriginal,
+      country: detailedMeta?.country || activeVodItem.country,
       type: activeVodItem.type,
       poster: resolveSafeVodPosterUrl({
         ...activeVodItem,
@@ -13512,6 +13903,18 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
       totalCount: relStatus?.totalCount,
       qualityBadge:
         liveVodResolution?.badgeLabel ||
+        (activeServer === 'filelist_torrent'
+          ? resolvedFileListStream?.selectedTorrent?.quality
+          : resolvedDirectStream?.vkQualities?.[0]?.height &&
+              resolvedDirectStream.vkQualities[0].height >= 2160
+            ? '4K UHD'
+            : /2160|4k/i.test(String(resolvedDirectStream?.sourcePath || ''))
+              ? '4K UHD'
+              : /1080|rutube|iedem/i.test(String(resolvedDirectStream?.sourcePath || ''))
+                ? '1080p FHD'
+                : /720/i.test(String(resolvedDirectStream?.sourcePath || ''))
+                  ? '720p HD'
+                  : undefined) ||
         resolvedFileListStream?.selectedTorrent?.quality ||
         undefined,
       activeServer,
@@ -13525,7 +13928,13 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
     };
   }, [
     activeVodItem,
+    detailedMeta?.imdbId,
+    detailedMeta?.kpId,
+    detailedMeta?.name,
+    detailedMeta?.nameOriginal,
+    detailedMeta?.country,
     detailedMeta?.poster,
+    detailedMeta?.background,
     detailedMeta?.releaseInfo,
     seasonsMap,
     selectedSeason,
@@ -13534,6 +13943,8 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
     watchProgressMap,
     availableSeasons,
     resolvedFileListStream,
+    resolvedDirectStream?.sourcePath,
+    resolvedDirectStream?.vkQualities,
     activeServer,
     liveVodResolution?.badgeLabel,
     prevEpisodeInfo,
@@ -13560,6 +13971,11 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
       epgEnd: epg?.now?.stop || undefined,
       epgNext: epg?.next?.title || undefined,
       epgNextStart: epg?.next?.start || undefined,
+      qualityBadge: inferLiveTvQualityBadge(
+        currentTvChannel.resolution,
+        currentTvChannel.resolutionHeight,
+        currentTvChannel.name
+      ),
     };
   }, [currentTvChannel, epgRevision]);
 
@@ -13593,6 +14009,12 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
       artwork,
       artistAvatarUrl,
       paused: playerStatus === 'paused',
+      qualityBadge:
+        currentStation.bitrate && currentStation.bitrate > 0
+          ? `${currentStation.codec ? `${String(currentStation.codec).toUpperCase()} · ` : ''}${currentStation.bitrate} kbps`
+          : currentStation.codec
+            ? String(currentStation.codec).toUpperCase()
+            : undefined,
     };
   }, [
     currentStation,
@@ -13642,8 +14064,11 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
         }
         const typedItem = item as unknown as CinemetaItem;
         handleOpenVod(typedItem, autoPlay !== false, season, episode);
-        if (typeof startSec === 'number' && startSec > 5) {
+        if (typeof startSec === 'number' && startSec >= 0) {
           setResumeStartSeconds(startSec);
+          if (startSec <= 5) {
+            setPendingResumePromptSec(null);
+          }
         }
       },
       onSelectEpisode: (seasonNum, epNum) => {
@@ -13692,6 +14117,10 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
       },
       onNextEpisode: () => {
         if (!nextEpisodeInfo) return;
+        if (isPlayingVodRef.current) {
+          flushPlaybackOnCloseRef.current();
+        }
+        lastPlaybackTimeRef.current = null;
         userSelectedFlTorrentIdRef.current = null;
         if (nextEpisodeInfo.season !== selectedSeason) {
           setSelectedSeason(nextEpisodeInfo.season);
@@ -13702,6 +14131,10 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
       },
       onPrevEpisode: () => {
         if (!prevEpisodeInfo) return;
+        if (isPlayingVodRef.current) {
+          flushPlaybackOnCloseRef.current();
+        }
+        lastPlaybackTimeRef.current = null;
         userSelectedFlTorrentIdRef.current = null;
         if (prevEpisodeInfo.season !== selectedSeason) {
           setSelectedSeason(prevEpisodeInfo.season);
@@ -13713,7 +14146,15 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
       onSelectServer: (srvId) => {
         if (srvId === 'filelist_torrent' || srvId === 'kinogram_hls') {
           userManuallySelectedServerRef.current = true;
-          const curPos = Math.floor(lastPlaybackTimeRef.current?.cur || resumeStartSeconds || 0);
+          const curPos = activeVodItem
+            ? resolveSameEpisodePlaybackCurSec(lastPlaybackTimeRef.current, {
+                vodId: activeVodItem.id,
+                type: activeVodItem.type,
+                season: selectedSeason,
+                episode: selectedEpisode,
+                fallbackStartSec: resumeStartSeconds,
+              })
+            : 0;
           if (curPos > 5) setResumeStartSeconds(curPos);
           setActiveServer(srvId);
         }
@@ -13804,6 +14245,19 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
   });
 
   // Real-time Cross-Device Playback Heartbeat & Watch Progress Tracking while a video is playing on this device
+  const isPlayableNativeVod = Boolean(
+    (activeServer === 'filelist_torrent' &&
+      resolvedFileListStream?.ok &&
+      resolvedFileListStream.streamUrl) ||
+      matchedOfflineVodItem ||
+      (resolvedDirectStream?.ok &&
+        (resolvedDirectStream.dashUrl ||
+          resolvedDirectStream.hlsUrl ||
+          resolvedDirectStream.proxyHlsUrl))
+  );
+  const isPlayableNativeVodRef = useRef<boolean>(false);
+  isPlayableNativeVodRef.current = isPlayableNativeVod;
+
   useEffect(() => {
     if (!isPlayingVod || !activeVodItem) return;
     if (activeVodItem.isAdultKlubnichka || activeVodItem.id.startsWith('klub_')) return;
@@ -13811,24 +14265,15 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
     const curDevName = detectCurrentDeviceName();
     const curDevId = getOrCreateCurrentDeviceId();
 
-    const isNativeHls = (activeServer === 'filelist_torrent' && resolvedFileListStream?.ok && resolvedFileListStream.streamUrl) ||
-      Boolean(matchedOfflineVodItem) ||
-      Boolean(
-        resolvedDirectStream?.ok &&
-        (resolvedDirectStream.dashUrl ||
-          resolvedDirectStream.hlsUrl ||
-          resolvedDirectStream.proxyHlsUrl)
-      );
-
     // Ensure watch progress entry exists ONLY once a playable stream is actually resolved (never pollute progress while stuck on loader)
     const initialSec = Math.max(5, Math.floor(resumeStartSeconds || 0));
     const estimatedDur = activeVodItem.type === 'series' ? 2700 : 5400;
-    if (isNativeHls && !findWatchProgressEntry(watchProgressMapRef.current, activeVodItem)) {
+    if (isPlayableNativeVodRef.current && !findWatchProgressEntry(watchProgressMapRef.current, activeVodItem)) {
       updateWatchProgress(activeVodItem, selectedSeason, selectedEpisode, initialSec, estimatedDur);
     }
 
     const markPlayingState = (playing: boolean, fromHeartbeat = false) => {
-      if (!isNativeHls) {
+      if (!isPlayableNativeVodRef.current) {
         return;
       }
       const latestMap = watchProgressMapRef.current;
@@ -13887,11 +14332,13 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
       };
       let nextMovieIsWatched = cur.isWatched;
       if (effCurTime > 1) {
-        const isDoneNow =
-          activeVodItem.type === 'series'
-            ? effDur > 60 && effCurTime >= effDur * EPISODE_WATCHED_PROGRESS_THRESHOLD
-            : effDur > 60 && effCurTime >= effDur * MOVIE_WATCHED_PROGRESS_THRESHOLD;
-        const nextEpWatched = isDoneNow
+        const isDoneNow = hasReachedWatchedPercent(effCurTime, effDur, 95);
+        const keepSeriesCreditsWatched =
+          activeVodItem.type === 'series' &&
+          existingLiveEp?.isWatched === true &&
+          effDur > 60 &&
+          (effCurTime >= effDur * 0.9 || effDur - effCurTime <= 120);
+        const nextEpWatched = isDoneNow || keepSeriesCreditsWatched
           ? true
           : activeVodItem.type !== 'series' && cur.isWatched === true && effCurTime >= effDur * 0.85
             ? true
@@ -13959,7 +14406,7 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
     markPlayingState(true, false);
     const hb = window.setInterval(() => {
       markPlayingState(true, true);
-    }, 30000);
+    }, 75_000);
 
     const handlePageUnload = () => {
       markPlayingState(false, false);
@@ -13973,7 +14420,7 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
       window.removeEventListener('pagehide', handlePageUnload);
       markPlayingState(false, false);
     };
-  }, [isPlayingVod, activeVodItem?.id, activeProfileId]);
+  }, [isPlayingVod, activeVodItem?.id, activeProfileId, isPlayableNativeVod]);
 
   // Auto-hide resume prompt after 6 seconds of active video playback so it never clutters the video screen
   useEffect(() => {
@@ -18017,6 +18464,106 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                       }}
                       className="flex items-center gap-2 shrink-0 pointer-events-auto group-[.invisible]/vodtopbar:pointer-events-none"
                     >
+                      {/* Feature #6: 1-Tap "Pe TV" Handoff on Phone / iPad / Laptop (hidden on Smart TVs & 18+) */}
+                      {!isHardwareTvDevice() &&
+                        !activeVodItem.isAdultKlubnichka &&
+                        !activeVodItem.id.startsWith('yt_') && (
+                          <button
+                            type="button"
+                            data-vod-handoff-tv-btn="true"
+                            onClick={async (e) => {
+                              e.stopPropagation();
+                              try {
+                                const profId = activeProfileIdRef.current || activeProfileId || 'p1';
+                                const myId = getOrCreateCurrentDeviceId();
+                                const snap = await fetchRemoteDevicesSnapshot(profId);
+                                const tv = findHandoffTargetTvDevice(snap.devices, myId);
+                                if (!tv) {
+                                  window.dispatchEvent(
+                                    new CustomEvent('aether:vod-toast', {
+                                      detail: { message: 'LG Smart TV nu este deschis acum' },
+                                    })
+                                  );
+                                  return;
+                                }
+                                const curSec = Math.max(
+                                  0,
+                                  Math.floor(
+                                    resolveSameEpisodePlaybackCurSec(
+                                      lastPlaybackTimeRef.current,
+                                      {
+                                        vodId: activeVodItem.id,
+                                        type: activeVodItem.type,
+                                        season: selectedSeason,
+                                        episode: selectedEpisode,
+                                        fallbackStartSec: resumeStartSeconds,
+                                      }
+                                    )
+                                  )
+                                );
+                                const res = await sendRemoteCommand({
+                                  profileId: profId,
+                                  targetDeviceId: tv.deviceId,
+                                  fromDeviceName: detectCurrentDeviceName(),
+                                  type: 'open_vod',
+                                  payload: {
+                                    item: {
+                                      id: activeVodItem.id,
+                                      imdbId: activeVodItem.imdbId || detailedMeta?.imdb_id,
+                                      kpId: activeVodItem.kpId,
+                                      iedemFid: activeVodItem.iedemFid,
+                                      name: detailedMeta?.name || activeVodItem.name,
+                                      nameOriginal: activeVodItem.nameOriginal,
+                                      country: activeVodItem.country,
+                                      type: activeVodItem.type,
+                                      poster: detailedMeta?.poster || activeVodItem.poster,
+                                      background:
+                                        detailedMeta?.background ||
+                                        activeVodItem.background ||
+                                        detailedMeta?.poster ||
+                                        activeVodItem.poster,
+                                      year: detailedMeta?.year || activeVodItem.year,
+                                    },
+                                    season: activeVodItem.type === 'series' ? selectedSeason : undefined,
+                                    episode: activeVodItem.type === 'series' ? selectedEpisode : undefined,
+                                    startSec: curSec,
+                                    autoPlay: true,
+                                  },
+                                });
+                                if (res.ok) {
+                                  window.dispatchEvent(
+                                    new CustomEvent('aether:vod-toast', {
+                                      detail: { message: `Continuă pe ${tv.deviceName}` },
+                                    })
+                                  );
+                                  window.setTimeout(() => {
+                                    handleCloseVodPlayerBack();
+                                  }, 450);
+                                } else {
+                                  window.dispatchEvent(
+                                    new CustomEvent('aether:vod-toast', {
+                                      detail: { message: `Nu am putut trimite pe ${tv.deviceName}` },
+                                    })
+                                  );
+                                }
+                              } catch {
+                                window.dispatchEvent(
+                                  new CustomEvent('aether:vod-toast', {
+                                    detail: { message: 'Nu am găsit TV-ul în rețea' },
+                                  })
+                                );
+                              }
+                            }}
+                            title="Continuă redarea pe LG Smart TV exact din acest moment"
+                            className={`${isMobilePhone
+                              ? 'min-h-[44px] px-3.5 text-xs gap-1.5'
+                              : 'h-9 sm:h-10 px-3.5 text-xs sm:text-[13px] gap-1.5'
+                              } rounded-full apple-vod-liquid-dock active:scale-95 text-[#E2BE74] hover:text-white border border-[#E2BE74]/35 font-semibold tracking-[-0.01em] inline-flex items-center transition-all shrink-0 cursor-pointer touch-manipulation select-none`}
+                          >
+                            <Tv className="w-3.5 h-3.5 shrink-0" />
+                            <span>{tr('Pe TV', 'On TV', 'На ТВ')}</span>
+                          </button>
+                        )}
                       {/* Only show Audio & Source Sheet button in Top Bar when using an external iframe server */}
                       {!activeVodItem.id.startsWith('yt_') &&
                         activeServer !== 'kinogram_hls' &&
@@ -18297,10 +18844,15 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                           }
                           externalQualityOptions={flQualityOptions}
                           onStreamError={() => {
-                            const curPos = Math.floor(
-                              lastPlaybackTimeRef.current?.cur ||
-                                resumeStartSeconds ||
-                                0
+                            const curPos = resolveSameEpisodePlaybackCurSec(
+                              lastPlaybackTimeRef.current,
+                              {
+                                vodId: activeVodItem.id,
+                                type: activeVodItem.type,
+                                season: selectedSeason,
+                                episode: selectedEpisode,
+                                fallbackStartSec: resumeStartSeconds,
+                              }
                             );
                             if (curPos > 5) {
                               setResumeStartSeconds(curPos);
@@ -18330,7 +18882,8 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                               handleSelectFileListTorrent(
                                 decision.torrentId,
                                 undefined,
-                                true
+                                true,
+                                false
                               );
                             } else if (decision.action === 'fallback_direct') {
                               userManuallySelectedServerRef.current = true;
@@ -18363,6 +18916,7 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                                 : undefined)
                               : prevEpisodeInfo
                                 ? () => {
+                                  lastPlaybackTimeRef.current = null;
                                   userSelectedFlTorrentIdRef.current = null;
                                   if (prevEpisodeInfo.season !== selectedSeason) {
                                     setSelectedSeason(prevEpisodeInfo.season);
@@ -18384,6 +18938,7 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                                 : undefined)
                               : (nextEpisodeInfo
                                 ? () => {
+                                  lastPlaybackTimeRef.current = null;
                                   userSelectedFlTorrentIdRef.current = null;
                                   if (nextEpisodeInfo.season !== selectedSeason) {
                                     setSelectedSeason(nextEpisodeInfo.season);
@@ -18436,7 +18991,15 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                             });
                           }}
                           onSelectServer={(srvId) => {
-                            const curPos = Math.floor(lastPlaybackTimeRef.current?.cur || 0);
+                            const curPos = resolveSameEpisodePlaybackCurSec(
+                              lastPlaybackTimeRef.current,
+                              {
+                                vodId: activeVodItem.id,
+                                type: activeVodItem.type,
+                                season: selectedSeason,
+                                episode: selectedEpisode,
+                              }
+                            );
                             if (curPos > 3) setResumeStartSeconds(curPos);
                             userManuallySelectedServerRef.current = true;
                             const safeSrv: VodServerId =
@@ -18547,13 +19110,30 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                               const nextKey = `${activeVodItem.id}_s${nextEpisodeInfo.season}_e${nextEpisodeInfo.episode}`;
                               if (hasPreloadedNextEpRef.current !== nextKey) {
                                 hasPreloadedNextEpRef.current = nextKey;
+                                const nextSavedSrc = resolveSeriesSavedSourceForEpisode(
+                                  loadSeriesPreferredSource(activeVodItem, detailedMeta),
+                                  nextEpisodeInfo.season
+                                );
                                 const nextFlParams = new URLSearchParams({
-                                  name: activeVodItem.name,
+                                  q:
+                                    detailedMeta?.nameOriginal ||
+                                    activeVodItem.nameOriginal ||
+                                    activeVodItem.name,
                                   type: 'series',
                                   s: String(nextEpisodeInfo.season),
                                   e: String(nextEpisodeInfo.episode),
                                   ru: isCurrentVodForeign ? '0' : '1',
                                 });
+                                const preloadImdb = activeVodItem.id.startsWith('tt')
+                                  ? activeVodItem.id
+                                  : activeVodItem.imdbId || detailedMeta?.imdbId;
+                                if (preloadImdb) nextFlParams.set('imdb', preloadImdb);
+                                if (nextSavedSrc.preferredMaxQ) {
+                                  nextFlParams.set('maxQ', nextSavedSrc.preferredMaxQ);
+                                }
+                                if (nextSavedSrc.reusePackTorrentId) {
+                                  nextFlParams.set('id', String(nextSavedSrc.reusePackTorrentId));
+                                }
                                 fetch(buildFileListApiUrl(`/api/filelist/resolve?${nextFlParams.toString()}`)).catch(() => { });
                                 const foundKpId = activeVodItem.kpId || (detailedMeta as any)?.kinopoiskId;
                                 const resolvedImdb = activeVodItem.imdbId || detailedMeta?.imdbId;
@@ -18618,10 +19198,15 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                                   : undefined)
                           }
                           onStreamError={() => {
-                            const curPos = Math.floor(
-                              lastPlaybackTimeRef.current?.cur ||
-                                resumeStartSeconds ||
-                                0
+                            const curPos = resolveSameEpisodePlaybackCurSec(
+                              lastPlaybackTimeRef.current,
+                              {
+                                vodId: activeVodItem.id,
+                                type: activeVodItem.type,
+                                season: selectedSeason,
+                                episode: selectedEpisode,
+                                fallbackStartSec: resumeStartSeconds,
+                              }
                             );
                             if (curPos > 5) {
                               setResumeStartSeconds(curPos);
@@ -18813,6 +19398,7 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                                 : undefined)
                               : prevEpisodeInfo
                                 ? () => {
+                                  lastPlaybackTimeRef.current = null;
                                   userSelectedFlTorrentIdRef.current = null;
                                   if (prevEpisodeInfo.season !== selectedSeason) {
                                     setSelectedSeason(prevEpisodeInfo.season);
@@ -18834,6 +19420,7 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                                 : undefined)
                               : (nextEpisodeInfo
                                 ? () => {
+                                  lastPlaybackTimeRef.current = null;
                                   userSelectedFlTorrentIdRef.current = null;
                                   if (nextEpisodeInfo.season !== selectedSeason) {
                                     setSelectedSeason(nextEpisodeInfo.season);
@@ -18886,7 +19473,15 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                             });
                           }}
                           onSelectServer={(srvId) => {
-                            const curPos = Math.floor(lastPlaybackTimeRef.current?.cur || 0);
+                            const curPos = resolveSameEpisodePlaybackCurSec(
+                              lastPlaybackTimeRef.current,
+                              {
+                                vodId: activeVodItem.id,
+                                type: activeVodItem.type,
+                                season: selectedSeason,
+                                episode: selectedEpisode,
+                              }
+                            );
                             if (curPos > 3) setResumeStartSeconds(curPos);
                             userManuallySelectedServerRef.current = true;
                             const safeSrv: VodServerId =
@@ -18995,13 +19590,30 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                               const nextKey = `${activeVodItem.id}_s${nextEpisodeInfo.season}_e${nextEpisodeInfo.episode}`;
                               if (hasPreloadedNextEpRef.current !== nextKey) {
                                 hasPreloadedNextEpRef.current = nextKey;
+                                const nextSavedSrc = resolveSeriesSavedSourceForEpisode(
+                                  loadSeriesPreferredSource(activeVodItem, detailedMeta),
+                                  nextEpisodeInfo.season
+                                );
                                 const nextFlParams = new URLSearchParams({
-                                  name: activeVodItem.name,
+                                  q:
+                                    detailedMeta?.nameOriginal ||
+                                    activeVodItem.nameOriginal ||
+                                    activeVodItem.name,
                                   type: 'series',
                                   s: String(nextEpisodeInfo.season),
                                   e: String(nextEpisodeInfo.episode),
                                   ru: isCurrentVodForeign ? '0' : '1',
                                 });
+                                const preloadImdb = activeVodItem.id.startsWith('tt')
+                                  ? activeVodItem.id
+                                  : activeVodItem.imdbId || detailedMeta?.imdbId;
+                                if (preloadImdb) nextFlParams.set('imdb', preloadImdb);
+                                if (nextSavedSrc.preferredMaxQ) {
+                                  nextFlParams.set('maxQ', nextSavedSrc.preferredMaxQ);
+                                }
+                                if (nextSavedSrc.reusePackTorrentId) {
+                                  nextFlParams.set('id', String(nextSavedSrc.reusePackTorrentId));
+                                }
                                 fetch(buildFileListApiUrl(`/api/filelist/resolve?${nextFlParams.toString()}`)).catch(() => { });
                                 const foundKpId = activeVodItem.kpId || (detailedMeta as any)?.kinopoiskId;
                                 const resolvedImdb = activeVodItem.imdbId || detailedMeta?.imdbId;
@@ -19021,9 +19633,97 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                             }
                           }}
                         />
+                      ) : !isFileListStreamLoading && !isDirectStreamLoading ? (
+                        <div className="w-full h-full flex flex-col items-center justify-center gap-5 px-6 text-center bg-black/90">
+                          <div className="max-w-md flex flex-col items-center gap-3">
+                            <p className="text-lg sm:text-xl font-bold text-white">
+                              {tr(
+                                'Sursa video nu a răspuns',
+                                'Video source did not respond',
+                                'Видеоисточник не ответил'
+                              )}
+                            </p>
+                            <p className="text-sm text-white/65">
+                              {tr(
+                                'Încearcă din nou sau revino la card pentru a alege altă sursă.',
+                                'Try again or go back to pick another source.',
+                                'Попробуйте ещё раз или вернитесь назад, чтобы выбрать другой источник.'
+                              )}
+                            </p>
+                          </div>
+                          <div className="flex flex-wrap items-center justify-center gap-3">
+                            <button
+                              type="button"
+                              autoFocus
+                              onClick={() => {
+                                setIsDirectStreamLoading(true);
+                                if (isLocalHomeServer()) {
+                                  setIsFileListStreamLoading(true);
+                                }
+                                setDirectStreamRetryTick((n) => n + 1);
+                              }}
+                              className="px-6 py-3 rounded-full bg-[#E2BE74] hover:bg-[#ecd091] text-black font-bold text-sm inline-flex items-center gap-2 focus:outline-none focus:ring-2 focus:ring-white cursor-pointer"
+                            >
+                              <RefreshCw className="w-4 h-4 shrink-0" />
+                              <span>{tr('Reîncearcă', 'Retry', 'Повторить')}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={handleCloseVodPlayerBack}
+                              className="px-6 py-3 rounded-full bg-white/15 hover:bg-white/25 text-white font-semibold text-sm inline-flex items-center gap-2 focus:outline-none focus:ring-2 focus:ring-white cursor-pointer"
+                            >
+                              <ArrowLeft className="w-4 h-4 shrink-0" />
+                              <span>{tr('Înapoi', 'Back', 'Назад')}</span>
+                            </button>
+                          </div>
+                        </div>
                       ) : (
                         <FilmioStartupLoader />
                       )
+                    ) : !isFileListStreamLoading && !isDirectStreamLoading ? (
+                      <div className="w-full h-full flex flex-col items-center justify-center gap-5 px-6 text-center bg-black/90">
+                        <div className="max-w-md flex flex-col items-center gap-3">
+                          <p className="text-lg sm:text-xl font-bold text-white">
+                            {tr(
+                              'Sursa video nu a răspuns',
+                              'Video source did not respond',
+                              'Видеоисточник не ответил'
+                            )}
+                          </p>
+                          <p className="text-sm text-white/65">
+                            {tr(
+                              'Încearcă din nou sau revino la card pentru a alege altă sursă.',
+                              'Try again or go back to pick another source.',
+                              'Попробуйте ещё раз или вернитесь назад, чтобы выбрать другой источник.'
+                            )}
+                          </p>
+                        </div>
+                        <div className="flex flex-wrap items-center justify-center gap-3">
+                          <button
+                            type="button"
+                            autoFocus
+                            onClick={() => {
+                              setIsDirectStreamLoading(true);
+                              if (isLocalHomeServer()) {
+                                setIsFileListStreamLoading(true);
+                              }
+                              setDirectStreamRetryTick((n) => n + 1);
+                            }}
+                            className="px-6 py-3 rounded-full bg-[#E2BE74] hover:bg-[#ecd091] text-black font-bold text-sm inline-flex items-center gap-2 focus:outline-none focus:ring-2 focus:ring-white cursor-pointer"
+                          >
+                            <RefreshCw className="w-4 h-4 shrink-0" />
+                            <span>{tr('Reîncearcă', 'Retry', 'Повторить')}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleCloseVodPlayerBack}
+                            className="px-6 py-3 rounded-full bg-white/15 hover:bg-white/25 text-white font-semibold text-sm inline-flex items-center gap-2 focus:outline-none focus:ring-2 focus:ring-white cursor-pointer"
+                          >
+                            <ArrowLeft className="w-4 h-4 shrink-0" />
+                            <span>{tr('Înapoi', 'Back', 'Назад')}</span>
+                          </button>
+                        </div>
+                      </div>
                     ) : (
                       <FilmioStartupLoader />
                     )}
@@ -19194,6 +19894,7 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                                     onFocus={wakeVodOsd}
                                     onClick={() => {
                                       wakeVodOsd();
+                                      lastPlaybackTimeRef.current = null;
                                       userSelectedFlTorrentIdRef.current = null;
                                       if (prevEpisodeInfo.season !== selectedSeason) {
                                         setSelectedSeason(prevEpisodeInfo.season);
@@ -19216,6 +19917,7 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                                       onFocus={wakeVodOsd}
                                       onClick={() => {
                                         wakeVodOsd();
+                                        lastPlaybackTimeRef.current = null;
                                         userSelectedFlTorrentIdRef.current = null;
                                         if (nextEpisodeInfo.season !== selectedSeason) {
                                           setSelectedSeason(nextEpisodeInfo.season);

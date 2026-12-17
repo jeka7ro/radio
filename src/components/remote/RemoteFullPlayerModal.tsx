@@ -68,6 +68,7 @@ interface RemoteFullPlayerModalProps {
   onOpenDevices?: () => void;
   onOpenAudioZones?: () => void;
   onOpenVodDetails?: () => void;
+  liveQualityBadge?: string;
   hardwareZoneVolume?: number | null;
   hardwareZoneMuted?: boolean;
   onSetHardwareZoneVolume?: (vol: number) => void;
@@ -101,6 +102,7 @@ export const RemoteFullPlayerModal: React.FC<RemoteFullPlayerModalProps> = ({
   onOpenDevices,
   onOpenAudioZones,
   onOpenVodDetails,
+  liveQualityBadge,
   hardwareZoneVolume,
   hardwareZoneMuted,
   onSetHardwareZoneVolume,
@@ -401,6 +403,18 @@ export const RemoteFullPlayerModal: React.FC<RemoteFullPlayerModalProps> = ({
                         ? 'Redă acum'
                         : 'Pauză'}
               </span>
+              {liveQualityBadge && (
+                <span
+                  data-remote-live-quality="true"
+                  className={`px-2 py-0.5 rounded-full text-[11px] font-semibold border ${
+                    /4k|2160|uhd|hi-res|lossless|flac/i.test(liveQualityBadge)
+                      ? 'bg-[#E2BE74]/15 text-[#E2BE74] border-[#E2BE74]/35'
+                      : 'bg-white/[0.1] text-white/90 border-white/[0.14]'
+                  }`}
+                >
+                  {liveQualityBadge}
+                </span>
+              )}
               {isRadio && activeRadioInfo?.stationName && (
                 <>
                   <span className="text-white/30">·</span>

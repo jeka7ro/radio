@@ -59,7 +59,8 @@ export default async (req) => {
         headers: {
           'Access-Control-Allow-Origin': '*',
           'Content-Type': 'application/json; charset=utf-8',
-          'Cache-Control': 'public, max-age=300',
+          'Cache-Control': 'public, max-age=600',
+          'Netlify-CDN-Cache-Control': 'public, s-maxage=1200, stale-while-revalidate=2400',
         },
       }
     );

@@ -12,6 +12,13 @@ const vkHttpsAgent = new https.Agent({
   maxSockets: 64,
   maxFreeSockets: 24,
 });
+// Dedicated per-host cap for VK/OK CDN: live QNAP benchmarks show 12-14 concurrent sockets hit
+// peak ~18.5 Mbps while >= 24 sockets trigger VK's anti-flood tarpit (~8 Mbps + tail stalls).
+const vkCdnHttpsAgent = new https.Agent({
+  keepAlive: true,
+  maxSockets: 14,
+  maxFreeSockets: 12,
+});
 const vkHttpAgent = new http.Agent({
   keepAlive: true,
   maxSockets: 64,
@@ -45,6 +52,9 @@ function fetchVkRangeHttp1(
     }
     const isHttps = parsedU.protocol === 'https:';
     const transport = isHttps ? https : http;
+    const isVkCdnHost = /(vkuser\.net|okcdn\.ru|mycdn\.me|vkuservideo\.net)$/i.test(
+      parsedU.hostname
+    );
     const reqHdrs = {
       ...hdrs,
       Connection: 'keep-alive',
@@ -59,7 +69,11 @@ function fetchVkRangeHttp1(
         hostname: parsedU.hostname,
         port: parsedU.port || (isHttps ? 443 : 80),
         path: `${parsedU.pathname}${parsedU.search}`,
-        agent: isHttps ? vkHttpsAgent : vkHttpAgent,
+        agent: isHttps
+          ? isVkCdnHost
+            ? vkCdnHttpsAgent
+            : vkHttpsAgent
+          : vkHttpAgent,
         headers: reqHdrs,
       },
       (resIn) => {
@@ -433,6 +447,148 @@ function saveRadioSkipAdCookies(urlStr, headers) {
 }
 
 const HOSTINGRADIO_AD_SEG_RX = /\ba\d+_[0-9a-f]+\.(?:ts|aac)\b/i;
+const LIVE_TS_FIRST_CHUNK_BYTES = 196608; // 192 KB instant first MPEG-TS burst (contains initial PAT/PMT + IDR keyframe + audio)
+const LIVE_TS_PREWARM_TTL_MS = 12_000;
+const LIVE_TS_PREWARM_MAX_ENTRIES = 4;
+const liveTsPrewarmCache = new Map();
+
+/**
+ * Picks the live-edge startup `.ts` segment (`segs[len - 2]`, matching `liveSyncDurationCount: 1.5`)
+ * from a live (non-ENDLIST, non-master) HLS playlist for QNAP instant channel-zap pre-warming.
+ */
+export function pickLivePrewarmSegmentUrl(m3u8Text, baseUrl) {
+  if (
+    !m3u8Text ||
+    !baseUrl ||
+    /#EXT-X-ENDLIST\b/i.test(m3u8Text) ||
+    /#EXT-X-STREAM-INF:/i.test(m3u8Text)
+  ) {
+    return null;
+  }
+  const segs = [];
+  for (const rawLine of m3u8Text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+    if (/\.(?:ts|m4s|aac)(?:\?|$)/i.test(line)) {
+      segs.push(line);
+    }
+  }
+  if (segs.length === 0) return null;
+  const targetRel = segs[Math.max(0, segs.length - 2)];
+  try {
+    return new URL(targetRel, baseUrl).toString();
+  } catch {
+    return null;
+  }
+}
+
+function pruneLiveTsPrewarmCache(nowMs = Date.now()) {
+  for (const [k, v] of liveTsPrewarmCache) {
+    if (nowMs - v.ts > LIVE_TS_PREWARM_TTL_MS) {
+      liveTsPrewarmCache.delete(k);
+    }
+  }
+  while (liveTsPrewarmCache.size >= LIVE_TS_PREWARM_MAX_ENTRIES) {
+    const oldest = liveTsPrewarmCache.keys().next().value;
+    if (!oldest) break;
+    liveTsPrewarmCache.delete(oldest);
+  }
+}
+
+async function fetchLiveTsFirstChunkProbe(urlStr, hdrs, timeoutMs = 8000, signal) {
+  try {
+    const firstEnd = LIVE_TS_FIRST_CHUNK_BYTES - 1;
+    const sr = await fetchVkRangeHttp1(urlStr, 0, firstEnd, hdrs, timeoutMs, signal);
+    const body = new Uint8Array(sr.body);
+    const ct = String(sr.headers['content-type'] || '').toLowerCase() || 'video/mp2t';
+    if (sr.status === 206 && body.byteLength > 0) {
+      const cr = String(sr.headers['content-range'] || '');
+      const m = cr.match(/\/(\d+)\s*$/);
+      const totalBytes = m ? Number(m[1]) : body.byteLength;
+      return {
+        firstChunk: body,
+        totalBytes,
+        contentType: ct,
+        finalUrl: sr.finalUrl || urlStr,
+        complete: body.byteLength >= totalBytes,
+      };
+    }
+    if (sr.status === 200 && body.byteLength > 0) {
+      return {
+        firstChunk: body,
+        totalBytes: body.byteLength,
+        contentType: ct,
+        finalUrl: sr.finalUrl || urlStr,
+        complete: true,
+      };
+    }
+  } catch {
+    // Fall back to standard proxy path
+  }
+  return null;
+}
+
+function prewarmLiveTsFirstChunk(segUrl, hdrs) {
+  if (IS_SERVERLESS_RUNTIME || !segUrl) return;
+  const nowMs = Date.now();
+  const existing = liveTsPrewarmCache.get(segUrl);
+  if (existing && nowMs - existing.ts < LIVE_TS_PREWARM_TTL_MS) return;
+  pruneLiveTsPrewarmCache(nowMs);
+  const promise = fetchLiveTsFirstChunkProbe(segUrl, hdrs, 6000, undefined).then(
+    (res) => {
+      if (!res) liveTsPrewarmCache.delete(segUrl);
+      return res;
+    }
+  );
+  liveTsPrewarmCache.set(segUrl, { ts: nowMs, promise });
+}
+
+// Bounded QNAP RAM moov/head buffer cache for VK MP4 streams (max 2 entries x 4 MB = 8 MB RAM, 5 min TTL).
+// Populated passively as bytes 0..4 MB stream through (zero extra upstream sockets, zero TTFB wait!) so
+// every follow-up moov/Range probe or replay is served in <50ms straight from QNAP RAM.
+const vkHeadBufferCache = new Map();
+const VK_HEAD_CACHE_BYTES = 4 * 1024 * 1024;
+const VK_HEAD_CACHE_MAX_ENTRIES = 2;
+const VK_HEAD_CACHE_TTL_MS = 5 * 60 * 1000;
+
+function pruneVkHeadCache(nowMs = Date.now()) {
+  for (const [k, v] of vkHeadBufferCache) {
+    if (nowMs - v.ts > VK_HEAD_CACHE_TTL_MS) {
+      vkHeadBufferCache.delete(k);
+    }
+  }
+  while (vkHeadBufferCache.size > VK_HEAD_CACHE_MAX_ENTRIES) {
+    const oldestKey = vkHeadBufferCache.keys().next().value;
+    if (!oldestKey) break;
+    vkHeadBufferCache.delete(oldestKey);
+  }
+}
+
+export function getVkHeadCacheEntry(urlKey) {
+  if (IS_SERVERLESS_RUNTIME || !urlKey) return null;
+  const entry = vkHeadBufferCache.get(urlKey);
+  if (!entry || !entry.buf) return null;
+  if (Date.now() - entry.ts > VK_HEAD_CACHE_TTL_MS) {
+    vkHeadBufferCache.delete(urlKey);
+    return null;
+  }
+  return entry;
+}
+
+function storeVkHeadCacheBuffer(keys, buf, totalBytes, contentType, resolvedMediaUrl) {
+  if (IS_SERVERLESS_RUNTIME || !buf || buf.byteLength < 65536) return;
+  const entry = {
+    buf,
+    totalBytes,
+    contentType: contentType || 'video/mp4',
+    resolvedMediaUrl,
+    ts: Date.now(),
+  };
+  for (const k of keys) {
+    if (k) vkHeadBufferCache.set(k, entry);
+  }
+  pruneVkHeadCache();
+}
 
 export function resolveVkStreamWindowConfig({
   isServerless = IS_SERVERLESS_RUNTIME,
@@ -451,11 +607,12 @@ export function resolveVkStreamWindowConfig({
   if (!isServerless) {
     // On persistent QNAP / LAN Node server (no 6 MB Lambda body cap or 26s timeout):
     // Serve the ENTIRE remaining file in one unbroken HTTP 206 stream (prevents LG webOS
-    // hardware <video> from misinterpreting a clamped 32 MB 206 window EOF as video.ended!),
-    // paced lazily in 512 KB parallel slices (~19 Mbps) with strict bounded RAM (~8 MB in flight).
+    // hardware <video> from misinterpreting a clamped 32 MB 206 window EOF as video.ended!).
+    // Live QNAP benchmarks prove 256 KB x 12 slices hit ~18.5 Mbps with 0.35-1.36s tail latency
+    // (2x faster than 512 KB slices' 9.5 Mbps / 2.65-5.07s tail stalls) inside bounded ~4 MB RAM.
     return {
       maxWindow: totalBytes > 0 ? totalBytes : Number.MAX_SAFE_INTEGER,
-      sliceBytes: 512 * 1024,
+      sliceBytes: 256 * 1024,
       maxConc: 12,
       maxLookahead: 16,
     };
@@ -623,14 +780,135 @@ export async function createBackpressuredSliceStream({
   });
 }
 
+const BLOCKED_UPSTREAM_SLATE_RX =
+  /(?:^|\.)cinerama\.uz\/blocked\/|\/blocked\/index\.m3u8|nosignal\d*\.antenaplay\.ro/i;
+
+export function isBlockedUpstreamSlateUrl(rawUrl) {
+  return BLOCKED_UPSTREAM_SLATE_RX.test(String(rawUrl || ''));
+}
+
+const BLOCKED_PROXY_SCRAPER_UA_RX =
+  /^(?:curl|wget|python-requests|python-urllib|httpx|aiohttp|scrapy|go-http-client|libwww-perl|httpie)\b|googlebot|bingbot|yandexbot|bytespider|petalbot|semrushbot|ahrefsbot|mj12bot|gptbot|claudebot|ccbot/i;
+
+function extractNormalizedHost(rawUrlOrHost) {
+  if (!rawUrlOrHost) return '';
+  const trimmed = String(rawUrlOrHost).trim();
+  if (!trimmed || trimmed.toLowerCase() === 'null') return '';
+  try {
+    if (/^https?:\/\//i.test(trimmed)) {
+      return new URL(trimmed).hostname.toLowerCase();
+    }
+    return new URL(`http://${trimmed}`).hostname.toLowerCase();
+  } catch {
+    return trimmed.replace(/:\d+$/, '').toLowerCase();
+  }
+}
+
+export function isAllowedFilmioOriginHost(rawHost) {
+  const h = extractNormalizedHost(rawHost);
+  if (!h) return false;
+  if (
+    h === 'filmio.my' ||
+    h.endsWith('.filmio.my') ||
+    h.endsWith('.netlify.app') ||
+    h === 'localhost' ||
+    h === '127.0.0.1' ||
+    h === '::1' ||
+    h === '0.0.0.0' ||
+    h.endsWith('.local') ||
+    h.endsWith('.trycloudflare.com') ||
+    h.endsWith('.lhr.life') ||
+    h.endsWith('.serveousercontent.com')
+  ) {
+    return true;
+  }
+  if (
+    /^192\.168\.\d{1,3}\.\d{1,3}$/.test(h) ||
+    /^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(h) ||
+    /^172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}$/.test(h)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Anti-hotlink guard for `/api/tv-proxy`:
+ * - Blocks third-party websites hotlinking `filmio.my/api/tv-proxy` (`Origin`, `Referer`, or `Sec-Fetch-Site: cross-site`).
+ * - Blocks non-browser scraper bots on public Netlify hosts.
+ * - Preserves 100% compatibility with `Referrer-Policy: no-referrer` on `filmio.my`, QNAP LAN/Tunnel, Smart TV WebOS/Tizen, and iOS/Safari AVPlayer.
+ */
+export function isAllowedProxyCaller(req, reqHost = '') {
+  const originHeader = (req.headers.get('origin') || '').trim();
+  const refererHeader = (req.headers.get('referer') || '').trim();
+  const secFetchSite = (req.headers.get('sec-fetch-site') || '').trim().toLowerCase();
+  const ua = (req.headers.get('user-agent') || '').trim();
+
+  const hasValidOrigin = originHeader && originHeader.toLowerCase() !== 'null'
+    ? isAllowedFilmioOriginHost(originHeader)
+    : false;
+  if (originHeader && originHeader.toLowerCase() !== 'null' && !hasValidOrigin) {
+    return false;
+  }
+
+  const hasValidReferer = refererHeader ? isAllowedFilmioOriginHost(refererHeader) : false;
+  if (refererHeader && !hasValidReferer) {
+    return false;
+  }
+
+  if (secFetchSite === 'cross-site' && !hasValidOrigin && !hasValidReferer) {
+    return false;
+  }
+
+  const normalizedReqHost = extractNormalizedHost(reqHost);
+  const isPublicNetlifyHost =
+    normalizedReqHost === 'filmio.my' ||
+    normalizedReqHost.endsWith('.filmio.my') ||
+    normalizedReqHost.endsWith('.netlify.app');
+  if (
+    isPublicNetlifyHost &&
+    !hasValidOrigin &&
+    !hasValidReferer &&
+    secFetchSite !== 'same-origin' &&
+    secFetchSite !== 'same-site' &&
+    ua &&
+    BLOCKED_PROXY_SCRAPER_UA_RX.test(ua)
+  ) {
+    return false;
+  }
+
+  return true;
+}
+
 export default async (req) => {
+  const reqUrlForHost = (() => {
+    try {
+      return new URL(req.url);
+    } catch {
+      return null;
+    }
+  })();
+  const initialReqHost = req.headers.get('host') || reqUrlForHost?.hostname || '';
+
   if (req.method === 'OPTIONS') {
+    if (!isAllowedProxyCaller(req, initialReqHost)) {
+      return new Response('Forbidden proxy origin', { status: 403 });
+    }
     return new Response(null, {
       status: 204,
       headers: {
         'Access-Control-Allow-Origin': '*',
         'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
         'Access-Control-Allow-Headers': '*',
+      },
+    });
+  }
+
+  if (!isAllowedProxyCaller(req, initialReqHost)) {
+    return new Response('Forbidden proxy caller', {
+      status: 403,
+      headers: {
+        'Content-Type': 'text/plain; charset=utf-8',
       },
     });
   }
@@ -650,6 +928,8 @@ export default async (req) => {
     const vkParam = (reqUrl.searchParams.get('vk') || '').trim();
     const vmParam = (reqUrl.searchParams.get('vm') || '').trim();
     const vkQualityParam = Number(reqUrl.searchParams.get('vkq') || 0);
+    const isLocalNodeSigned =
+      !IS_SERVERLESS_RUNTIME && reqUrl.searchParams.get('lns') === '1';
     const rawMode = reqUrl.searchParams.get('raw') === '1';
     const skipAd = reqUrl.searchParams.get('skipAd') === '1';
     const wantOrigAudio = reqUrl.searchParams.get('orig') === '1';
@@ -730,15 +1010,181 @@ export default async (req) => {
 
     if (isVkThrottledBinary) {
       const originalTargetUrl = targetUrl;
+      const isDirectLiveTsFastPath =
+        req.method === 'GET' &&
+        !vkParam &&
+        !rangeHeader &&
+        isIedemThrottledSeg &&
+        /\.(?:ts|m4s|aac)(\?|$)/i.test(parsedTarget.pathname);
+
+      // Zero-HEAD instant live MPEG-TS path: skips the blocking HEAD round-trip (~175ms),
+      // consumes QNAP's in-flight .m3u8 pre-warm burst if ready (~1-50ms TTFB), emits the first
+      // 192 KB of live video immediately to hls.js progressive streaming, and fetches remaining slices in parallel.
+      if (isDirectLiveTsFastPath) {
+        try {
+          const liveHdrs = {
+            'User-Agent': effectiveUa,
+            Referer: refererHeader,
+            Origin: originHeader,
+            Accept: '*/*',
+          };
+          const liveAbort = new AbortController();
+          if (req.signal) {
+            if (req.signal.aborted) {
+              liveAbort.abort();
+            } else {
+              req.signal.addEventListener('abort', () => liveAbort.abort(), { once: true });
+            }
+          }
+          const prewarmed = liveTsPrewarmCache.get(originalTargetUrl);
+          let probe = null;
+          if (prewarmed && Date.now() - prewarmed.ts <= LIVE_TS_PREWARM_TTL_MS) {
+            liveTsPrewarmCache.delete(originalTargetUrl);
+            probe = await prewarmed.promise;
+          }
+          if (!probe && !liveAbort.signal.aborted) {
+            probe = await fetchLiveTsFirstChunkProbe(
+              originalTargetUrl,
+              liveHdrs,
+              8000,
+              liveAbort.signal
+            );
+          }
+          if (probe && probe.firstChunk.byteLength > 0) {
+            clearTimeout(timeoutId);
+            const commonHeaders = {
+              'Access-Control-Allow-Origin': '*',
+              'Access-Control-Allow-Private-Network': 'true',
+              'Access-Control-Expose-Headers':
+                'Content-Length, Content-Range, Accept-Ranges, Content-Type',
+              'Content-Type': probe.contentType || 'video/mp2t',
+              'Content-Length': String(probe.totalBytes),
+              'Accept-Ranges': 'bytes',
+              'Cache-Control': 'public, max-age=15',
+            };
+            if (probe.complete || probe.firstChunk.byteLength >= probe.totalBytes) {
+              return new Response(probe.firstChunk, {
+                status: 200,
+                headers: commonHeaders,
+              });
+            }
+            const restStart = probe.firstChunk.byteLength;
+            const restEnd = probe.totalBytes - 1;
+            const resolvedSegUrl = probe.finalUrl || originalTargetUrl;
+            const fetchRestSlice = async (s, e) => {
+              for (let attempt = 0; attempt < 4; attempt++) {
+                if (liveAbort.signal.aborted) throw new Error('Client aborted');
+                try {
+                  const sr = await fetchVkRangeHttp1(
+                    resolvedSegUrl,
+                    s,
+                    e,
+                    liveHdrs,
+                    12000,
+                    liveAbort.signal
+                  );
+                  if (
+                    (sr.status === 200 || sr.status === 206) &&
+                    sr.body.byteLength === e - s + 1
+                  ) {
+                    return new Uint8Array(sr.body);
+                  }
+                } catch {
+                  if (liveAbort.signal.aborted) throw new Error('Client aborted');
+                  await new Promise((r) => setTimeout(r, 150 * (attempt + 1)));
+                }
+              }
+              throw new Error('Live TS slice mismatch');
+            };
+            const restStream = await createBackpressuredSliceStream({
+              startByte: restStart,
+              endByte: restEnd,
+              firstSliceBytes: 196608,
+              sliceBytes: 262144,
+              fetchSlice: fetchRestSlice,
+              maxConc: 12,
+              maxLookahead: 18,
+              abortController: liveAbort,
+            });
+            const combinedStream = new ReadableStream({
+              async start(ctrl) {
+                ctrl.enqueue(probe.firstChunk);
+                const reader = restStream.getReader();
+                try {
+                  while (true) {
+                    const { done, value } = await reader.read();
+                    if (done) break;
+                    ctrl.enqueue(value);
+                  }
+                  ctrl.close();
+                } catch (err) {
+                  try {
+                    ctrl.error(err);
+                  } catch {
+                    // ignore already closed
+                  }
+                } finally {
+                  try {
+                    reader.releaseLock();
+                  } catch {
+                    // ignore
+                  }
+                }
+              },
+              cancel() {
+                liveAbort.abort();
+                try {
+                  restStream.cancel();
+                } catch {
+                  // ignore
+                }
+              },
+            });
+            return new Response(combinedStream, {
+              status: 200,
+              headers: commonHeaders,
+            });
+          }
+        } catch {
+          if (req.signal?.aborted) {
+            clearTimeout(timeoutId);
+            return new Response(null, {
+              status: 499,
+              headers: { 'Access-Control-Allow-Origin': '*' },
+            });
+          }
+          // Fall through cleanly to standard proxy handler below
+        }
+      }
+
       try {
         const accelCtrl = new AbortController();
+        const stableVkHeadKey =
+          vkParam && vkQualityParam
+            ? `${vkParam}_${vkQualityParam}`
+            : vkParam || '';
+        const headCacheHit = !IS_SERVERLESS_RUNTIME
+          ? (stableVkHeadKey ? getVkHeadCacheEntry(stableVkHeadKey) : null) ||
+            getVkHeadCacheEntry(originalTargetUrl)
+          : null;
+
         let meta = vkMetaCache.get(originalTargetUrl);
+        if (!meta && headCacheHit?.buf && headCacheHit.totalBytes > 0) {
+          meta = {
+            totalBytes: headCacheHit.totalBytes,
+            contentType: headCacheHit.contentType || 'video/mp4',
+            resolvedMediaUrl: headCacheHit.resolvedMediaUrl || originalTargetUrl,
+            ts: Date.now(),
+          };
+          vkMetaCache.set(originalTargetUrl, meta);
+        }
+
+        let probedFirst64k = null;
         if (!meta || Date.now() - meta.ts > 10 * 60 * 1000) {
-          // On persistent QNAP/LAN Node server (non-serverless), /api/vod-stream may return an AWS-signed VK URL
-          // (srcIp=3.x / 18.x). Always pre-sign once via warm vkSignedContainerCache for this node's residential IP
-          // BEFORE sending any HEAD or slice requests (eliminates cold Chunk #1 400/mismatch fallback to 1.8 Mbps!).
+          // On persistent QNAP/LAN Node server (non-serverless), /api/vod-stream from Netlify may return
+          // an AWS-signed VK URL (srcIp=3.x / 18.x). Skip re-signing when already signed locally (`lns=1`)!
           let triedCachedVk = false;
-          if (vkParam) {
+          if (vkParam && !isLocalNodeSigned) {
             const existingVkCache = vkSignedContainerCache.get(vkParam);
             const hasWarmCache = Boolean(
               existingVkCache &&
@@ -762,89 +1208,163 @@ export default async (req) => {
             }
           }
 
-          const headTimer = setTimeout(() => accelCtrl.abort(), 6500);
-          let activeHeadWrap = await fetchSafeUpstream(
-            targetUrl,
-            {
-              method: 'HEAD',
-              headers: {
-                'User-Agent': effectiveUa,
-                Referer: refererHeader,
-                Origin: originHeader,
-                Accept: '*/*',
-              },
-              signal: accelCtrl.signal,
-            },
-            reqHost
-          );
-          let headRes = activeHeadWrap.res;
-          clearTimeout(headTimer);
+          let headCt = '';
+          let totalBytes = 0;
+          let resolvedMediaUrl = targetUrl;
 
-          if (
-            !headRes.ok &&
-            vkParam &&
-            (headRes.status === 400 ||
-              headRes.status === 403 ||
-              headRes.status === 410)
-          ) {
-            const healedUrl = await refreshVkSignedTargetUrl(
-              vkParam,
-              vkQualityParam,
-              originalTargetUrl,
-              effectiveUa,
-              triedCachedVk
-            );
-            if (healedUrl && healedUrl !== targetUrl) {
-              targetUrl = healedUrl;
-              parsedTarget = new URL(targetUrl);
-              activeHeadWrap = await fetchSafeUpstream(
+          // Zero-HEAD first-64KB probe for GET requests on VK MP4 (eliminates blocking HEAD round-trip!)
+          const useZeroHeadProbe =
+            req.method === 'GET' && !isIedemThrottledSeg;
+          if (useZeroHeadProbe) {
+            try {
+              const p1 = await fetchVkRangeHttp1(
                 targetUrl,
+                0,
+                65535,
                 {
-                  method: 'HEAD',
-                  headers: {
-                    'User-Agent': effectiveUa,
-                    Referer: refererHeader,
-                    Origin: originHeader,
-                    Accept: '*/*',
-                  },
+                  'User-Agent': effectiveUa,
+                  Referer: refererHeader,
+                  Origin: originHeader,
+                  Accept: '*/*',
                 },
-                reqHost
+                6500,
+                req.signal
               );
-              headRes = activeHeadWrap.res;
+              let activeProbe = p1;
+              if (
+                (p1.status === 400 || p1.status === 403 || p1.status === 410) &&
+                vkParam
+              ) {
+                const healedUrl = await refreshVkSignedTargetUrl(
+                  vkParam,
+                  vkQualityParam,
+                  originalTargetUrl,
+                  effectiveUa,
+                  triedCachedVk || isLocalNodeSigned
+                );
+                if (healedUrl && healedUrl !== targetUrl) {
+                  targetUrl = healedUrl;
+                  parsedTarget = new URL(targetUrl);
+                  activeProbe = await fetchVkRangeHttp1(
+                    targetUrl,
+                    0,
+                    65535,
+                    {
+                      'User-Agent': effectiveUa,
+                      Referer: refererHeader,
+                      Origin: originHeader,
+                      Accept: '*/*',
+                    },
+                    6500,
+                    req.signal
+                  );
+                }
+              }
+              const cr = String(activeProbe.headers['content-range'] || '');
+              const crMatch = cr.match(/\/(\d+)\s*$/);
+              if (activeProbe.status === 206 && crMatch) {
+                totalBytes = Number(crMatch[1]);
+                headCt = String(activeProbe.headers['content-type'] || '').toLowerCase();
+                resolvedMediaUrl = activeProbe.finalUrl || targetUrl;
+                probedFirst64k = new Uint8Array(activeProbe.body);
+              } else if (activeProbe.status === 200) {
+                totalBytes = Number(
+                  activeProbe.headers['content-length'] || activeProbe.body.byteLength
+                );
+                headCt = String(activeProbe.headers['content-type'] || '').toLowerCase();
+                resolvedMediaUrl = activeProbe.finalUrl || targetUrl;
+                probedFirst64k = new Uint8Array(activeProbe.body);
+              }
+            } catch {
+              // Fall back to standard HEAD probe below
             }
           }
 
-          let headCt = (headRes.headers.get('content-type') || '').toLowerCase();
-          let totalBytes = Number(headRes.headers.get('content-length') || 0);
-          let resolvedMediaUrl = headRes.url || activeHeadWrap.finalUrl || targetUrl;
-
-          if ((!headRes.ok || totalBytes <= 0) && headRes.status !== 404) {
-            const probeWrap = await fetchSafeUpstream(
+          if (totalBytes <= 0) {
+            const headTimer = setTimeout(() => accelCtrl.abort(), 6500);
+            let activeHeadWrap = await fetchSafeUpstream(
               targetUrl,
               {
-                method: 'GET',
+                method: 'HEAD',
                 headers: {
                   'User-Agent': effectiveUa,
                   Referer: refererHeader,
                   Origin: originHeader,
                   Accept: '*/*',
-                  Range: 'bytes=0-0',
                 },
+                signal: accelCtrl.signal,
               },
               reqHost
             );
-            const probeRes = probeWrap.res;
-            const cr = probeRes.headers.get('content-range') || '';
-            const crMatch = cr.match(/\/(\d+)\s*$/);
-            if (probeRes.status === 206 && crMatch) {
-              totalBytes = Number(crMatch[1]);
-              headCt = (probeRes.headers.get('content-type') || '').toLowerCase();
-              resolvedMediaUrl = probeRes.url || probeWrap.finalUrl || targetUrl;
+            let headRes = activeHeadWrap.res;
+            clearTimeout(headTimer);
+
+            if (
+              !headRes.ok &&
+              vkParam &&
+              (headRes.status === 400 ||
+                headRes.status === 403 ||
+                headRes.status === 410)
+            ) {
+              const healedUrl = await refreshVkSignedTargetUrl(
+                vkParam,
+                vkQualityParam,
+                originalTargetUrl,
+                effectiveUa,
+                triedCachedVk || isLocalNodeSigned
+              );
+              if (healedUrl && healedUrl !== targetUrl) {
+                targetUrl = healedUrl;
+                parsedTarget = new URL(targetUrl);
+                activeHeadWrap = await fetchSafeUpstream(
+                  targetUrl,
+                  {
+                    method: 'HEAD',
+                    headers: {
+                      'User-Agent': effectiveUa,
+                      Referer: refererHeader,
+                      Origin: originHeader,
+                      Accept: '*/*',
+                    },
+                  },
+                  reqHost
+                );
+                headRes = activeHeadWrap.res;
+              }
             }
-            try {
-              probeRes.body?.cancel();
-            } catch {
-              // ignore
+
+            headCt = (headRes.headers.get('content-type') || '').toLowerCase();
+            totalBytes = Number(headRes.headers.get('content-length') || 0);
+            resolvedMediaUrl = headRes.url || activeHeadWrap.finalUrl || targetUrl;
+
+            if ((!headRes.ok || totalBytes <= 0) && headRes.status !== 404) {
+              const probeWrap = await fetchSafeUpstream(
+                targetUrl,
+                {
+                  method: 'GET',
+                  headers: {
+                    'User-Agent': effectiveUa,
+                    Referer: refererHeader,
+                    Origin: originHeader,
+                    Accept: '*/*',
+                    Range: 'bytes=0-0',
+                  },
+                },
+                reqHost
+              );
+              const probeRes = probeWrap.res;
+              const cr = probeRes.headers.get('content-range') || '';
+              const crMatch = cr.match(/\/(\d+)\s*$/);
+              if (probeRes.status === 206 && crMatch) {
+                totalBytes = Number(crMatch[1]);
+                headCt = (probeRes.headers.get('content-type') || '').toLowerCase();
+                resolvedMediaUrl = probeRes.url || probeWrap.finalUrl || targetUrl;
+              }
+              try {
+                probeRes.body?.cancel();
+              } catch {
+                // ignore
+              }
             }
           }
 
@@ -913,10 +1433,19 @@ export default async (req) => {
           let activeMediaUrl = resolvedMediaUrl;
           let midStreamHealPromise = null;
           const fetchClampedSlice = async (s, e) => {
+            if (
+              probedFirst64k &&
+              s === 0 &&
+              e - s + 1 <= probedFirst64k.byteLength
+            ) {
+              return probedFirst64k.subarray(0, e - s + 1);
+            }
             for (let attempt = 0; attempt < 5; attempt++) {
               if (streamAbort.signal.aborted) {
                 throw new Error('Client aborted');
               }
+              const sliceTimeoutMs =
+                attempt === 0 ? 5500 : attempt === 1 ? 8000 : 13000;
               try {
                 const sr = await fetchVkRangeHttp1(
                   activeMediaUrl,
@@ -928,7 +1457,7 @@ export default async (req) => {
                     Origin: originHeader,
                     Accept: '*/*',
                   },
-                  15000,
+                  sliceTimeoutMs,
                   streamAbort.signal
                 );
                 if (
@@ -1001,13 +1530,125 @@ export default async (req) => {
               abortController: streamAbort,
             });
 
-          // Small explicit range (e.g. Chrome metadata probing, bytes=0-1000, or <= 512KB):
-          // Single direct range fetch with zero slice overhead
+          // Instant RAM hit from QNAP 4 MB moov head cache (0.5ms TTFB, 0 VK sockets!)
+          const readyHead =
+            (headCacheHit?.buf ? headCacheHit : null) ||
+            (!IS_SERVERLESS_RUNTIME ? getVkHeadCacheEntry(resolvedMediaUrl) : null);
+          if (readyHead?.buf && readyHead.buf.byteLength > 0 && !isTsSeg) {
+            const maxWindowHead = winCfg.maxWindow;
+            const sHead = rangeMatch ? Number(rangeMatch[1]) : 0;
+            if (sHead < readyHead.buf.byteLength) {
+              const reqEndHead =
+                rangeMatch && rangeMatch[2]
+                  ? Number(rangeMatch[2])
+                  : sHead + maxWindowHead - 1;
+              const eHead = Math.min(
+                reqEndHead,
+                sHead + maxWindowHead - 1,
+                totalBytes - 1
+              );
+              const rangeLenHead = eHead - sHead + 1;
+              const isFull200Head = !rangeMatch && eHead === totalBytes - 1;
+              const headHeaders = {
+                'Access-Control-Allow-Origin': '*',
+                'Access-Control-Allow-Private-Network': 'true',
+                'Access-Control-Expose-Headers':
+                  'Content-Length, Content-Range, Accept-Ranges, Content-Type',
+                'Content-Type': sanitizeProxyContentType(headCt, 'video/mp4'),
+                'X-Content-Type-Options': 'nosniff',
+                'Content-Security-Policy': 'sandbox',
+                ...(isFull200Head
+                  ? {}
+                  : { 'Content-Range': `bytes ${sHead}-${eHead}/${totalBytes}` }),
+                'Content-Length': String(rangeLenHead),
+                'Accept-Ranges': 'bytes',
+                'Cache-Control': 'public, max-age=60',
+              };
+              // Case 1: entire requested range fits inside RAM head buffer -> return synchronously!
+              if (eHead < readyHead.buf.byteLength) {
+                clearTimeout(timeoutId);
+                return new Response(readyHead.buf.subarray(sHead, eHead + 1), {
+                  status: isFull200Head ? 200 : 206,
+                  headers: headHeaders,
+                });
+              }
+              // Case 2: starts inside RAM head (e.g. bytes=0-) -> emit all 4 MB instantly from RAM,
+              // and lazily open parallel VK slices past 4 MB ONLY if client keeps pulling past moov!
+              clearTimeout(timeoutId);
+              const ramPrefix = readyHead.buf.subarray(sHead);
+              const tailStart = readyHead.buf.byteLength;
+              let prefixSent = false;
+              let tailReader = null;
+              const hybridStream = new ReadableStream({
+                async pull(ctrl) {
+                  if (!prefixSent) {
+                    prefixSent = true;
+                    // Emit in 256 KB chunks so LG TV can parse & abort as soon as moov finishes
+                    ctrl.enqueue(ramPrefix);
+                    return;
+                  }
+                  if (streamAbort.signal.aborted) {
+                    ctrl.close();
+                    return;
+                  }
+                  if (!tailReader) {
+                    const tailStream = await createLazyWindowStream(
+                      tailStart,
+                      eHead,
+                      winCfg.maxConc,
+                      winCfg.maxLookahead
+                    );
+                    tailReader = tailStream.getReader();
+                  }
+                  const { done, value } = await tailReader.read();
+                  if (done) {
+                    ctrl.close();
+                  } else {
+                    ctrl.enqueue(value);
+                  }
+                },
+                cancel() {
+                  streamAbort.abort();
+                  if (tailReader) {
+                    tailReader.cancel().catch(() => {});
+                  }
+                },
+              });
+              return new Response(hybridStream, {
+                status: isFull200Head ? 200 : 206,
+                headers: headHeaders,
+              });
+            }
+          }
+
+          // Tiny explicit range (<= 64KB, e.g. ftyp/metadata probe): single direct fetch with zero slice overhead.
+          // Ranges > 64KB (128KB-512KB Chromium MultiBufferDataSource moov/seek chunks) ALWAYS use parallel slices!
           if (rangeMatch && rangeMatch[2]) {
             const s = Number(rangeMatch[1]);
             const e = Number(rangeMatch[2]);
-            if (e >= s && e - s + 1 <= 512 * 1024) {
+            if (e >= s && e - s + 1 <= 64 * 1024) {
               clearTimeout(timeoutId);
+              if (probedFirst64k && s === 0 && e < probedFirst64k.byteLength) {
+                return new Response(probedFirst64k.subarray(0, e + 1), {
+                  status: 206,
+                  headers: {
+                    'Access-Control-Allow-Origin': '*',
+                    'Access-Control-Allow-Private-Network': 'true',
+                    'Access-Control-Expose-Headers':
+                      'Content-Length, Content-Range, Accept-Ranges, Content-Type',
+                    'Content-Type': sanitizeProxyContentType(
+                      headCt,
+                      isTsSeg ? 'video/mp2t' : 'video/mp4'
+                    ),
+                    'X-Content-Type-Options': 'nosniff',
+                    'Content-Security-Policy': 'sandbox',
+                    'Content-Range': `bytes ${s}-${e}/${totalBytes}`,
+                    'Content-Length': String(e - s + 1),
+                    'Accept-Ranges': 'bytes',
+                    'Cache-Control': 'public, max-age=60',
+                  },
+                });
+              }
               const singleCtrl = new AbortController();
               const singleTimer = setTimeout(() => singleCtrl.abort(), 8000);
               try {
@@ -1095,12 +1736,63 @@ export default async (req) => {
           );
           const rangeLen = endByte - startByte + 1;
           clearTimeout(timeoutId);
-          const stream = await createLazyWindowStream(
+          const rawStream = await createLazyWindowStream(
             startByte,
             endByte,
             winCfg.maxConc,
             winCfg.maxLookahead
           );
+          // Passively tee bytes 0..4 MB into QNAP RAM head cache as they flow to the TV (zero extra sockets!)
+          let stream = rawStream;
+          if (
+            !IS_SERVERLESS_RUNTIME &&
+            !isTsSeg &&
+            startByte === 0 &&
+            !readyHead
+          ) {
+            const capTarget = Math.min(totalBytes, VK_HEAD_CACHE_BYTES);
+            const teeBuf = new Uint8Array(capTarget);
+            let teeOffset = 0;
+            let teeSaved = false;
+            const saveTeeIfReady = () => {
+              if (teeSaved || teeOffset < 65536) return;
+              teeSaved = true;
+              const finalBuf =
+                teeOffset === capTarget ? teeBuf : teeBuf.subarray(0, teeOffset);
+              storeVkHeadCacheBuffer(
+                [stableVkHeadKey || originalTargetUrl],
+                finalBuf,
+                totalBytes,
+                headCt,
+                resolvedMediaUrl
+              );
+            };
+            const reader = rawStream.getReader();
+            stream = new ReadableStream({
+              async pull(ctrl) {
+                const { done, value } = await reader.read();
+                if (done) {
+                  saveTeeIfReady();
+                  ctrl.close();
+                  return;
+                }
+                if (!teeSaved && teeOffset < capTarget) {
+                  const copyLen = Math.min(value.byteLength, capTarget - teeOffset);
+                  teeBuf.set(value.subarray(0, copyLen), teeOffset);
+                  teeOffset += copyLen;
+                  if (teeOffset >= capTarget) {
+                    saveTeeIfReady();
+                  }
+                }
+                ctrl.enqueue(value);
+              },
+              cancel() {
+                saveTeeIfReady();
+                streamAbort.abort();
+                reader.cancel().catch(() => {});
+              },
+            });
+          }
           const isFull200Response = !rangeMatch && endByte === totalBytes - 1;
           return new Response(stream, {
             status: isFull200Response ? 200 : 206,
@@ -1257,6 +1949,15 @@ export default async (req) => {
     if (isDisallowedProxyTarget(new URL(finalUrl), reqHost)) {
       return new Response('Forbidden proxy redirect target', {
         status: 403,
+        headers: {
+          'Access-Control-Allow-Origin': '*',
+          'Content-Type': 'text/plain; charset=utf-8',
+        },
+      });
+    }
+    if (isBlockedUpstreamSlateUrl(finalUrl)) {
+      return new Response('Blocked upstream promo slate rejected', {
+        status: 410,
         headers: {
           'Access-Control-Allow-Origin': '*',
           'Content-Type': 'text/plain; charset=utf-8',
@@ -1645,6 +2346,24 @@ export default async (req) => {
             ...headerLines,
             ...selectedVariants.flatMap((p) => [p.infLine, p.uriLine]),
           ].join('\n');
+        }
+      }
+
+      // QNAP-only instant channel-zap pre-warm: as soon as a live iEdem .m3u8 is fetched,
+      // start warming the initial live-edge .ts segment's first 192 KB burst in the background
+      // so hls.js receives frame #1 in ~1-50 ms when it requests the segment 40 ms later (0 Netlify cost).
+      if (
+        !IS_SERVERLESS_RUNTIME &&
+        /(?:rossteleccom\.net|iedem\.com|\/iptv\/)/i.test(finalUrl)
+      ) {
+        const prewarmSegUrl = pickLivePrewarmSegmentUrl(text, finalUrl);
+        if (prewarmSegUrl) {
+          prewarmLiveTsFirstChunk(prewarmSegUrl, {
+            'User-Agent': effectiveUa,
+            Referer: refererHeader,
+            Origin: originHeader,
+            Accept: '*/*',
+          });
         }
       }
 

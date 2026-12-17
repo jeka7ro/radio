@@ -55,6 +55,8 @@ export interface RemoteVodState {
   kpId?: string;
   iedemFid?: number;
   name: string;
+  nameOriginal?: string;
+  country?: string;
   type: 'movie' | 'series';
   poster?: string;
   backdrop?: string;
@@ -104,6 +106,7 @@ export interface RemoteLiveTvState {
   epgNextStart?: number;
   paused?: boolean;
   muted?: boolean;
+  qualityBadge?: string;
 }
 
 export interface RemoteRadioState {
@@ -120,6 +123,7 @@ export interface RemoteRadioState {
   artistAvatarUrl?: string;
   paused?: boolean;
   zoneName?: string;
+  qualityBadge?: string;
 }
 
 export interface RemoteMusicState {
@@ -132,6 +136,7 @@ export interface RemoteMusicState {
   duration?: number;
   paused?: boolean;
   zoneName?: string;
+  qualityBadge?: string;
 }
 
 export interface RemoteDeviceState {
@@ -162,6 +167,7 @@ export type RemoteCommandType =
   | 'volume_delta'
   | 'mute_toggle'
   | 'skip_intro'
+  | 'what_did_they_say'
   | 'next_episode'
   | 'prev_episode'
   | 'select_episode'
@@ -501,4 +507,45 @@ export function formatRemoteTime(secRaw: number | undefined | null): string {
     return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
   }
   return `${m}:${String(s).padStart(2, '0')}`;
+}
+
+/**
+ * Formats a concise live resolution badge (e.g. `4K UHD`, `1080p FHD`, `720p HD`, `576p SD`)
+ * from actual `<video>` frame dimensions (`videoWidth × videoHeight`).
+ */
+export function formatLiveVideoQualityBadge(
+  widthRaw?: number | null,
+  heightRaw?: number | null
+): string | undefined {
+  const w = Number(widthRaw || 0);
+  const h = Number(heightRaw || 0);
+  if (w <= 0 && h <= 0) return undefined;
+  if (h >= 2000 || w >= 3500) return '4K UHD';
+  if (h >= 1350 || w >= 2400) return '2K QHD';
+  if (h >= 980 || w >= 1750) return '1080p FHD';
+  if (h >= 680 || w >= 1150) return '720p HD';
+  if (h >= 520) return '576p SD';
+  if (h >= 360) return '480p SD';
+  return undefined;
+}
+
+/**
+ * Infers a fallback Live TV quality badge from channel metadata / title before the live
+ * `<video>` element reports its actual decoded dimensions.
+ */
+export function inferLiveTvQualityBadge(
+  resolution?: string | null,
+  resolutionHeight?: number | null,
+  channelName?: string | null
+): string | undefined {
+  const h = Number(resolutionHeight || 0);
+  if (h >= 2160) return '4K UHD';
+  if (h >= 1080) return '1080p FHD';
+  if (h >= 720) return '720p HD';
+  const text = `${String(resolution || '')} ${String(channelName || '')}`;
+  if (/\b(4k|uhd|2160p?)\b/i.test(text)) return '4K UHD';
+  if (/\b(fhd|full\s*hd|1080p?|orig)\b/i.test(text)) return '1080p FHD';
+  if (/\b(hd|720p?)\b/i.test(text)) return '720p HD';
+  if (/\b(sd|576p?|480p?)\b/i.test(text)) return '576p SD';
+  return undefined;
 }

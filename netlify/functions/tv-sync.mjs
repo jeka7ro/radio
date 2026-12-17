@@ -813,10 +813,14 @@ export default async (req) => {
         globalStore.progressByProfile[profileId] = currentProgress;
         await writeBlobState(blobStore, `progress_v1_${profileId}`, currentProgress);
       }
-      return new Response(JSON.stringify(currentProgress), {
-        status: 200,
-        headers: corsHeaders,
-      });
+      const wantSlimAck = url.searchParams.get('ack') === '1';
+      return new Response(
+        wantSlimAck ? '{"ok":true}' : JSON.stringify(currentProgress),
+        {
+          status: 200,
+          headers: corsHeaders,
+        }
+      );
     }
 
     return new Response(JSON.stringify(currentProgress), {

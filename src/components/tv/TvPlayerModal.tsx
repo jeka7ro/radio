@@ -9,7 +9,6 @@ import {
   Maximize,
   PictureInPicture2,
   AlertCircle,
-  Loader2,
   Tv,
   Clock,
   Calendar,
@@ -153,7 +152,7 @@ function resolveWorkingStreamUrl(
     return 'https://cmero-ott-live.ssl.cdn.cra.cz/channels/cme-ro-voyo-news/playlist.m3u8?offsetSeconds=0&url=0';
   }
   if (/31\.148\.48\.15\/Pervii_kanal_HD/i.test(rawUrl)) {
-    return 'https://stream3.cinerama.uz/1214/mono.m3u8';
+    return 'https://flussonic.mkpnet.ru/tv-4f9598ab5f91dca4/video.m3u8';
   }
   if (
     /45\.153\.24\.78\/TNT|89\.33\.29\.115:8080\/TNTHD|185\.46\.16\.239:8000\/TNT/i.test(
@@ -184,13 +183,13 @@ function resolveWorkingStreamUrl(
     return 'https://tvchannelstream1.tvzvezda.ru/cdn/tvzvezda/playlist.m3u8';
   }
   if (/\.cfd\/vhis\//i.test(rawUrl)) {
-    return 'https://stream8.cinerama.uz/1046/index.m3u8';
+    return 'http://stream.mcquack.net/101/index.m3u8';
   }
   if (/\.cfd\/vexplr\//i.test(rawUrl)) {
     return 'http://stream.mcquack.net/239/index.m3u8';
   }
   if (/\.cfd\/vnature\//i.test(rawUrl)) {
-    return 'https://stream3.cinerama.uz/1228/mono.m3u8';
+    return 'https://flussonic.mkpnet.ru/tv-7a85ea25208f5bf7/video.m3u8';
   }
 
   return rawUrl;
@@ -200,7 +199,6 @@ const KNOWN_CHANNEL_BACKUPS: Array<[RegExp, string[]]> = [
   [
     /Viasat History|viju\+? History/i,
     [
-      'https://stream8.cinerama.uz/1046/index.m3u8',
       'http://stream.mcquack.net/101/index.m3u8',
       'https://flussonic.mkpnet.ru/tv-687ba838ca927b9a/video.m3u8',
     ],
@@ -215,31 +213,20 @@ const KNOWN_CHANNEL_BACKUPS: Array<[RegExp, string[]]> = [
   [
     /Viasat Nature|viju\+? Nature/i,
     [
-      'https://stream3.cinerama.uz/1228/mono.m3u8',
       'https://flussonic.mkpnet.ru/tv-7a85ea25208f5bf7/video.m3u8',
     ],
   ],
   [
-    /National Geographic Wild|Nat Geo Wild/i,
-    ['https://stream8.cinerama.uz/1042/index.m3u8'],
-  ],
-  [
     /^National Geographic|^Nat Geo/i,
     [
-      'https://stream8.cinerama.uz/1041/index.m3u8',
       'http://stream.mcquack.net/116/index.m3u8',
     ],
   ],
   [
     /^Discovery/i,
     [
-      'https://stream8.cinerama.uz/1039/index.m3u8',
       'http://stream.mcquack.net/177/index.m3u8',
     ],
-  ],
-  [
-    /^Animal Planet/i,
-    ['https://stream8.cinerama.uz/1043/index.m3u8'],
   ],
   [
     /^ТНТ\b|^TNT\b/i,
@@ -251,7 +238,6 @@ const KNOWN_CHANNEL_BACKUPS: Array<[RegExp, string[]]> = [
   [
     /^Первый канал|Channel One/i,
     [
-      'https://stream3.cinerama.uz/1214/mono.m3u8',
       'https://flussonic.mkpnet.ru/tv-4f9598ab5f91dca4/video.m3u8',
       'https://streaming.thestream.cyou/live/210-req_offset_28000000-req_window_0-3k_v5.m3u8',
     ],
@@ -260,7 +246,6 @@ const KNOWN_CHANNEL_BACKUPS: Array<[RegExp, string[]]> = [
     /^Россия 1\b|Russia 1/i,
     [
       'https://live.smotrim.ru/vgtrk/0/russia1-hd/index.m3u8',
-      'https://stream8.cinerama.uz/1020/index.m3u8',
     ],
   ],
   [
@@ -354,9 +339,14 @@ function getCandidateStreams(
     for (const u of otherMatches) add(u, null);
   }
 
-  for (const [pattern, backups] of KNOWN_CHANNEL_BACKUPS) {
-    if (pattern.test(channel.name)) {
-      for (const b of backups) add(b, null);
+  // Never pollute paid iEdem VIP channels with random free third-party backups
+  // (free streams often redirect to geo-blocked / promo slates like cinerama.uz/blocked).
+  // Paid iEdem channels already have their own paid sibling streams above + clean live reconnect.
+  if (!iedemPrefixMatch) {
+    for (const [pattern, backups] of KNOWN_CHANNEL_BACKUPS) {
+      if (pattern.test(channel.name)) {
+        for (const b of backups) add(b, null);
+      }
     }
   }
 
@@ -863,7 +853,7 @@ export const TvPlayerModal: React.FC<TvPlayerModalProps> = ({
         return;
       }
       const now = Date.now();
-      if (now - lastTvBackAtRef.current < 250) {
+      if (now - lastTvBackAtRef.current < 140) {
         return;
       }
       lastTvBackAtRef.current = now;
@@ -1139,6 +1129,11 @@ export const TvPlayerModal: React.FC<TvPlayerModalProps> = ({
       setArchiveProgrammes([]);
       return;
     }
+    // Never slam QNAP CPU / browser socket pool with 7-day XMLTV archive fetches on every Live TV channel zap!
+    // Load archive EPG strictly when the user actually opens the Archive tab or plays an Archive programme.
+    if (sidePanelTab !== 'archive' && !activeArchiveProg) {
+      return;
+    }
     void fetchChannelEpgArchive(currentTvChannel).then((list) => {
       if (cancelled) return;
       setArchiveProgrammes(list);
@@ -1155,7 +1150,7 @@ export const TvPlayerModal: React.FC<TvPlayerModalProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [currentTvChannel]);
+  }, [currentTvChannel, sidePanelTab, activeArchiveProg]);
 
   const archiveDays = useMemo(() => {
     const keys = Array.from(
@@ -1349,33 +1344,36 @@ export const TvPlayerModal: React.FC<TvPlayerModalProps> = ({
           let triedCloudProxyFallback = false;
           let networkRetryCount = 0;
           let mediaRecoveryCount = 0;
+          let liveReconnectCount = 0;
           let lastProgressTime = -1;
+          let healthyTicksSinceReset = 0;
           let frozenCycles = 0;
 
           const hls = new Hls({
             enableWorker: !isHardwareSmartTv,
             lowLatencyMode: false,
+            progressive: true,
             startFragPrefetch: true,
-            liveSyncDurationCount: 3,
-            liveMaxLatencyDurationCount: 7,
+            liveSyncDurationCount: 1.5,
+            liveMaxLatencyDurationCount: 5,
             maxLiveSyncPlaybackRate: 1.05,
-            backBufferLength: 15,
-            maxBufferLength: 45,
-            maxMaxBufferLength: 90,
-            maxBufferSize: 60 * 1000 * 1000,
+            backBufferLength: 10,
+            maxBufferLength: 20,
+            maxMaxBufferLength: 45,
+            maxBufferSize: 40 * 1000 * 1000,
             maxBufferHole: 0.8,
             highBufferWatchdogPeriod: 2,
             nudgeOffset: 0.25,
             nudgeMaxRetry: 10,
-            manifestLoadingTimeOut: 15000,
+            manifestLoadingTimeOut: 12000,
             manifestLoadingMaxRetry: 4,
-            manifestLoadingRetryDelay: 500,
-            levelLoadingTimeOut: 15000,
+            manifestLoadingRetryDelay: 400,
+            levelLoadingTimeOut: 12000,
             levelLoadingMaxRetry: 4,
-            levelLoadingRetryDelay: 500,
-            fragLoadingTimeOut: 28000,
+            levelLoadingRetryDelay: 400,
+            fragLoadingTimeOut: 22000,
             fragLoadingMaxRetry: 6,
-            fragLoadingRetryDelay: 500,
+            fragLoadingRetryDelay: 400,
           });
           hlsRef.current = hls;
 
@@ -1385,8 +1383,16 @@ export const TvPlayerModal: React.FC<TvPlayerModalProps> = ({
               if (Math.abs(video.currentTime - lastProgressTime) > 0.05) {
                 lastProgressTime = video.currentTime;
                 frozenCycles = 0;
+                healthyTicksSinceReset += 1;
+                // After ~35s of healthy continuous playback, reset retry budgets so 1-2h session rotations reconnect cleanly on the paid stream!
+                if (healthyTicksSinceReset >= 10) {
+                  networkRetryCount = 0;
+                  mediaRecoveryCount = 0;
+                  liveReconnectCount = 0;
+                }
                 return;
               }
+              healthyTicksSinceReset = 0;
               frozenCycles += 1;
               if (frozenCycles === 3) {
                 hlsRef.current?.startLoad();
@@ -1408,13 +1414,19 @@ export const TvPlayerModal: React.FC<TvPlayerModalProps> = ({
                 }
               } else if (frozenCycles >= 6) {
                 frozenCycles = 0;
-                if (streamIndex + 1 < candidateStreams.length) {
+                const activeReloadUrl = triedCloudProxyFallback
+                  ? cloudFallbackProxiedUrl
+                  : proxiedUrl;
+                if (liveReconnectCount < 2) {
+                  liveReconnectCount += 1;
+                  hlsRef.current?.loadSource(activeReloadUrl);
+                  hlsRef.current?.startLoad();
+                } else if (streamIndex + 1 < candidateStreams.length) {
                   cleanupHls();
                   setStreamIndex((prev) => prev + 1);
                 } else {
-                  hlsRef.current?.loadSource(
-                    triedCloudProxyFallback ? cloudFallbackProxiedUrl : proxiedUrl
-                  );
+                  liveReconnectCount = 0;
+                  hlsRef.current?.loadSource(activeReloadUrl);
                   hlsRef.current?.startLoad();
                 }
               }
@@ -1482,12 +1494,18 @@ export const TvPlayerModal: React.FC<TvPlayerModalProps> = ({
             }
           };
 
+          // Start fetching .m3u8 immediately IN PARALLEL with attachMedia (overlaps MediaSource init
+          // with network fetch -> saves 150-300 ms on every LG Smart TV channel switch!).
+          hls.loadSource(proxiedUrl);
           hls.attachMedia(video);
 
-          hls.on(Hls.Events.MEDIA_ATTACHED, () => {
-            if (cancelled) return;
-            // Use local Vite CORS/Referer proxy first so streams like Digi 24 work without CORS blocks
-            hls.loadSource(proxiedUrl);
+          let triggeredFirstChunkPlay = false;
+          hls.on(Hls.Events.BUFFER_APPENDED, () => {
+            if (cancelled || triggeredFirstChunkPlay) return;
+            triggeredFirstChunkPlay = true;
+            if (video.paused && !userPausedTvRef.current) {
+              void safeAutoPlay();
+            }
           });
 
           hls.on(Hls.Events.FRAG_BUFFERED, () => {
@@ -1545,6 +1563,12 @@ export const TvPlayerModal: React.FC<TvPlayerModalProps> = ({
               }
               if (networkRetryCount < 3) {
                 networkRetryCount += 1;
+                if (networkRetryCount >= 2) {
+                  // Fresh manifest reload recovers 1-2h IPTV upstream session rotations on the exact same paid channel
+                  hls.loadSource(
+                    triedCloudProxyFallback ? cloudFallbackProxiedUrl : proxiedUrl
+                  );
+                }
                 hls.startLoad();
                 return;
               }
@@ -2288,6 +2312,13 @@ export const TvPlayerModal: React.FC<TvPlayerModalProps> = ({
                     enterTvFullMode();
                   }
                 }}
+                onCanPlay={(e) => {
+                  setVideoStatus('playing');
+                  const vid = e.currentTarget;
+                  if (vid.videoWidth > 0 && vid.videoHeight > 0) {
+                    setVideoResolution(`${vid.videoWidth}x${vid.videoHeight}`);
+                  }
+                }}
                 onPlaying={(e) => {
                   setVideoStatus('playing');
                   const vid = e.currentTarget;
@@ -2531,10 +2562,9 @@ export const TvPlayerModal: React.FC<TvPlayerModalProps> = ({
                   </div>
                 )}
 
-              {/* Smart IPTV Bottom Info Banner (Exact match to Photo 2: Channel No + Name | Current & Next EPG + Mins | Clock + Logo + Resolution) */}
+              {/* Smart IPTV Bottom Info Banner (shows IMMEDIATELY on channel switch, even while first frame decodes) */}
               {effectiveTvFullMode &&
                 isTvOsdVisible &&
-                videoStatus !== 'loading' &&
                 !isOsdOverlayOpen && (
                   <div
                     data-tv-fullscreen-osd-bar="true"
@@ -2548,20 +2578,20 @@ export const TvPlayerModal: React.FC<TvPlayerModalProps> = ({
                       top: 'auto',
                       bottom: isMobilePhone
                         ? 'calc(12px + var(--safe-bottom, 0px))'
-                        : '20px',
+                        : '56px',
                       left: isMobilePhone
                         ? 'calc(12px + var(--safe-left, 0px))'
-                        : '24px',
+                        : '36px',
                       right: isMobilePhone
                         ? 'calc(12px + var(--safe-right, 0px))'
-                        : '24px',
+                        : '36px',
                       zIndex: 210,
-                      backgroundColor: 'rgba(10, 15, 28, 0.92)',
-                      border: '1px solid rgba(148, 163, 184, 0.22)',
-                      borderRadius: '24px',
-                      boxShadow: '0 24px 64px rgba(0, 0, 0, 0.8)',
+                      backgroundColor: 'rgba(10, 15, 28, 0.93)',
+                      border: '1px solid rgba(148, 163, 184, 0.26)',
+                      borderRadius: isMobilePhone ? '20px' : '28px',
+                      boxShadow: '0 28px 72px rgba(0, 0, 0, 0.86)',
                     }}
-                    className="fixed bottom-3 sm:bottom-5 inset-x-3 sm:inset-x-6 z-[210] rounded-2xl sm:rounded-3xl backdrop-blur-2xl shadow-2xl overflow-hidden cursor-pointer select-none"
+                    className="fixed bottom-3 sm:bottom-14 inset-x-3 sm:inset-x-9 z-[210] rounded-2xl sm:rounded-3xl backdrop-blur-2xl shadow-2xl overflow-hidden cursor-pointer select-none"
                   >
                     {/* Top Edge Full-Width EPG / Archive Progress Line (clickable to seek when playing from Archive) */}
                     <div
@@ -2573,8 +2603,13 @@ export const TvPlayerModal: React.FC<TvPlayerModalProps> = ({
                           ? 'Click pe bară pentru a derula emisiunea din Arhivă'
                           : undefined
                       }
-                      className={`w-full ${activeArchiveProg ? 'h-2.5 cursor-pointer' : 'h-1.5'
-                        } bg-white/15 overflow-hidden`}
+                      className={`w-full ${
+                        activeArchiveProg
+                          ? 'h-3 cursor-pointer'
+                          : isMobilePhone
+                            ? 'h-1.5'
+                            : 'h-3'
+                      } bg-white/15 overflow-hidden`}
                     >
                       <div
                         className={`h-full transition-all duration-300 ${activeArchiveProg ? 'bg-[#f59e0b]' : 'bg-[#38bdf8]'
@@ -2651,45 +2686,98 @@ export const TvPlayerModal: React.FC<TvPlayerModalProps> = ({
                               className={`shrink-0 font-semibold tabular-nums ${
                                 activeArchiveProg
                                   ? 'text-amber-300'
-                                  : 'text-zinc-300'
+                                  : 'text-sky-300'
                               }`}
                             >
                               {activeArchiveProg
                                 ? `${formatArchiveClock(archiveElapsedSec)} / ${formatArchiveClock(archiveTotalSec)}`
                                 : epg?.now
-                                  ? `+${epgStats.remainingMin}m`
+                                  ? `încă ${epgStats.remainingMin}m`
                                   : ''}
                             </span>
                           </div>
                         )}
+                        {/* Mobile Row 3: Next EPG Programme + Countdown */}
+                        {(() => {
+                          const nextMobProg = activeArchiveProg
+                            ? archiveNextProgrammes[0]
+                            : epg?.upcoming?.[0];
+                          if (!nextMobProg) return null;
+                          const startsInMin = Math.max(
+                            1,
+                            Math.ceil((nextMobProg.start - Date.now()) / 60000)
+                          );
+                          const startsInLabel =
+                            startsInMin >= 60
+                              ? `${Math.floor(startsInMin / 60)}h ${startsInMin % 60 > 0 ? `${startsInMin % 60}m` : ''}`.trim()
+                              : `${startsInMin} min`;
+                          return (
+                            <div className="flex items-center justify-between gap-2 text-xs text-zinc-400 min-w-0">
+                              <span className="truncate">
+                                <span className="text-sky-400 font-bold mr-1">Urmează:</span>
+                                <span className="tabular-nums mr-1.5">
+                                  {formatEpgTime(nextMobProg.start)}
+                                </span>
+                                <span className="text-zinc-200 font-medium">
+                                  {nextMobProg.title}
+                                </span>
+                              </span>
+                              {!activeArchiveProg && (
+                                <span className="shrink-0 font-bold text-amber-300 tabular-nums">
+                                  în {startsInLabel}
+                                </span>
+                              )}
+                            </div>
+                          );
+                        })()}
                       </div>
-                    ) : (
+                    ) : (() => {
+                      const isLargeTv =
+                        typeof window !== 'undefined' && window.innerWidth >= 1500;
+                      const fmtMins = (mins: number) => {
+                        const m = Math.max(1, Math.round(mins));
+                        if (m >= 60) {
+                          const h = Math.floor(m / 60);
+                          const rem = m % 60;
+                          return rem > 0 ? `${h}h ${rem}m` : `${h}h`;
+                        }
+                        return `${m} min`;
+                      };
+                      const nextProg = activeArchiveProg
+                        ? archiveNextProgrammes[0]
+                        : epg?.upcoming?.[0];
+                      const nextStartsInMin = nextProg
+                        ? Math.max(1, Math.ceil((nextProg.start - Date.now()) / 60000))
+                        : 0;
+                      const timeColW = isLargeTv ? '220px' : '182px';
+                      const rightMetaColW = isLargeTv ? '215px' : '172px';
+                      return (
                       <div
                         style={{
                           display: 'table',
                           tableLayout: 'fixed',
                           width: '100%',
-                          padding: '18px 28px',
+                          padding: isLargeTv ? '30px 42px' : '24px 32px',
                         }}
                       >
-                        {/* Left (26%): Channel Number + Favorite Star + Channel Name */}
+                        {/* Left (27%): Channel Number + Favorite Star + Channel Name */}
                         <div
                           style={{
                             display: 'table-cell',
-                            width: '26%',
+                            width: '27%',
                             verticalAlign: 'middle',
                             whiteSpace: 'nowrap',
                             overflow: 'hidden',
                             textOverflow: 'ellipsis',
-                            paddingRight: '20px',
+                            paddingRight: '26px',
                           }}
                         >
                           <span
                             style={{
-                              fontSize: '26px',
+                              fontSize: isLargeTv ? '42px' : '34px',
                               fontWeight: 800,
                               color: '#ffffff',
-                              marginRight: '12px',
+                              marginRight: '14px',
                               verticalAlign: 'middle',
                             }}
                           >
@@ -2704,17 +2792,19 @@ export const TvPlayerModal: React.FC<TvPlayerModalProps> = ({
                             <span
                               style={{
                                 color: '#fbbf24',
-                                fontSize: '20px',
-                                marginRight: '8px',
+                                fontSize: isLargeTv ? '30px' : '24px',
+                                marginRight: '10px',
                                 verticalAlign: 'middle',
                               }}
+                              aria-hidden="true"
                             >
+                              ★
                             </span>
                           )}
                           <span
                             style={{
-                              fontSize: '24px',
-                              fontWeight: 700,
+                              fontSize: isLargeTv ? '38px' : '30px',
+                              fontWeight: 800,
                               color: '#ffffff',
                               verticalAlign: 'middle',
                             }}
@@ -2723,13 +2813,13 @@ export const TvPlayerModal: React.FC<TvPlayerModalProps> = ({
                           </span>
                         </div>
 
-                        {/* Center (60%): Now Playing & Next EPG Programmes */}
+                        {/* Center (57%): Now Playing & Next EPG Programmes with exact countdown */}
                         <div
                           style={{
                             display: 'table-cell',
-                            width: '60%',
+                            width: '57%',
                             verticalAlign: 'middle',
-                            paddingRight: '20px',
+                            paddingRight: '26px',
                           }}
                         >
                           {/* Row 1: Current Programme */}
@@ -2738,14 +2828,15 @@ export const TvPlayerModal: React.FC<TvPlayerModalProps> = ({
                               display: 'table',
                               tableLayout: 'fixed',
                               width: '100%',
-                              marginBottom: '6px',
+                              marginBottom: isLargeTv ? '14px' : '10px',
                             }}
                           >
                             <span
                               style={{
                                 display: 'table-cell',
-                                width: '154px',
-                                fontSize: '19px',
+                                width: timeColW,
+                                fontSize: isLargeTv ? '28px' : '22px',
+                                fontWeight: 600,
                                 color: '#e4e4e7',
                                 whiteSpace: 'nowrap',
                                 verticalAlign: 'middle',
@@ -2760,14 +2851,14 @@ export const TvPlayerModal: React.FC<TvPlayerModalProps> = ({
                             <span
                               style={{
                                 display: 'table-cell',
-                                fontSize: '21px',
-                                fontWeight: 700,
+                                fontSize: isLargeTv ? '36px' : '28px',
+                                fontWeight: 800,
                                 color: '#ffffff',
                                 whiteSpace: 'nowrap',
                                 overflow: 'hidden',
                                 textOverflow: 'ellipsis',
                                 verticalAlign: 'middle',
-                                paddingRight: '12px',
+                                paddingRight: '16px',
                               }}
                             >
                               {activeArchiveProg
@@ -2777,11 +2868,11 @@ export const TvPlayerModal: React.FC<TvPlayerModalProps> = ({
                             <span
                               style={{
                                 display: 'table-cell',
-                                width: '132px',
+                                width: rightMetaColW,
                                 textAlign: 'right',
-                                fontSize: '18px',
-                                color: activeArchiveProg ? '#fbbf24' : '#e4e4e7',
-                                fontWeight: activeArchiveProg ? 700 : 500,
+                                fontSize: isLargeTv ? '27px' : '22px',
+                                color: activeArchiveProg ? '#fbbf24' : '#38bdf8',
+                                fontWeight: 700,
                                 whiteSpace: 'nowrap',
                                 verticalAlign: 'middle',
                               }}
@@ -2789,80 +2880,84 @@ export const TvPlayerModal: React.FC<TvPlayerModalProps> = ({
                               {activeArchiveProg
                                 ? `${formatArchiveClock(archiveElapsedSec)} / ${formatArchiveClock(archiveTotalSec)}`
                                 : epg?.now
-                                  ? `+${epgStats.remainingMin}`
+                                  ? `încă ${fmtMins(epgStats.remainingMin)}`
                                   : ''}
                             </span>
                           </div>
 
-                          {/* Row 2: Next Programme (from Archive when playing Catchup, or Live Upcoming) */}
-                          {(() => {
-                            const nextProg = activeArchiveProg
-                              ? archiveNextProgrammes[0]
-                              : epg?.upcoming?.[0];
-                            return (
-                              <div
-                                style={{
-                                  display: 'table',
-                                  tableLayout: 'fixed',
-                                  width: '100%',
-                                }}
-                              >
-                                <span
-                                  style={{
-                                    display: 'table-cell',
-                                    width: '154px',
-                                    fontSize: '17px',
-                                    color: '#a1a1aa',
-                                    whiteSpace: 'nowrap',
-                                    verticalAlign: 'middle',
-                                  }}
-                                >
-                                  {nextProg
-                                    ? `${formatEpgTime(nextProg.start)} - ${formatEpgTime(nextProg.stop)}`
-                                    : ''}
-                                </span>
-                                <span
-                                  style={{
-                                    display: 'table-cell',
-                                    fontSize: '18px',
-                                    fontWeight: 400,
-                                    color: '#d4d4d8',
-                                    whiteSpace: 'nowrap',
-                                    overflow: 'hidden',
-                                    textOverflow: 'ellipsis',
-                                    verticalAlign: 'middle',
-                                    paddingRight: '12px',
-                                  }}
-                                >
-                                  {nextProg?.title || ''}
-                                </span>
-                                <span
-                                  style={{
-                                    display: 'table-cell',
-                                    width: '132px',
-                                    textAlign: 'right',
-                                    fontSize: '17px',
-                                    color: '#a1a1aa',
-                                    whiteSpace: 'nowrap',
-                                    verticalAlign: 'middle',
-                                  }}
-                                >
-                                  {activeArchiveProg
-                                    ? `-${archiveRemainingMin}m (${archiveProgressPct}%)`
-                                    : nextProg
-                                      ? `+${Math.max(1, Math.round((nextProg.stop - nextProg.start) / 60000))}`
-                                      : ''}
-                                </span>
-                              </div>
-                            );
-                          })()}
+                          {/* Row 2: Next Programme + In How Much Time */}
+                          <div
+                            style={{
+                              display: 'table',
+                              tableLayout: 'fixed',
+                              width: '100%',
+                            }}
+                          >
+                            <span
+                              style={{
+                                display: 'table-cell',
+                                width: timeColW,
+                                fontSize: isLargeTv ? '25px' : '20px',
+                                fontWeight: 600,
+                                color: '#a1a1aa',
+                                whiteSpace: 'nowrap',
+                                verticalAlign: 'middle',
+                              }}
+                            >
+                              {nextProg
+                                ? `${formatEpgTime(nextProg.start)} - ${formatEpgTime(nextProg.stop)}`
+                                : ''}
+                            </span>
+                            <span
+                              style={{
+                                display: 'table-cell',
+                                fontSize: isLargeTv ? '28px' : '23px',
+                                fontWeight: 600,
+                                color: '#f4f4f5',
+                                whiteSpace: 'nowrap',
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                                verticalAlign: 'middle',
+                                paddingRight: '16px',
+                              }}
+                            >
+                              {nextProg ? (
+                                <>
+                                  <span style={{ color: '#38bdf8', fontWeight: 700, marginRight: '10px' }}>
+                                    Urmează:
+                                  </span>
+                                  <span>{nextProg.title}</span>
+                                </>
+                              ) : (
+                                ''
+                              )}
+                            </span>
+                            <span
+                              style={{
+                                display: 'table-cell',
+                                width: rightMetaColW,
+                                textAlign: 'right',
+                                fontSize: isLargeTv ? '25px' : '21px',
+                                fontWeight: 700,
+                                color: '#fbbf24',
+                                whiteSpace: 'nowrap',
+                                verticalAlign: 'middle',
+                              }}
+                            >
+                              {activeArchiveProg
+                                ? `-${archiveRemainingMin}m (${archiveProgressPct}%)`
+                                : nextProg
+                                  ? `în ${fmtMins(nextStartsInMin)}`
+                                  : ''}
+                            </span>
+                          </div>
                         </div>
 
-                        {/* Right (14%): Wall Clock + Channel Logo + Video Resolution */}
+                        {/* Right (16%): Wall Clock + Channel Logo + Video Resolution */}
                         <div
                           style={{
                             display: 'table-cell',
-                            width: '14%',
+                            width: '16%',
                             verticalAlign: 'middle',
                             textAlign: 'right',
                             whiteSpace: 'nowrap',
@@ -2870,10 +2965,10 @@ export const TvPlayerModal: React.FC<TvPlayerModalProps> = ({
                         >
                           <div
                             style={{
-                              fontSize: '21px',
-                              fontWeight: 700,
+                              fontSize: isLargeTv ? '38px' : '30px',
+                              fontWeight: 800,
                               color: '#ffffff',
-                              lineHeight: 1.2,
+                              lineHeight: 1.12,
                             }}
                           >
                             {new Date().toLocaleTimeString('ro-RO', {
@@ -2882,13 +2977,13 @@ export const TvPlayerModal: React.FC<TvPlayerModalProps> = ({
                             })}
                           </div>
                           {effectiveLogo && (
-                            <div style={{ margin: '4px 0' }}>
+                            <div style={{ margin: '8px 0' }}>
                               <img
                                 src={effectiveLogo}
                                 alt=""
                                 style={{
-                                  height: '30px',
-                                  maxWidth: '104px',
+                                  height: isLargeTv ? '50px' : '42px',
+                                  maxWidth: isLargeTv ? '152px' : '132px',
                                   objectFit: 'contain',
                                   display: 'inline-block',
                                 }}
@@ -2897,7 +2992,7 @@ export const TvPlayerModal: React.FC<TvPlayerModalProps> = ({
                           )}
                           <div
                             style={{
-                              fontSize: '15px',
+                              fontSize: isLargeTv ? '22px' : '19px',
                               fontWeight: 700,
                               color: '#38bdf8',
                               lineHeight: 1.2,
@@ -2909,7 +3004,8 @@ export const TvPlayerModal: React.FC<TvPlayerModalProps> = ({
                           </div>
                         </div>
                       </div>
-                    )}
+                      );
+                    })()}
                   </div>
                 )}
 
@@ -2930,7 +3026,7 @@ export const TvPlayerModal: React.FC<TvPlayerModalProps> = ({
                     bottom: 0,
                     left: 0,
                     zIndex: 45,
-                    backgroundColor: 'rgba(0, 0, 0, 0.45)',
+                    backgroundColor: 'rgba(0, 0, 0, 0.22)',
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'center',
@@ -2940,10 +3036,10 @@ export const TvPlayerModal: React.FC<TvPlayerModalProps> = ({
                   <div
                     data-tv-osd-overlay-box="true"
                     style={{
-                      width: isMobilePhone ? '95vw' : '90vw',
-                      maxWidth: '1060px',
-                      height: isMobilePhone ? '85%' : '84vh',
-                      maxHeight: '740px',
+                      width: isMobilePhone ? '94vw' : '76vw',
+                      maxWidth: '1380px',
+                      height: isMobilePhone ? '84%' : '82vh',
+                      maxHeight: '860px',
                       display: 'flex',
                       flexDirection: 'column',
                       overflow: 'hidden',
@@ -2987,19 +3083,7 @@ export const TvPlayerModal: React.FC<TvPlayerModalProps> = ({
                 </div>
               )}
 
-              {/* Loading overlay */}
-              {videoStatus === 'loading' && (
-                <div className="absolute inset-0 pointer-events-none flex flex-col items-center justify-center gap-3 bg-black/60 backdrop-blur-[2px]">
-                  <Loader2
-                    className="w-10 h-10 text-blue-400 animate-spin"
-                    aria-hidden="true"
-                  />
-                  <span className="text-sm font-medium text-zinc-200">
-                    {t.player.loading}
-                  </span>
-                </div>
-              )}
-              {/* Loading overlay — Filmio Icon only, zero text */}
+              {/* Loading overlay — single lightweight Filmio Icon only, zero double backdrop-blur */}
               {videoStatus === 'loading' && <FilmioStartupLoader />}
 
               {/* Error overlay */}

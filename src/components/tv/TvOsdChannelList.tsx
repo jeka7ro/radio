@@ -33,9 +33,15 @@ import {
 import {
   fetchTvChannelsByCountry,
   fetchAdultTvChannels,
+  resolveSafeTvChannelLogo,
   isAdultTvChannel,
 } from '../../services/tvApi';
 import { matchesSmartSearch } from '../../utils/smartSearch';
+import {
+  TV_OSD_PAGE_SIZE,
+  computeTvOsdPageJump,
+  getTvOsdPageSliceBounds,
+} from '../../utils/vodSeekHelpers';
 import {
   loadSharedProfiles,
   loadSharedActiveProfileId,
@@ -360,7 +366,23 @@ export const TvOsdChannelList: React.FC<TvOsdChannelListProps> = ({
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [isOsdKeyboardOpen, setIsOsdKeyboardOpen] = useState<boolean>(false);
   const [osdKeyboardLang, setOsdKeyboardLang] = useState<'LAT' | 'CYR'>('LAT');
-  const [renderLimit, setRenderLimit] = useState<number>(45);
+  const [renderLimit, setRenderLimit] = useState<number>(60);
+  const [viewportSize, setViewportSize] = useState<{ w: number; h: number }>(() =>
+    typeof window !== 'undefined'
+      ? { w: window.innerWidth, h: window.innerHeight }
+      : { w: 1920, h: 1080 }
+  );
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onResize = () =>
+      setViewportSize({ w: window.innerWidth, h: window.innerHeight });
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+  const isTallTvViewport = viewportSize.h >= 860;
+  const isLargeTvOverlay =
+    isOverlayMode && viewportSize.w >= 1500 && viewportSize.h >= 860;
+  const isWideOverlay = isOverlayMode && viewportSize.w >= 1024;
   const favoriteIdSet = useMemo(
     () => new Set(favoriteTvChannels.map((f) => f.id)),
     [favoriteTvChannels]
@@ -806,14 +828,21 @@ export const TvOsdChannelList: React.FC<TvOsdChannelListProps> = ({
       const btn = rowRefs.current.get(focusedRowIdx);
       const container = listContainerRef.current;
       if (btn && container) {
-        const btnTop = btn.offsetTop;
-        const btnBottom = btnTop + btn.offsetHeight;
-        const viewTop = container.scrollTop;
-        const viewBottom = viewTop + container.clientHeight;
-        if (btnTop < viewTop + 4) {
-          container.scrollTop = Math.max(0, btnTop - 6);
-        } else if (btnBottom > viewBottom - 4) {
-          container.scrollTop = btnBottom - container.clientHeight + 6;
+        if (isOverlayMode && !isSearchBarOpen) {
+          // True 15-channel page mode: keep list pinned strictly to top so Channel #1 is NEVER under the header
+          container.scrollTop = 0;
+        } else if (focusedRowIdx === 0) {
+          container.scrollTop = 0;
+        } else {
+          const btnTop = btn.offsetTop;
+          const btnBottom = btnTop + btn.offsetHeight;
+          const viewTop = container.scrollTop;
+          const viewBottom = viewTop + container.clientHeight;
+          if (btnTop < viewTop + 4) {
+            container.scrollTop = Math.max(0, btnTop - 6);
+          } else if (btnBottom > viewBottom - 4) {
+            container.scrollTop = btnBottom - container.clientHeight + 6;
+          }
         }
         const activeEl = document.activeElement as HTMLElement | null;
         const isInSidebarOrHeader = Boolean(
@@ -1012,12 +1041,25 @@ export const TvOsdChannelList: React.FC<TvOsdChannelListProps> = ({
     return () => window.clearTimeout(timer);
   }, [focusedEpgIdx, viewMode, selectedEpgDay]);
 
-  const visibleChannels = useMemo(
-    () => flatChannels.slice(0, renderLimit),
-    [flatChannels, renderLimit]
+  const pageSize = TV_OSD_PAGE_SIZE;
+  const pageBounds = useMemo(
+    () => getTvOsdPageSliceBounds(focusedRowIdx, flatChannels.length, pageSize),
+    [focusedRowIdx, flatChannels.length, pageSize]
   );
+  const totalGroupPages = pageBounds.totalPages;
+  const currentGroupPage = pageBounds.page;
+
+  const visibleChannels = useMemo(
+    () =>
+      isOverlayMode
+        ? flatChannels.slice(pageBounds.start, pageBounds.end)
+        : flatChannels.slice(0, renderLimit),
+    [isOverlayMode, flatChannels, pageBounds.start, pageBounds.end, renderLimit]
+  );
+  const visibleStartIndex = isOverlayMode ? pageBounds.start : 0;
 
   const handleListScroll = (e: React.UIEvent<HTMLDivElement>) => {
+    if (isOverlayMode) return;
     const el = e.currentTarget;
     if (
       el.scrollTop + el.clientHeight >= el.scrollHeight - 260 &&
@@ -1055,33 +1097,13 @@ export const TvOsdChannelList: React.FC<TvOsdChannelListProps> = ({
     setSelectedCountryId(visibleCountryTabs[nextIdx].id);
   };
 
-  const pageSize = 10;
-  const totalGroupPages = Math.max(1, Math.ceil(flatChannels.length / pageSize));
-  const currentGroupPage = Math.min(
-    totalGroupPages,
-    Math.floor(focusedRowIdx / pageSize) + 1
-  );
-
   const changeGroupPage = (dir: -1 | 1) => {
     if (flatChannels.length === 0) return;
     shouldAutoScrollRef.current = true;
     setFocusZone('channels');
     setFocusedRowIdx((prev) => {
-      let nextIdx = prev + dir * pageSize;
-      if (dir > 0) {
-        if (prev >= flatChannels.length - 1) {
-          nextIdx = 0;
-        } else if (nextIdx >= flatChannels.length) {
-          nextIdx = flatChannels.length - 1;
-        }
-      } else {
-        if (prev <= 0) {
-          nextIdx = flatChannels.length - 1;
-        } else if (nextIdx < 0) {
-          nextIdx = 0;
-        }
-      }
-      if (nextIdx + 30 > renderLimit && renderLimit < flatChannels.length) {
+      const nextIdx = computeTvOsdPageJump(prev, flatChannels.length, dir, pageSize);
+      if (!isOverlayMode && nextIdx + 30 > renderLimit && renderLimit < flatChannels.length) {
         setRenderLimit((lim) =>
           Math.min(flatChannels.length, Math.max(lim + 140, nextIdx + 100))
         );
@@ -1428,7 +1450,7 @@ export const TvOsdChannelList: React.FC<TvOsdChannelListProps> = ({
       }
     }
 
-    if (e.key === 'ArrowDown') {
+    if (e.key === 'ArrowDown' || e.key === 'Down' || e.keyCode === 40) {
       e.preventDefault();
       e.stopPropagation();
       shouldAutoScrollRef.current = true;
@@ -1439,7 +1461,7 @@ export const TvOsdChannelList: React.FC<TvOsdChannelListProps> = ({
       return;
     }
 
-    if (e.key === 'ArrowUp') {
+    if (e.key === 'ArrowUp' || e.key === 'Up' || e.keyCode === 38) {
       e.preventDefault();
       e.stopPropagation();
       if (!isOverlayMode && focusedRowIdx === 0) {
@@ -1480,15 +1502,15 @@ export const TvOsdChannelList: React.FC<TvOsdChannelListProps> = ({
       return;
     }
 
-    // Left / Right Arrow changes Page within the current Group (never switches the group itself)
-    if (e.key === 'ArrowLeft') {
+    // Left / Right Arrow changes Page (15 channels/page) within the current Group
+    if (e.key === 'ArrowLeft' || e.key === 'Left' || e.keyCode === 37) {
       e.preventDefault();
       e.stopPropagation();
       changeGroupPage(-1);
       return;
     }
 
-    if (e.key === 'ArrowRight') {
+    if (e.key === 'ArrowRight' || e.key === 'Right' || e.keyCode === 39) {
       e.preventDefault();
       e.stopPropagation();
       changeGroupPage(1);
@@ -1931,7 +1953,7 @@ export const TvOsdChannelList: React.FC<TvOsdChannelListProps> = ({
         {/* Scrollable Numbered List of Groups / Categories */}
         <div
           ref={groupListContainerRef}
-          className="flex-1 min-h-0 overflow-y-auto no-scrollbar p-2 space-y-1"
+          className="relative flex-1 min-h-0 overflow-y-auto no-scrollbar p-2 space-y-1"
         >
           {themeTabs.map((grp, idx) => {
             const isFocused = idx === focusedGroupIdx;
@@ -2087,6 +2109,7 @@ export const TvOsdChannelList: React.FC<TvOsdChannelListProps> = ({
         <div
           ref={epgListContainerRef}
           style={{
+            position: 'relative',
             flex: '1 1 0%',
             minHeight: 0,
             overflowY: 'auto',
@@ -2203,7 +2226,7 @@ export const TvOsdChannelList: React.FC<TvOsdChannelListProps> = ({
     );
   }
 
-  // Determine focused channel favorite state for the bottom Red button label
+  // Determine focused channel favorite state & live/next EPG for the OK overlay preview panel
   const focusedChannelObj = flatChannels[focusedRowIdx] || currentChannel;
   const isFocusedChannelFav = Boolean(
     focusedChannelObj &&
@@ -2211,6 +2234,38 @@ export const TvOsdChannelList: React.FC<TvOsdChannelListProps> = ({
         (f) => f.id === focusedChannelObj.id || f.url === focusedChannelObj.url
       )
   );
+  const nowTsForOsd = Date.now();
+  const formatOsdMins = (mins: number): string => {
+    const safe = Math.max(0, Math.round(mins));
+    if (safe >= 60) {
+      const h = Math.floor(safe / 60);
+      const m = safe % 60;
+      return m > 0 ? `${h}h ${m}m` : `${h}h`;
+    }
+    return `${safe} min`;
+  };
+  const formatStartsInLabel = (startMs: number): string => {
+    const mins = Math.max(0, Math.ceil((startMs - nowTsForOsd) / 60_000));
+    return mins <= 0 ? 'imediat' : `în ${formatOsdMins(mins)}`;
+  };
+  const focusedChEpg = focusedChannelObj
+    ? resolveChannelEpg(focusedChannelObj)
+    : undefined;
+  const focusedNowProg = focusedChEpg?.now;
+  const focusedStats = getEpgTimingStats(focusedNowProg);
+  const focusedUpcoming = focusedChEpg?.upcoming || [];
+  const focusedNextProg = focusedUpcoming[0];
+  const focusedLaterProgs = focusedUpcoming.slice(1, 3);
+  const focusedEffectiveLogo =
+    focusedChannelObj &&
+    (!focusedChannelObj.logo ||
+      /imgur\.com|wikia\.nocookie\.net/i.test(focusedChannelObj.logo))
+      ? focusedChEpg?.icon || focusedChannelObj.logo
+      : focusedChannelObj?.logo;
+  const focusedShortBadge = (focusedChannelObj?.name || '')
+    .replace(/[^a-zA-Z0-9А-Яа-яЁё]/g, '')
+    .slice(0, 2)
+    .toUpperCase();
 
   // ============================================================================
   // VIEW MODE 1: MODERN ROUNDED LIQUID GLASS CHANNEL LIST WINDOW
@@ -2237,10 +2292,10 @@ export const TvOsdChannelList: React.FC<TvOsdChannelListProps> = ({
         display: 'flex',
         flexDirection: 'column',
         overflow: 'hidden',
-        borderRadius: isOverlayMode ? '24px' : '0px',
-        backgroundColor: isOverlayMode ? 'rgba(10, 15, 28, 0.94)' : '#090d16',
-        border: isOverlayMode ? '1px solid rgba(148, 163, 184, 0.22)' : 'none',
-        boxShadow: isOverlayMode ? '0 28px 80px rgba(0, 0, 0, 0.85)' : 'none',
+        borderRadius: isOverlayMode ? '22px' : '0px',
+        backgroundColor: isOverlayMode ? 'rgba(10, 15, 28, 0.88)' : '#090d16',
+        border: isOverlayMode ? '1px solid rgba(148, 163, 184, 0.28)' : 'none',
+        boxShadow: isOverlayMode ? '0 24px 70px rgba(0, 0, 0, 0.82)' : 'none',
         position: 'relative',
       }}
       className={`w-full h-full min-h-0 ${
@@ -2249,19 +2304,28 @@ export const TvOsdChannelList: React.FC<TvOsdChannelListProps> = ({
     >
       {/* Top Integrated Single-Row Header Bar */}
       <div
-        className={`flex items-center justify-between gap-1.5 ${
-          isOverlayMode ? 'px-4 py-3' : 'px-3.5 py-2.5'
-        } bg-white/[0.04] border-b border-white/10 shrink-0 overflow-x-auto no-scrollbar`}
+        style={{
+          padding: isOverlayMode
+            ? isLargeTvOverlay
+              ? '7px 16px'
+              : '6px 12px'
+            : '10px 14px',
+        }}
+        className="flex items-center justify-between bg-white/[0.04] border-b border-white/10 shrink-0 overflow-x-auto no-scrollbar"
       >
-        <div className="flex items-center gap-1.5 min-w-0 shrink-0">
+        <div className="flex items-center min-w-0 shrink-0">
           {enteredFromGroups && (
             <button
               type="button"
               data-osd-action-btn="true"
               onClick={() => setViewMode('groups')}
-              className={`${
-                isOverlayMode ? 'h-9 px-3 text-sm' : 'h-8 px-2.5 text-xs'
-              } rounded-full bg-blue-500/20 hover:bg-blue-500/35 border border-blue-400/40 font-extrabold text-blue-200 whitespace-nowrap shrink-0 inline-flex items-center gap-1 transition-all cursor-pointer`}
+              style={{
+                height: isOverlayMode ? (isLargeTvOverlay ? '36px' : '32px') : '32px',
+                padding: isOverlayMode ? (isLargeTvOverlay ? '0 14px' : '0 10px') : '0 10px',
+                fontSize: isOverlayMode ? (isLargeTvOverlay ? '16px' : '14px') : '12px',
+                marginRight: '8px',
+              }}
+              className="rounded-full bg-blue-500/20 hover:bg-blue-500/35 border border-blue-400/40 font-extrabold text-blue-200 whitespace-nowrap shrink-0 inline-flex items-center transition-all cursor-pointer"
               title="Înapoi la Grupuri (Back)"
             >
               <span>← Grupuri</span>
@@ -2272,44 +2336,79 @@ export const TvOsdChannelList: React.FC<TvOsdChannelListProps> = ({
             type="button"
             data-osd-action-btn="true"
             onClick={openGroupsView}
-            className={`${
-              isOverlayMode ? 'h-9 px-3.5' : 'h-8 px-3'
-            } rounded-full bg-white/[0.07] hover:bg-white/[0.14] border border-white/15 inline-flex items-center gap-2 text-white whitespace-nowrap shrink-0 focus:bg-blue-600 focus:outline-none transition-all cursor-pointer`}
+            style={{
+              height: isOverlayMode ? (isLargeTvOverlay ? '38px' : '34px') : '32px',
+              padding: isOverlayMode ? (isLargeTvOverlay ? '0 15px' : '0 12px') : '0 12px',
+            }}
+            className="rounded-full bg-white/[0.08] hover:bg-white/[0.15] border border-white/15 inline-flex items-center text-white whitespace-nowrap shrink-0 focus:bg-blue-600 focus:outline-none transition-all cursor-pointer"
             title="Deschide Grupuri & Playlist-uri (Butonul Albastru)"
           >
             {selectedThemeId === 'FAV' ? (
-              <Star className={`${isOverlayMode ? 'w-4 h-4' : 'w-3.5 h-3.5'} text-amber-400 fill-amber-400 shrink-0`} />
+              <Star
+                style={{
+                  width: isOverlayMode ? (isLargeTvOverlay ? '18px' : '15px') : '14px',
+                  height: isOverlayMode ? (isLargeTvOverlay ? '18px' : '15px') : '14px',
+                  marginRight: '8px',
+                }}
+                className="text-amber-400 fill-amber-400 shrink-0"
+              />
             ) : (
-              <Tv className={`${isOverlayMode ? 'w-4 h-4' : 'w-3.5 h-3.5'} text-sky-400 shrink-0`} />
+              <Tv
+                style={{
+                  width: isOverlayMode ? (isLargeTvOverlay ? '18px' : '15px') : '14px',
+                  height: isOverlayMode ? (isLargeTvOverlay ? '18px' : '15px') : '14px',
+                  marginRight: '8px',
+                }}
+                className="text-sky-400 shrink-0"
+              />
             )}
-            <span className={`${isOverlayMode ? 'text-sm sm:text-base' : 'text-xs sm:text-sm'} font-extrabold tracking-tight whitespace-nowrap`}>
+            <span
+              style={{
+                fontSize: isOverlayMode ? (isLargeTvOverlay ? '19px' : '15px') : '14px',
+                marginRight: '7px',
+              }}
+              className="font-extrabold tracking-tight whitespace-nowrap"
+            >
               {selectedThemeId === 'FAV'
                 ? 'Favorite TV'
                 : activeThemeTab.shortLabel.replace(/^\s*/, '')}
             </span>
-            <span className={`${isOverlayMode ? 'text-xs' : 'text-[11px]'} font-bold text-sky-300/90 whitespace-nowrap`}>
+            <span
+              style={{
+                fontSize: isOverlayMode ? (isLargeTvOverlay ? '15px' : '13px') : '11px',
+              }}
+              className="font-bold text-sky-300/90 whitespace-nowrap"
+            >
               • {flatChannels.length}
             </span>
           </button>
         </div>
 
         {/* Right-Side Single-Row Controls */}
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex items-center shrink-0">
           <button
             type="button"
             data-osd-action-btn="true"
             onClick={() => changeGroupPage(-1)}
-            className={`hidden sm:inline-flex ${
-              isOverlayMode ? 'h-9 px-3 text-sm' : 'h-8 px-2.5 text-xs'
-            } rounded-full bg-white/[0.06] hover:bg-white/[0.14] border border-white/10 font-bold text-zinc-200 whitespace-nowrap shrink-0 items-center justify-center transition-all cursor-pointer`}
+            style={{
+              height: isOverlayMode ? (isLargeTvOverlay ? '36px' : '32px') : '32px',
+              padding: isOverlayMode ? (isLargeTvOverlay ? '0 13px' : '0 10px') : '0 10px',
+              fontSize: isOverlayMode ? (isLargeTvOverlay ? '16px' : '14px') : '12px',
+              marginRight: '6px',
+            }}
+            className="hidden sm:inline-flex rounded-full bg-white/[0.07] hover:bg-white/[0.15] border border-white/10 font-bold text-zinc-200 whitespace-nowrap shrink-0 items-center justify-center transition-all cursor-pointer"
             title="Pagina anterioară din grup (Săgeată Stânga)"
           >
             ◀ Pag
           </button>
           <span
-            className={`hidden sm:inline-flex ${
-              isOverlayMode ? 'h-9 px-3 text-xs' : 'h-8 px-2.5 text-[11px]'
-            } rounded-full bg-white/[0.04] border border-white/10 font-extrabold text-sky-300 tabular-nums whitespace-nowrap shrink-0 items-center justify-center`}
+            style={{
+              height: isOverlayMode ? (isLargeTvOverlay ? '36px' : '32px') : '32px',
+              padding: isOverlayMode ? (isLargeTvOverlay ? '0 13px' : '0 10px') : '0 10px',
+              fontSize: isOverlayMode ? (isLargeTvOverlay ? '16px' : '14px') : '11px',
+              marginRight: '6px',
+            }}
+            className="hidden sm:inline-flex rounded-full bg-white/[0.05] border border-white/10 font-extrabold text-sky-300 tabular-nums whitespace-nowrap shrink-0 items-center justify-center"
           >
             {currentGroupPage}/{totalGroupPages}
           </span>
@@ -2317,9 +2416,13 @@ export const TvOsdChannelList: React.FC<TvOsdChannelListProps> = ({
             type="button"
             data-osd-action-btn="true"
             onClick={() => changeGroupPage(1)}
-            className={`hidden sm:inline-flex ${
-              isOverlayMode ? 'h-9 px-3 text-sm' : 'h-8 px-2.5 text-xs'
-            } rounded-full bg-white/[0.06] hover:bg-white/[0.14] border border-white/10 font-bold text-zinc-200 whitespace-nowrap shrink-0 items-center justify-center transition-all cursor-pointer`}
+            style={{
+              height: isOverlayMode ? (isLargeTvOverlay ? '36px' : '32px') : '32px',
+              padding: isOverlayMode ? (isLargeTvOverlay ? '0 13px' : '0 10px') : '0 10px',
+              fontSize: isOverlayMode ? (isLargeTvOverlay ? '16px' : '14px') : '12px',
+              marginRight: '8px',
+            }}
+            className="hidden sm:inline-flex rounded-full bg-white/[0.07] hover:bg-white/[0.15] border border-white/10 font-bold text-zinc-200 whitespace-nowrap shrink-0 items-center justify-center transition-all cursor-pointer"
             title="Pagina următoare din grup (Săgeată Dreapta)"
           >
             Pag ▶
@@ -2328,15 +2431,26 @@ export const TvOsdChannelList: React.FC<TvOsdChannelListProps> = ({
             type="button"
             data-osd-action-btn="true"
             onClick={() => setIsSearchBarOpen((v) => !v)}
-            className={`${
-              isOverlayMode ? 'h-9 px-3.5 text-sm' : 'h-8 px-3 text-xs'
-            } rounded-full border font-bold whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 transition-all cursor-pointer ${
+            style={{
+              height: isOverlayMode ? (isLargeTvOverlay ? '36px' : '32px') : '32px',
+              padding: isOverlayMode ? (isLargeTvOverlay ? '0 14px' : '0 11px') : '0 12px',
+              fontSize: isOverlayMode ? (isLargeTvOverlay ? '16px' : '14px') : '12px',
+              marginRight: isOverlayMode && onCloseOverlay ? '8px' : '0px',
+            }}
+            className={`rounded-full border font-bold whitespace-nowrap shrink-0 inline-flex items-center transition-all cursor-pointer ${
               isSearchBarOpen || searchQuery
                 ? 'bg-gradient-to-r from-blue-600 to-sky-500 border-sky-300/60 text-white shadow-[0_0_14px_rgba(56,189,248,0.35)]'
-                : 'bg-white/[0.06] border-white/10 text-zinc-200 hover:bg-white/[0.14]'
+                : 'bg-white/[0.07] border-white/10 text-zinc-200 hover:bg-white/[0.15]'
             }`}
           >
-            <Search className={`${isOverlayMode ? 'w-4 h-4' : 'w-3.5 h-3.5'} shrink-0`} />
+            <Search
+              style={{
+                width: isOverlayMode ? (isLargeTvOverlay ? '16px' : '14px') : '14px',
+                height: isOverlayMode ? (isLargeTvOverlay ? '16px' : '14px') : '14px',
+                marginRight: '6px',
+              }}
+              className="shrink-0"
+            />
             <span>Caută</span>
           </button>
           {isOverlayMode && onCloseOverlay && (
@@ -2345,9 +2459,19 @@ export const TvOsdChannelList: React.FC<TvOsdChannelListProps> = ({
               data-osd-action-btn="true"
               onClick={onCloseOverlay}
               aria-label="Închide lista"
-              className="w-8 h-8 rounded-full bg-white/[0.06] border border-white/10 hover:bg-rose-600 text-xs font-bold text-zinc-200 hover:text-white shrink-0 inline-flex items-center justify-center transition-all cursor-pointer"
+              style={{
+                width: isLargeTvOverlay ? '36px' : '32px',
+                height: isLargeTvOverlay ? '36px' : '32px',
+              }}
+              className="rounded-full bg-white/[0.07] border border-white/15 hover:bg-rose-600 text-zinc-200 hover:text-white shrink-0 inline-flex items-center justify-center transition-all cursor-pointer"
             >
-              </button>
+              <X
+                style={{
+                  width: isLargeTvOverlay ? '18px' : '15px',
+                  height: isLargeTvOverlay ? '18px' : '15px',
+                }}
+              />
+            </button>
           )}
         </div>
       </div>
@@ -2453,202 +2577,918 @@ export const TvOsdChannelList: React.FC<TvOsdChannelListProps> = ({
           </div>
         )}
 
-        {/* ROUNDED MODERN CHANNEL LIST */}
+        {/* 2-PANE TV OVERLAY BODY: Left = 15 Big Channel Rows, Right = Focused Channel ACUM + URMEAZĂ EPG Preview */}
         <div
-          ref={listContainerRef}
-          onScroll={handleListScroll}
-          role="listbox"
-          aria-label="Canale TV"
           style={{
             flex: '1 1 0%',
             minHeight: 0,
-            overflowY: 'auto',
-            overflowX: 'hidden',
-            padding: '6px 8px',
+            display: 'flex',
+            flexDirection: isWideOverlay ? 'row' : 'column',
+            overflow: 'hidden',
           }}
-          className="flex-1 min-h-0 overflow-y-auto no-scrollbar"
         >
-          {visibleChannels.length === 0 ? (
-            <div className="py-16 px-4 text-center text-sm text-zinc-400 space-y-3">
-              <p>
-                {selectedThemeId === 'FAV'
-                  ? 'Nu ai încă niciun canal TV la Favorite. Apasă butonul Albastru (Grupuri) pentru a alege un canal!'
-                  : 'Niciun canal găsit în această categorie.'}
-              </p>
-              <button
-                type="button"
-                onClick={openGroupsView}
-                className="px-4 py-1.5 rounded-full bg-blue-600 text-white text-xs font-bold cursor-pointer"
-              >
-                Deschide Grupuri (Butonul Albastru)
-              </button>
-            </div>
-          ) : (
-            visibleChannels.map((ch, idx) => {
-              const isFocused =
-                focusZone === 'channels' && idx === focusedRowIdx;
-              const isCurrent = ch.id === currentChannel.id;
-              const isFav = favoriteIdSet.has(ch.id);
-              const chEpg = resolveChannelEpg(ch);
-              const nowProg = chEpg?.now;
-              const stats = getEpgTimingStats(nowProg);
-
-              const effectiveLogo =
-                !ch.logo || /imgur\.com|wikia\.nocookie\.net/i.test(ch.logo)
-                  ? chEpg?.icon || ch.logo
-                  : ch.logo;
-
-              const shortBadge = ch.name
-                .replace(/[^a-zA-Z0-9А-Яа-яЁё]/g, '')
-                .slice(0, 2)
-                .toUpperCase();
-
-              return (
+          {/* ROUNDED MODERN CHANNEL LIST */}
+          <div
+            ref={listContainerRef}
+            onScroll={handleListScroll}
+            role="listbox"
+            aria-label="Canale TV"
+            data-osd-page={currentGroupPage}
+            data-osd-total-pages={totalGroupPages}
+            style={{
+              position: 'relative',
+              flex: '1 1 0%',
+              minWidth: 0,
+              minHeight: 0,
+              display: isOverlayMode ? 'flex' : 'block',
+              flexDirection: isOverlayMode ? 'column' : undefined,
+              overflowY: 'auto',
+              overflowX: 'hidden',
+              padding: isOverlayMode
+                ? isLargeTvOverlay
+                  ? '6px 12px'
+                  : '4px 10px'
+                : '6px 8px',
+            }}
+            className="flex-1 min-h-0 overflow-y-auto no-scrollbar"
+          >
+            {visibleChannels.length === 0 ? (
+              <div className="py-16 px-4 text-center text-sm text-zinc-400 space-y-3">
+                <p>
+                  {selectedThemeId === 'FAV'
+                    ? 'Nu ai încă niciun canal TV la Favorite. Apasă butonul Albastru (Grupuri) pentru a alege un canal!'
+                    : 'Niciun canal găsit în această categorie.'}
+                </p>
                 <button
-                  key={`${ch.id}_${idx}`}
                   type="button"
-                  data-osd-channel-row="true"
-                  ref={(el) => {
-                    if (el) rowRefs.current.set(idx, el);
-                    else rowRefs.current.delete(idx);
-                  }}
-                  role="option"
-                  aria-selected={isCurrent}
-                  onFocus={() => {
-                    setFocusZone('channels');
-                    setFocusedRowIdx(idx);
-                  }}
-                  onMouseDown={() => {
-                    clickedChannelIdRef.current = ch.id;
-                    shouldAutoScrollRef.current = false;
-                  }}
-                  onClick={() => {
-                    clickedChannelIdRef.current = ch.id;
-                    shouldAutoScrollRef.current = false;
-                    setFocusZone('channels');
-                    setFocusedRowIdx(idx);
-                    selectChannelRow(ch, true);
-                  }}
+                  onClick={openGroupsView}
+                  className="px-4 py-1.5 rounded-full bg-blue-600 text-white text-xs font-bold cursor-pointer"
+                >
+                  Deschide Grupuri (Butonul Albastru)
+                </button>
+              </div>
+            ) : (
+              visibleChannels.map((ch, localIdx) => {
+                const idx = visibleStartIndex + localIdx;
+                const isFocused =
+                  focusZone === 'channels' && idx === focusedRowIdx;
+                const isCurrent = ch.id === currentChannel.id;
+                const isFav = favoriteIdSet.has(ch.id);
+                const chEpg = resolveChannelEpg(ch);
+                const nowProg = chEpg?.now;
+                const nextProg = chEpg?.upcoming?.[0];
+                const stats = getEpgTimingStats(nowProg);
+                const useCompactSingleLineOverlay =
+                  isOverlayMode && !isTallTvViewport;
+
+                const effectiveLogo = resolveSafeTvChannelLogo(
+                  ch.name,
+                  ch.logo,
+                  chEpg?.icon
+                );
+
+                const shortBadge = ch.name
+                  .replace(/[^a-zA-Z0-9А-Яа-яЁё]/g, '')
+                  .slice(0, 2)
+                  .toUpperCase();
+
+                return (
+                  <button
+                    key={`${ch.id}_${idx}`}
+                    type="button"
+                    data-osd-channel-row="true"
+                    data-osd-row-idx={idx}
+                    ref={(el) => {
+                      if (el) rowRefs.current.set(idx, el);
+                      else rowRefs.current.delete(idx);
+                    }}
+                    role="option"
+                    aria-selected={isCurrent}
+                    onFocus={() => {
+                      setFocusZone('channels');
+                      setFocusedRowIdx(idx);
+                    }}
+                    onMouseDown={() => {
+                      clickedChannelIdRef.current = ch.id;
+                      shouldAutoScrollRef.current = false;
+                    }}
+                    onClick={() => {
+                      clickedChannelIdRef.current = ch.id;
+                      shouldAutoScrollRef.current = false;
+                      setFocusZone('channels');
+                      setFocusedRowIdx(idx);
+                      selectChannelRow(ch, true);
+                    }}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      width: '100%',
+                      flex: isOverlayMode ? '1 1 0%' : undefined,
+                      height: isOverlayMode ? undefined : '48px',
+                      minHeight: isOverlayMode
+                        ? useCompactSingleLineOverlay
+                          ? '31px'
+                          : isLargeTvOverlay
+                            ? '44px'
+                            : '42px'
+                        : '48px',
+                      maxHeight: isOverlayMode
+                        ? useCompactSingleLineOverlay
+                          ? '35px'
+                          : isLargeTvOverlay
+                            ? '49px'
+                            : '46px'
+                        : '48px',
+                      marginBottom: isOverlayMode ? '1px' : '3px',
+                      paddingLeft: isOverlayMode
+                        ? isLargeTvOverlay
+                          ? '14px'
+                          : '10px'
+                        : '10px',
+                      paddingRight: isOverlayMode
+                        ? isLargeTvOverlay
+                          ? '14px'
+                          : '10px'
+                        : '10px',
+                      borderRadius: isOverlayMode ? '11px' : '14px',
+                      background: isFocused
+                        ? 'linear-gradient(90deg, rgba(37, 99, 235, 0.88) 0%, rgba(14, 165, 233, 0.72) 100%)'
+                        : isCurrent
+                          ? 'rgba(255, 255, 255, 0.11)'
+                          : 'transparent',
+                      border: isFocused
+                        ? '1px solid rgba(125, 211, 252, 0.88)'
+                        : isCurrent
+                          ? '1px solid rgba(255, 255, 255, 0.16)'
+                          : '1px solid transparent',
+                      boxShadow: isFocused
+                        ? '0 4px 18px rgba(14, 165, 233, 0.34)'
+                        : 'none',
+                    }}
+                    className="w-full text-left transition-none cursor-pointer outline-none hover:bg-white/[0.06]"
+                  >
+                    {/* LEFT: Channel Number + Logo with crisp fallback badge */}
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        flexShrink: 0,
+                        marginRight: isOverlayMode
+                          ? isLargeTvOverlay
+                            ? '12px'
+                            : '9px'
+                          : '10px',
+                      }}
+                    >
+                      <span
+                        style={{
+                          width: isOverlayMode
+                            ? isLargeTvOverlay
+                              ? '38px'
+                              : '30px'
+                            : '24px',
+                          fontSize: isOverlayMode
+                            ? isLargeTvOverlay
+                              ? '20px'
+                              : '16px'
+                            : '12px',
+                          marginRight: isOverlayMode
+                            ? isLargeTvOverlay
+                              ? '10px'
+                              : '8px'
+                            : '8px',
+                          textAlign: 'right',
+                          fontWeight: 800,
+                          color: isFocused ? '#ffffff' : '#94a3b8',
+                          fontVariantNumeric: 'tabular-nums',
+                        }}
+                      >
+                        {idx + 1}
+                      </span>
+
+                      <div
+                        style={{
+                          width: isOverlayMode
+                            ? useCompactSingleLineOverlay
+                              ? '34px'
+                              : isLargeTvOverlay
+                                ? '44px'
+                                : '36px'
+                            : '32px',
+                          height: isOverlayMode
+                            ? useCompactSingleLineOverlay
+                              ? '24px'
+                              : isLargeTvOverlay
+                                ? '30px'
+                                : '26px'
+                            : '24px',
+                          borderRadius: isLargeTvOverlay ? '8px' : '6px',
+                        }}
+                        className="relative bg-white/10 border border-white/15 flex items-center justify-center overflow-hidden shrink-0"
+                      >
+                        <span
+                          style={{
+                            fontSize: isOverlayMode
+                              ? isLargeTvOverlay
+                                ? '12px'
+                                : '10px'
+                              : '10px',
+                          }}
+                          className="font-extrabold text-sky-300 select-none"
+                        >
+                          {shortBadge || 'TV'}
+                        </span>
+                        {effectiveLogo && (
+                          <img
+                            src={effectiveLogo}
+                            alt=""
+                            loading="lazy"
+                            onError={(e) => {
+                              e.currentTarget.style.display = 'none';
+                            }}
+                            className="absolute inset-0 w-full h-full object-contain bg-slate-900 p-0.5"
+                          />
+                        )}
+                      </div>
+                    </div>
+
+                    {/* CENTER: Channel Name + Live EPG Show (+ Next Show preview inline on 1080p TV / mobile focused row) */}
+                    <div
+                      style={{
+                        flex: '1 1 0%',
+                        minWidth: 0,
+                        display: 'flex',
+                        flexDirection: useCompactSingleLineOverlay
+                          ? 'row'
+                          : 'column',
+                        alignItems: useCompactSingleLineOverlay
+                          ? 'center'
+                          : undefined,
+                        justifyContent: useCompactSingleLineOverlay
+                          ? undefined
+                          : 'center',
+                      }}
+                    >
+                      <div
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          minWidth: 0,
+                          flexShrink: useCompactSingleLineOverlay ? 0 : undefined,
+                          maxWidth: useCompactSingleLineOverlay
+                            ? '46%'
+                            : undefined,
+                          marginRight: useCompactSingleLineOverlay
+                            ? '10px'
+                            : undefined,
+                        }}
+                      >
+                        {isFav && selectedThemeId !== 'FAV' && (
+                          <span
+                            style={{
+                              fontSize: isLargeTvOverlay ? '16px' : '12px',
+                              marginRight: '5px',
+                            }}
+                            className="text-amber-400 leading-none shrink-0"
+                            aria-hidden="true"
+                          >
+                            ★
+                          </span>
+                        )}
+                        <span
+                          style={{
+                            fontSize: isOverlayMode
+                              ? isLargeTvOverlay
+                                ? '21px'
+                                : useCompactSingleLineOverlay
+                                  ? '18px'
+                                  : '17px'
+                              : '14px',
+                            lineHeight: 1.12,
+                          }}
+                          className="font-extrabold text-white truncate"
+                        >
+                          {ch.name}
+                        </span>
+                      </div>
+
+                      {nowProg && (
+                        <div
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            minWidth: 0,
+                            flex: useCompactSingleLineOverlay
+                              ? '1 1 0%'
+                              : undefined,
+                            marginTop: useCompactSingleLineOverlay
+                              ? '0px'
+                              : '2px',
+                          }}
+                        >
+                          <span
+                            style={{
+                              width: isLargeTvOverlay ? '7px' : '6px',
+                              height: isLargeTvOverlay ? '7px' : '6px',
+                              marginRight: '6px',
+                            }}
+                            className="rounded-full bg-emerald-400 shrink-0"
+                          />
+                          <span
+                            style={{
+                              fontSize: isOverlayMode
+                                ? isLargeTvOverlay
+                                  ? '16px'
+                                  : useCompactSingleLineOverlay
+                                    ? '15px'
+                                    : '14px'
+                                : '12px',
+                              lineHeight: 1.12,
+                              color: isFocused ? '#fef08a' : '#cbd5e1',
+                            }}
+                            className="font-semibold truncate"
+                          >
+                            {nowProg.title}
+                          </span>
+                        </div>
+                      )}
+
+                      {isOverlayMode && !isWideOverlay && isFocused && nextProg && (
+                        <div
+                          style={{
+                            fontSize: '13px',
+                            color: '#fbbf24',
+                            marginTop: '1px',
+                          }}
+                          className="font-bold truncate"
+                        >
+                          Urmează: {nextProg.title} ({formatStartsInLabel(nextProg.start)})
+                        </div>
+                      )}
+                    </div>
+
+                    {/* RIGHT: +Remaining Minutes + Large High-Contrast Progress Bar + Right-Aligned Next Show underneath */}
+                    {(nowProg || (isWideOverlay && nextProg)) && (
+                      <div
+                        style={{
+                          display: 'flex',
+                          flexDirection: 'column',
+                          alignItems: 'flex-end',
+                          justifyContent: 'center',
+                          flexShrink: 0,
+                          marginLeft: isLargeTvOverlay ? '14px' : '10px',
+                        }}
+                      >
+                        {nowProg && (
+                          <div
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'flex-end',
+                            }}
+                          >
+                            <span
+                              style={{
+                                fontSize: isOverlayMode
+                                  ? isLargeTvOverlay
+                                    ? '17px'
+                                    : '14px'
+                                  : '12px',
+                                lineHeight: 1.1,
+                                marginRight: isOverlayMode
+                                  ? isLargeTvOverlay
+                                    ? '10px'
+                                    : '8px'
+                                  : '7px',
+                                color: isFocused ? '#ffffff' : '#e2e8f0',
+                                fontWeight: 800,
+                                fontVariantNumeric: 'tabular-nums',
+                                whiteSpace: 'nowrap',
+                              }}
+                            >
+                              +{stats.remainingMin}m
+                            </span>
+                            <span
+                              style={{
+                                width: isOverlayMode
+                                  ? isLargeTvOverlay
+                                    ? '138px'
+                                    : '104px'
+                                  : '72px',
+                                height: isOverlayMode
+                                  ? isLargeTvOverlay
+                                    ? '12px'
+                                    : '10px'
+                                  : '9px',
+                                borderRadius: '999px',
+                                backgroundColor: isFocused
+                                  ? 'rgba(15, 23, 42, 0.52)'
+                                  : 'rgba(15, 23, 42, 0.78)',
+                                border: isFocused
+                                  ? '1.5px solid rgba(255, 255, 255, 0.72)'
+                                  : '1.5px solid rgba(148, 163, 184, 0.45)',
+                                overflow: 'hidden',
+                                display: 'inline-block',
+                                flexShrink: 0,
+                              }}
+                            >
+                              <span
+                                style={{
+                                  display: 'block',
+                                  height: '100%',
+                                  borderRadius: '999px',
+                                  width: `${Math.max(4, stats.progress)}%`,
+                                  background: isFocused
+                                    ? '#ffffff'
+                                    : 'linear-gradient(90deg, #38bdf8 0%, #22d3ee 100%)',
+                                  boxShadow: isFocused
+                                    ? '0 0 10px rgba(255, 255, 255, 0.85)'
+                                    : '0 0 8px rgba(56, 189, 248, 0.55)',
+                                }}
+                              />
+                            </span>
+                          </div>
+                        )}
+
+                        {isWideOverlay && nextProg && (
+                          <div
+                            style={{
+                              fontSize: isLargeTvOverlay ? '15px' : '12px',
+                              lineHeight: 1.12,
+                              fontWeight: 700,
+                              color: isFocused ? '#fef08a' : '#fbbf24',
+                              textAlign: 'right',
+                              marginTop: isLargeTvOverlay ? '2px' : '1px',
+                              maxWidth: isLargeTvOverlay ? '280px' : '210px',
+                              whiteSpace: 'nowrap',
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                            }}
+                          >
+                            Urmează: {nextProg.title}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </button>
+                );
+              })
+            )}
+          </div>
+
+          {/* RIGHT PANE (Smart TV / Wide Overlay): Focused Channel EPG Preview (ACUM + URMEAZĂ + în X min + Mai târziu) */}
+          {isWideOverlay && focusedChannelObj && (
+            <aside
+              data-tv-osd-epg-preview="true"
+              style={{
+                width: isLargeTvOverlay ? '30%' : '31%',
+                minWidth: isLargeTvOverlay ? '370px' : '285px',
+                maxWidth: isLargeTvOverlay ? '420px' : '330px',
+                borderLeft: '1px solid rgba(255, 255, 255, 0.12)',
+                background:
+                  'linear-gradient(180deg, rgba(15, 23, 42, 0.68) 0%, rgba(2, 6, 23, 0.78) 100%)',
+                padding: isLargeTvOverlay ? '16px 18px' : '10px 12px',
+                display: 'flex',
+                flexDirection: 'column',
+                overflow: 'hidden',
+                flexShrink: 0,
+              }}
+            >
+              {/* Focused Channel Identity Header */}
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  paddingBottom: isLargeTvOverlay ? '12px' : '8px',
+                  marginBottom: isLargeTvOverlay ? '12px' : '8px',
+                  borderBottom: '1px solid rgba(255, 255, 255, 0.12)',
+                  flexShrink: 0,
+                }}
+              >
+                <div
                   style={{
                     display: 'flex',
                     alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: isOverlayMode ? '12px' : '10px',
-                    width: '100%',
-                    height: isOverlayMode ? '58px' : '48px',
-                    minHeight: isOverlayMode ? '58px' : '48px',
-                    maxHeight: isOverlayMode ? '58px' : '48px',
-                    marginBottom: isOverlayMode ? '4px' : '3px',
-                    paddingLeft: isOverlayMode ? '14px' : '10px',
-                    paddingRight: isOverlayMode ? '14px' : '10px',
-                    borderRadius: isOverlayMode ? '16px' : '14px',
-                    background: isFocused
-                      ? 'linear-gradient(90deg, rgba(37, 99, 235, 0.82) 0%, rgba(14, 165, 233, 0.65) 100%)'
-                      : isCurrent
-                        ? 'rgba(255, 255, 255, 0.10)'
-                        : 'transparent',
-                    border: isFocused
-                      ? '1px solid rgba(125, 211, 252, 0.78)'
-                      : isCurrent
-                        ? '1px solid rgba(255, 255, 255, 0.14)'
-                        : '1px solid transparent',
-                    boxShadow: isFocused
-                      ? '0 6px 20px rgba(14, 165, 233, 0.28)'
-                      : 'none',
+                    minWidth: 0,
+                    flex: '1 1 0%',
                   }}
-                  className="w-full text-left transition-none cursor-pointer outline-none hover:bg-white/[0.06]"
                 >
-                  {/* LEFT: Channel Number + Logo with crisp fallback badge */}
-                  <div className={`flex items-center ${isOverlayMode ? 'gap-2.5' : 'gap-2'} shrink-0`}>
+                  <div
+                    style={{
+                      width: isLargeTvOverlay ? '54px' : '42px',
+                      height: isLargeTvOverlay ? '38px' : '30px',
+                      borderRadius: '10px',
+                      marginRight: isLargeTvOverlay ? '10px' : '8px',
+                      flexShrink: 0,
+                    }}
+                    className="relative bg-white/10 border border-white/15 flex items-center justify-center overflow-hidden"
+                  >
                     <span
-                      className={`${isOverlayMode ? 'w-7 text-sm' : 'w-6 text-xs'} text-right font-extrabold tabular-nums ${
-                        isFocused ? 'text-white' : 'text-slate-400'
-                      }`}
+                      style={{ fontSize: isLargeTvOverlay ? '14px' : '11px' }}
+                      className="font-extrabold text-sky-300 select-none"
                     >
-                      {idx + 1}
+                      {focusedShortBadge || 'TV'}
                     </span>
-
-                    <div
-                      className={`relative ${
-                        isOverlayMode ? 'w-10 h-7 rounded-lg' : 'w-8 h-6 rounded-md'
-                      } bg-white/10 border border-white/15 flex items-center justify-center overflow-hidden shrink-0`}
-                    >
-                      <span className={`${isOverlayMode ? 'text-[11px]' : 'text-[10px]'} font-extrabold text-sky-300 select-none`}>
-                        {shortBadge || 'TV'}
-                      </span>
-                      {effectiveLogo && (
-                        <img
-                          src={effectiveLogo}
-                          alt=""
-                          loading="lazy"
-                          onError={(e) => {
-                            e.currentTarget.style.display = 'none';
-                          }}
-                          className="absolute inset-0 w-full h-full object-contain bg-slate-900 p-0.5"
-                        />
-                      )}
-                    </div>
-                  </div>
-
-                  {/* CENTER: Full Readable Channel Name (Line 1) + Live EPG Show (Line 2) */}
-                  <div className="flex-1 min-w-0 flex flex-col justify-center">
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      {isFav && selectedThemeId !== 'FAV' && (
-                        <span className="text-amber-400 text-xs leading-none shrink-0">
-                          </span>
-                      )}
-                      <span
-                        className={`${
-                          isOverlayMode ? 'text-[17px]' : 'text-[14px]'
-                        } font-extrabold text-white truncate leading-tight`}
-                      >
-                        {ch.name}
-                      </span>
-                    </div>
-
-                    {nowProg && (
-                      <div className="flex items-center gap-1.5 min-w-0 mt-0.5">
-                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />
-                        <span
-                          className={`${
-                            isOverlayMode ? 'text-[14px]' : 'text-[12px]'
-                          } font-semibold truncate leading-tight ${
-                            isFocused ? 'text-amber-200' : 'text-slate-300'
-                          }`}
-                        >
-                          {nowProg.title}
-                        </span>
-                      </div>
+                    {focusedEffectiveLogo && (
+                      <img
+                        src={focusedEffectiveLogo}
+                        alt=""
+                        onError={(e) => {
+                          e.currentTarget.style.display = 'none';
+                        }}
+                        className="absolute inset-0 w-full h-full object-contain bg-slate-900 p-1"
+                      />
                     )}
                   </div>
+                  <div style={{ minWidth: 0, flex: '1 1 0%' }}>
+                    <div
+                      style={{
+                        fontSize: isLargeTvOverlay ? '13px' : '11px',
+                        color: '#94a3b8',
+                        fontWeight: 700,
+                        marginBottom: '1px',
+                      }}
+                    >
+                      Canal #{Math.max(1, focusedRowIdx + 1)}
+                      {isFocusedChannelFav ? ' • ★ Favorit' : ''}
+                    </div>
+                    <div
+                      style={{
+                        fontSize: isLargeTvOverlay ? '22px' : '17px',
+                        fontWeight: 800,
+                        color: '#ffffff',
+                        lineHeight: 1.15,
+                      }}
+                      className="truncate"
+                    >
+                      {focusedChannelObj.name}
+                    </div>
+                  </div>
+                </div>
+                <div
+                  style={{
+                    fontSize: isLargeTvOverlay ? '19px' : '15px',
+                    fontWeight: 800,
+                    color: '#e2e8f0',
+                    marginLeft: '10px',
+                    flexShrink: 0,
+                    fontVariantNumeric: 'tabular-nums',
+                  }}
+                >
+                  {new Date(nowTsForOsd).toLocaleTimeString('ro-RO', {
+                    hour: '2-digit',
+                    minute: '2-digit',
+                  })}
+                </div>
+              </div>
 
-                  {/* RIGHT: +Remaining Minutes + Progress Pill */}
-                  {nowProg && (
-                    <div className="flex items-center gap-2 shrink-0 pl-1">
-                      <span
-                        className={`${isOverlayMode ? 'text-[13px]' : 'text-[11px]'} font-bold tabular-nums ${
-                          isFocused ? 'text-white' : 'text-slate-400'
-                        }`}
+              {focusedNowProg || focusedNextProg ? (
+                <div
+                  style={{
+                    flex: '1 1 0%',
+                    minHeight: 0,
+                    display: 'flex',
+                    flexDirection: 'column',
+                    overflow: 'hidden',
+                  }}
+                >
+                  {/* BLOCK 1: ACUM (Current Programme) */}
+                  {focusedNowProg && (
+                    <div
+                      style={{
+                        backgroundColor: 'rgba(30, 58, 138, 0.34)',
+                        border: '1px solid rgba(56, 189, 248, 0.36)',
+                        borderRadius: '14px',
+                        padding: isLargeTvOverlay ? '13px 15px' : '10px 12px',
+                        marginBottom: isLargeTvOverlay ? '12px' : '8px',
+                        flexShrink: 0,
+                      }}
+                    >
+                      <div
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          marginBottom: isLargeTvOverlay ? '7px' : '5px',
+                        }}
                       >
-                        +{stats.remainingMin}m
-                      </span>
-                      <span
-                        className={`${
-                          isOverlayMode ? 'w-10 h-2' : 'w-8 h-1.5'
-                        } rounded-full bg-white/20 overflow-hidden inline-block`}
-                      >
+                        <div style={{ display: 'flex', alignItems: 'center' }}>
+                          <span
+                            style={{
+                              fontSize: isLargeTvOverlay ? '12px' : '11px',
+                              fontWeight: 900,
+                              padding: isLargeTvOverlay
+                                ? '2px 9px'
+                                : '2px 7px',
+                              borderRadius: '999px',
+                              backgroundColor: '#10b981',
+                              color: '#022c22',
+                              marginRight: '8px',
+                              letterSpacing: '0.04em',
+                            }}
+                          >
+                            ACUM
+                          </span>
+                          <span
+                            style={{
+                              fontSize: isLargeTvOverlay ? '16px' : '13px',
+                              fontWeight: 700,
+                              color: '#e2e8f0',
+                              fontVariantNumeric: 'tabular-nums',
+                            }}
+                          >
+                            {formatEpgTime(focusedNowProg.start)} –{' '}
+                            {formatEpgTime(focusedNowProg.stop)}
+                          </span>
+                        </div>
                         <span
-                          className={`block h-full rounded-full ${
-                            isFocused ? 'bg-white' : 'bg-sky-400'
-                          }`}
-                          style={{ width: `${stats.progress}%` }}
+                          style={{
+                            fontSize: isLargeTvOverlay ? '16px' : '13px',
+                            fontWeight: 800,
+                            color: '#38bdf8',
+                            whiteSpace: 'nowrap',
+                            fontVariantNumeric: 'tabular-nums',
+                          }}
+                        >
+                          încă {formatOsdMins(focusedStats.remainingMin)}
+                        </span>
+                      </div>
+
+                      <div
+                        style={{
+                          fontSize: isLargeTvOverlay ? '22px' : '17px',
+                          fontWeight: 800,
+                          color: '#ffffff',
+                          lineHeight: 1.2,
+                          marginBottom: isLargeTvOverlay ? '9px' : '6px',
+                          display: '-webkit-box',
+                          WebkitLineClamp: 2,
+                          WebkitBoxOrient: 'vertical',
+                          overflow: 'hidden',
+                        }}
+                      >
+                        {focusedNowProg.title}
+                      </div>
+
+                      {/* Progress bar */}
+                      <div
+                        style={{
+                          width: '100%',
+                          height: isLargeTvOverlay ? '13px' : '10px',
+                          borderRadius: '999px',
+                          backgroundColor: 'rgba(15, 23, 42, 0.78)',
+                          border: '1.5px solid rgba(148, 163, 184, 0.45)',
+                          overflow: 'hidden',
+                          marginBottom: focusedNowProg.desc
+                            ? isLargeTvOverlay
+                              ? '9px'
+                              : '6px'
+                            : '0px',
+                        }}
+                      >
+                        <div
+                          style={{
+                            width: `${Math.max(4, focusedStats.progress)}%`,
+                            height: '100%',
+                            borderRadius: '999px',
+                            background:
+                              'linear-gradient(90deg, #38bdf8 0%, #22d3ee 100%)',
+                            boxShadow: '0 0 10px rgba(56, 189, 248, 0.6)',
+                          }}
                         />
-                      </span>
+                      </div>
+
+                      {focusedNowProg.desc && (
+                        <p
+                          style={{
+                            fontSize: isLargeTvOverlay ? '14px' : '12px',
+                            lineHeight: 1.35,
+                            color: '#cbd5e1',
+                            margin: 0,
+                            display: '-webkit-box',
+                            WebkitLineClamp: isLargeTvOverlay ? 2 : 2,
+                            WebkitBoxOrient: 'vertical',
+                            overflow: 'hidden',
+                          }}
+                        >
+                          {focusedNowProg.desc}
+                        </p>
+                      )}
                     </div>
                   )}
-                </button>
-              );
-            })
+
+                  {/* BLOCK 2: URMEAZĂ (Next Programme + Countdown) */}
+                  {focusedNextProg && (
+                    <div
+                      data-tv-osd-next-programme="true"
+                      style={{
+                        backgroundColor: 'rgba(245, 158, 11, 0.14)',
+                        border: '1px solid rgba(251, 191, 36, 0.48)',
+                        borderRadius: '14px',
+                        padding: isLargeTvOverlay ? '13px 15px' : '10px 12px',
+                        marginBottom:
+                          focusedLaterProgs.length > 0
+                            ? isLargeTvOverlay
+                              ? '12px'
+                              : '8px'
+                            : '0px',
+                        flexShrink: 0,
+                      }}
+                    >
+                      <div
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          marginBottom: isLargeTvOverlay ? '7px' : '5px',
+                        }}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center' }}>
+                          <span
+                            style={{
+                              fontSize: isLargeTvOverlay ? '12px' : '11px',
+                              fontWeight: 900,
+                              padding: isLargeTvOverlay
+                                ? '2px 9px'
+                                : '2px 7px',
+                              borderRadius: '999px',
+                              backgroundColor: '#fbbf24',
+                              color: '#1c1917',
+                              marginRight: '8px',
+                              letterSpacing: '0.04em',
+                            }}
+                          >
+                            URMEAZĂ
+                          </span>
+                          <span
+                            style={{
+                              fontSize: isLargeTvOverlay ? '16px' : '13px',
+                              fontWeight: 700,
+                              color: '#fef3c7',
+                              fontVariantNumeric: 'tabular-nums',
+                            }}
+                          >
+                            {formatEpgTime(focusedNextProg.start)} –{' '}
+                            {formatEpgTime(focusedNextProg.stop)}
+                          </span>
+                        </div>
+                        <span
+                          style={{
+                            fontSize: isLargeTvOverlay ? '19px' : '15px',
+                            fontWeight: 900,
+                            color: '#fbbf24',
+                            whiteSpace: 'nowrap',
+                            fontVariantNumeric: 'tabular-nums',
+                          }}
+                        >
+                          {formatStartsInLabel(focusedNextProg.start)}
+                        </span>
+                      </div>
+
+                      <div
+                        style={{
+                          fontSize: isLargeTvOverlay ? '21px' : '16px',
+                          fontWeight: 800,
+                          color: '#ffffff',
+                          lineHeight: 1.2,
+                          marginBottom:
+                            isLargeTvOverlay && focusedNextProg.desc
+                              ? '6px'
+                              : '0px',
+                          display: '-webkit-box',
+                          WebkitLineClamp: 2,
+                          WebkitBoxOrient: 'vertical',
+                          overflow: 'hidden',
+                        }}
+                      >
+                        {focusedNextProg.title}
+                      </div>
+
+                      {isLargeTvOverlay && focusedNextProg.desc && (
+                        <p
+                          style={{
+                            fontSize: '14px',
+                            lineHeight: 1.32,
+                            color: '#cbd5e1',
+                            margin: 0,
+                            display: '-webkit-box',
+                            WebkitLineClamp: 2,
+                            WebkitBoxOrient: 'vertical',
+                            overflow: 'hidden',
+                          }}
+                        >
+                          {focusedNextProg.desc}
+                        </p>
+                      )}
+                    </div>
+                  )}
+
+                  {/* BLOCK 3: MAI TÂRZIU (Following 1-2 Programmes) */}
+                  {focusedLaterProgs.length > 0 && (
+                    <div
+                      style={{
+                        borderTop: '1px solid rgba(255, 255, 255, 0.1)',
+                        paddingTop: isLargeTvOverlay ? '10px' : '6px',
+                        flex: '1 1 0%',
+                        minHeight: 0,
+                        overflow: 'hidden',
+                      }}
+                    >
+                      <div
+                        style={{
+                          fontSize: isLargeTvOverlay ? '12px' : '11px',
+                          fontWeight: 800,
+                          color: '#94a3b8',
+                          letterSpacing: '0.08em',
+                          textTransform: 'uppercase',
+                          marginBottom: isLargeTvOverlay ? '7px' : '4px',
+                        }}
+                      >
+                        Mai târziu
+                      </div>
+                      {focusedLaterProgs.map((prog, lIdx) => (
+                        <div
+                          key={`osd_later_${prog.start}_${lIdx}`}
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            padding: isLargeTvOverlay ? '6px 0' : '4px 0',
+                            borderBottom:
+                              lIdx < focusedLaterProgs.length - 1
+                                ? '1px solid rgba(255, 255, 255, 0.06)'
+                                : 'none',
+                          }}
+                        >
+                          <div
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              minWidth: 0,
+                              flex: '1 1 0%',
+                              marginRight: '8px',
+                            }}
+                          >
+                            <span
+                              style={{
+                                fontSize: isLargeTvOverlay ? '15px' : '13px',
+                                fontWeight: 700,
+                                color: '#94a3b8',
+                                marginRight: '8px',
+                                flexShrink: 0,
+                                fontVariantNumeric: 'tabular-nums',
+                              }}
+                            >
+                              {formatEpgTime(prog.start)}
+                            </span>
+                            <span
+                              style={{
+                                fontSize: isLargeTvOverlay ? '16px' : '13px',
+                                fontWeight: 700,
+                                color: '#f1f5f9',
+                              }}
+                              className="truncate"
+                            >
+                              {prog.title}
+                            </span>
+                          </div>
+                          <span
+                            style={{
+                              fontSize: isLargeTvOverlay ? '15px' : '12px',
+                              fontWeight: 700,
+                              color: '#fbbf24',
+                              whiteSpace: 'nowrap',
+                              flexShrink: 0,
+                              fontVariantNumeric: 'tabular-nums',
+                            }}
+                          >
+                            {formatStartsInLabel(prog.start)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div
+                  style={{
+                    flex: '1 1 0%',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    textAlign: 'center',
+                    color: '#94a3b8',
+                    fontSize: isLargeTvOverlay ? '17px' : '14px',
+                    fontWeight: 600,
+                    padding: '16px',
+                  }}
+                >
+                  Program EPG indisponibil pentru acest canal
+                </div>
+              )}
+            </aside>
           )}
         </div>
       </div>
@@ -2708,19 +3548,53 @@ export const TvOsdChannelList: React.FC<TvOsdChannelListProps> = ({
 
       {/* Bottom Integrated 4-Color Remote Legend Bar */}
       <div
-        className={`border-t border-white/10 bg-black/40 ${
-          isOverlayMode ? 'px-4 py-3 text-sm' : 'px-3.5 py-2.5 text-xs'
-        } flex items-center justify-between gap-2 font-bold text-zinc-200 shrink-0 overflow-x-auto no-scrollbar`}
+        style={{
+          padding: isOverlayMode
+            ? isLargeTvOverlay
+              ? '7px 16px'
+              : '6px 12px'
+            : '10px 14px',
+          fontSize: isOverlayMode ? (isLargeTvOverlay ? '15px' : '13px') : '12px',
+        }}
+        className="border-t border-white/10 bg-black/40 flex items-center justify-between font-bold text-zinc-200 shrink-0 overflow-x-auto no-scrollbar"
       >
-        <div className="flex items-center gap-1.5 sm:gap-2 mx-auto sm:mx-0 sm:ml-auto whitespace-nowrap">
+        {isWideOverlay && (
+          <div
+            style={{
+              fontSize: isLargeTvOverlay ? '14px' : '12px',
+              color: '#94a3b8',
+              marginRight: '12px',
+              whiteSpace: 'nowrap',
+            }}
+            className="font-semibold shrink-0"
+          >
+            ◀ ▶ Pagină • ▲ ▼ Canal • OK Redă
+          </div>
+        )}
+        <div className="flex items-center mx-auto sm:mx-0 sm:ml-auto whitespace-nowrap">
           <button
             type="button"
             data-osd-action-btn="true"
             onClick={triggerRedFavActionForFocusedChannel}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/[0.06] hover:bg-white/15 text-white whitespace-nowrap shrink-0 cursor-pointer"
+            style={{
+              padding: isOverlayMode
+                ? isLargeTvOverlay
+                  ? '4px 13px'
+                  : '3px 10px'
+                : '4px 10px',
+              marginRight: '7px',
+            }}
+            className="inline-flex items-center rounded-full bg-white/[0.07] hover:bg-white/15 text-white whitespace-nowrap shrink-0 cursor-pointer"
             title="Butonul Roșu: Șterge din Favorite (cu confirmare) / Adaugă la Favorite"
           >
-            <span className="w-2.5 h-2.5 rounded-full bg-rose-500 inline-block shrink-0" />
+            <span
+              style={{
+                width: isLargeTvOverlay ? '10px' : '9px',
+                height: isLargeTvOverlay ? '10px' : '9px',
+                marginRight: '6px',
+              }}
+              className="rounded-full bg-rose-500 inline-block shrink-0"
+            />
             <span>{isFocusedChannelFav ? 'Șterge Fav' : '+Fav'}</span>
           </button>
 
@@ -2728,10 +3602,25 @@ export const TvOsdChannelList: React.FC<TvOsdChannelListProps> = ({
             type="button"
             data-osd-action-btn="true"
             onClick={openDetailedEpgForFocusedChannel}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/[0.06] hover:bg-white/15 text-white whitespace-nowrap shrink-0 cursor-pointer"
+            style={{
+              padding: isOverlayMode
+                ? isLargeTvOverlay
+                  ? '4px 13px'
+                  : '3px 10px'
+                : '4px 10px',
+              marginRight: '7px',
+            }}
+            className="inline-flex items-center rounded-full bg-white/[0.07] hover:bg-white/15 text-white whitespace-nowrap shrink-0 cursor-pointer"
             title="Butonul Verde: EPG Detaliat pentru canalul selectat"
           >
-            <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 inline-block shrink-0" />
+            <span
+              style={{
+                width: isLargeTvOverlay ? '10px' : '9px',
+                height: isLargeTvOverlay ? '10px' : '9px',
+                marginRight: '6px',
+              }}
+              className="rounded-full bg-emerald-400 inline-block shrink-0"
+            />
             <span>EPG Detaliat</span>
           </button>
 
@@ -2739,10 +3628,25 @@ export const TvOsdChannelList: React.FC<TvOsdChannelListProps> = ({
             type="button"
             data-osd-action-btn="true"
             onClick={openArchiveForFocusedChannel}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/[0.06] hover:bg-white/15 text-white whitespace-nowrap shrink-0 cursor-pointer"
+            style={{
+              padding: isOverlayMode
+                ? isLargeTvOverlay
+                  ? '4px 13px'
+                  : '3px 10px'
+                : '4px 10px',
+              marginRight: '7px',
+            }}
+            className="inline-flex items-center rounded-full bg-white/[0.07] hover:bg-white/15 text-white whitespace-nowrap shrink-0 cursor-pointer"
             title="Butonul Galben: Arhivă TV Catch-up"
           >
-            <span className="w-2.5 h-2.5 rounded-full bg-amber-400 inline-block shrink-0" />
+            <span
+              style={{
+                width: isLargeTvOverlay ? '10px' : '9px',
+                height: isLargeTvOverlay ? '10px' : '9px',
+                marginRight: '6px',
+              }}
+              className="rounded-full bg-amber-400 inline-block shrink-0"
+            />
             <span>Arhivă</span>
           </button>
 
@@ -2750,10 +3654,24 @@ export const TvOsdChannelList: React.FC<TvOsdChannelListProps> = ({
             type="button"
             data-osd-action-btn="true"
             onClick={openGroupsView}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-white/[0.06] hover:bg-white/15 text-white whitespace-nowrap shrink-0 cursor-pointer"
+            style={{
+              padding: isOverlayMode
+                ? isLargeTvOverlay
+                  ? '4px 13px'
+                  : '3px 10px'
+                : '4px 10px',
+            }}
+            className="inline-flex items-center rounded-full bg-white/[0.07] hover:bg-white/15 text-white whitespace-nowrap shrink-0 cursor-pointer"
             title="Butonul Albastru: Grupuri & Playlist-uri"
           >
-            <span className="w-2.5 h-2.5 rounded-full bg-blue-500 inline-block shrink-0" />
+            <span
+              style={{
+                width: isLargeTvOverlay ? '10px' : '9px',
+                height: isLargeTvOverlay ? '10px' : '9px',
+                marginRight: '6px',
+              }}
+              className="rounded-full bg-blue-500 inline-block shrink-0"
+            />
             <span>Grupuri</span>
           </button>
         </div>

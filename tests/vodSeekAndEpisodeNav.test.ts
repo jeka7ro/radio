@@ -27,6 +27,7 @@ import {
   collectVodTitleSubtitleKeys,
   resolveVodTitleSubtitlePref,
   resolveVodOutroStartSec,
+  shouldArmCreditsAutoNext,
   parseMkvChaptersForSkip,
   recordLearnedSeriesSkipIntro,
   resolveLearnedSeriesSkipIntro,
@@ -34,6 +35,18 @@ import {
   pickKinopoiskCardFields,
   mergeRussianSeriesEpisodes,
   evaluateMidPlaybackRebufferStorm,
+  TV_OSD_PAGE_SIZE,
+  computeTvOsdPageJump,
+  getTvOsdPageSliceBounds,
+  evaluateTripleBackToHome,
+  replaceUrlQueryParams,
+  isCinemetaTitleMatch,
+  resolveSameEpisodePlaybackCurSec,
+  resolveEffectiveLiveTvEpg,
+  extractAvcCodecHexFromMp4Init,
+  inferVodQualityTier,
+  isSeriesSeasonPackRelease,
+  resolveSeriesSavedSourceForEpisode,
 } from '../src/utils/vodSeekHelpers.ts';
 
 test('episode grid: ArrowRight walks linearly 1->13 and stops at last incomplete row (never jumps up-right)', () => {
@@ -672,9 +685,28 @@ test('isMovieProgressWatched marks movies watched at end credits or >= 95% and k
   assert.equal(isMovieProgressWatched(6113, 7200, true), true);
   assert.equal(isMovieProgressWatched(5427, 5775, true), true);
 
-  // Real QNAP entries: Коммерсант (95.1%) & Tenzing (95.4%) with undefined/false isWatched -> watched!
+  // Real QNAP entries: Коммерсант (95.1%), Tenzing (95.4%), and 94.76% rounding to displayed "95%" -> watched!
   assert.equal(isMovieProgressWatched(5475, 5760, undefined), true);
   assert.equal(isMovieProgressWatched(7190, 7534, false), true);
+  assert.equal(isMovieProgressWatched(3036, 3204, false), true); // 94.76% -> rounds to 95%!
+
+  // Real QNAP JonBenet S1:E4 (3036/3204 = 94.76% -> displayed as 95%, isWatched=false) MUST advance to S1:E5!
+  const jonbenet = resolveSeriesContinueTarget({
+    season: 1,
+    episode: 4,
+    currentTime: 3036,
+    duration: 3204,
+    totalEpisodesInSeason: 6,
+    totalSeasons: 1,
+    episodeProgressMap: {
+      S1E4: { currentTime: 3036, duration: 3204, isWatched: false },
+    },
+  });
+  assert.equal(jonbenet.season, 1);
+  assert.equal(jonbenet.episode, 5);
+  assert.equal(jonbenet.currentTime, 0);
+  assert.equal(jonbenet.advancedToNext, true);
+  assert.equal(jonbenet.isNextUp, true);
 
   // Mid-movie progress (< 95%, credits not reached yet) -> stays in Continue Watching!
   assert.equal(isMovieProgressWatched(5400, 6000, false), false); // 90%
@@ -1448,4 +1480,271 @@ test('evaluateMidPlaybackRebufferStorm triggers automatic failover after 3 stall
   });
   assert.equal(sparse.shouldFailover, false);
   assert.equal(sparse.nextTimestampsMs.length, 1);
+});
+
+test('TV OK OSD pagination uses 15 channels/page, Left/Right jumps cleanly between pages, and returning to page 1 lands at index 0', () => {
+  assert.equal(TV_OSD_PAGE_SIZE, 15);
+  // 35 channels -> 3 pages: [0..15), [15..30), [30..35)
+  assert.deepEqual(getTvOsdPageSliceBounds(0, 35), { start: 0, end: 15, page: 1, totalPages: 3 });
+  assert.deepEqual(getTvOsdPageSliceBounds(14, 35), { start: 0, end: 15, page: 1, totalPages: 3 });
+  assert.deepEqual(getTvOsdPageSliceBounds(15, 35), { start: 15, end: 30, page: 2, totalPages: 3 });
+  assert.deepEqual(getTvOsdPageSliceBounds(30, 35), { start: 30, end: 35, page: 3, totalPages: 3 });
+
+  // Right from anywhere on page 1 -> first row of page 2 (#16 -> index 15)
+  assert.equal(computeTvOsdPageJump(0, 35, 1), 15);
+  assert.equal(computeTvOsdPageJump(7, 35, 1), 15);
+  // Right from page 2 -> page 3 (#31 -> index 30)
+  assert.equal(computeTvOsdPageJump(18, 35, 1), 30);
+  // Right from last page -> wraps back to page 1 (#1 -> index 0)
+  assert.equal(computeTvOsdPageJump(32, 35, 1), 0);
+  // Left from page 2 -> cleanly returns to page 1 (#1 -> index 0)
+  assert.equal(computeTvOsdPageJump(15, 35, -1), 0);
+  assert.equal(computeTvOsdPageJump(22, 35, -1), 0);
+  // Left from page 1 -> wraps to last page (#31 -> index 30)
+  assert.equal(computeTvOsdPageJump(0, 35, -1), 30);
+});
+
+test('evaluateTripleBackToHome triggers Home on 3 genuine Back presses within 1800ms, ignores keydown+popstate bounces, and never fires on slow Back', () => {
+  // 1. Hardware press #1: keydown at t=1000 + duplicate popstate at t=1030 -> counts ONLY once!
+  const p1 = evaluateTripleBackToHome([], 1000);
+  assert.equal(p1.triggered, false);
+  assert.equal(p1.isDuplicateBounce, false);
+  assert.deepEqual(p1.nextTimestamps, [1000]);
+
+  const p1Bounce = evaluateTripleBackToHome(p1.nextTimestamps, 1030);
+  assert.equal(p1Bounce.triggered, false);
+  assert.equal(p1Bounce.isDuplicateBounce, true);
+  assert.deepEqual(p1Bounce.nextTimestamps, [1000]);
+
+  // 2. Press #2 at t=1320 (320ms later) + duplicate popstate at t=1350 -> count 2
+  const p2 = evaluateTripleBackToHome(p1Bounce.nextTimestamps, 1320);
+  assert.equal(p2.triggered, false);
+  assert.deepEqual(p2.nextTimestamps, [1000, 1320]);
+  const p2Bounce = evaluateTripleBackToHome(p2.nextTimestamps, 1350);
+  assert.equal(p2Bounce.triggered, false);
+  assert.equal(p2Bounce.isDuplicateBounce, true);
+
+  // 3. Press #3 at t=1700 (700ms after press #1) -> TRIGGERS GO HOME & resets buffer!
+  const p3 = evaluateTripleBackToHome(p2Bounce.nextTimestamps, 1700);
+  assert.equal(p3.triggered, true);
+  assert.deepEqual(p3.nextTimestamps, []);
+
+  // 4. A 4th press shortly after does NOT immediately re-trigger Home
+  const p4 = evaluateTripleBackToHome(p3.nextTimestamps, 2000);
+  assert.equal(p4.triggered, false);
+  assert.deepEqual(p4.nextTimestamps, [2000]);
+
+  // 5. Slow deliberate step-by-step Back (1200ms apart: 0 -> 1200 -> 2400) NEVER triggers Home
+  const s1 = evaluateTripleBackToHome([], 5000);
+  const s2 = evaluateTripleBackToHome(s1.nextTimestamps, 6200);
+  const s3 = evaluateTripleBackToHome(s2.nextTimestamps, 7400);
+  assert.equal(s3.triggered, false);
+  assert.deepEqual(s3.nextTimestamps, [6200, 7400]);
+});
+
+test('replaceUrlQueryParams updates/removes first or middle query params without corrupting ?', () => {
+  // Removing first query param MUST keep a valid `?` separator
+  assert.equal(
+    replaceUrlQueryParams('/api/filelist/stream?start=120&id=42', {
+      start: 350,
+      maxw: 1920,
+      vtranscode: 1,
+    }),
+    '/api/filelist/stream?start=350&id=42&maxw=1920&vtranscode=1'
+  );
+  // Deleting the first param (`audioIdx=2`) MUST leave `?url=...` intact (never `&url=...`)
+  assert.equal(
+    replaceUrlQueryParams('/api/tv-proxy?audioIdx=2&url=https%3A%2F%2Fcdn.test%2Fm.m3u8', {
+      audioIdx: null,
+      orig: 1,
+    }),
+    '/api/tv-proxy?url=https%3A%2F%2Fcdn.test%2Fm.m3u8&orig=1'
+  );
+  // Deleting the ONLY param removes `?` cleanly
+  assert.equal(
+    replaceUrlQueryParams('/api/tv-proxy?audioIdx=0', { audioIdx: null }),
+    '/api/tv-proxy'
+  );
+});
+
+test('isCinemetaTitleMatch rejects unrelated top-1 Cinemeta hits while matching real titles', () => {
+  assert.equal(isCinemetaTitleMatch('MobLand', 'MobLand', 2025, '2025–'), true);
+  assert.equal(isCinemetaTitleMatch('Dexter Resurrection', 'Dexter: Resurrection', 2025, 2025), true);
+  // Different year by >2 years -> rejected!
+  assert.equal(isCinemetaTitleMatch('The Odyssey', 'The Odyssey', 2026, 1997), false);
+  // Unrelated top-1 Cinemeta result -> rejected!
+  assert.equal(isCinemetaTitleMatch('Zvezdy', 'Star Wars: The Clone Wars', 2024, 2008), false);
+  assert.equal(isCinemetaTitleMatch('Kstati', 'By the Way', 2023, 2023), false);
+});
+
+test('resolveSameEpisodePlaybackCurSec blocks Ep 1 timestamp from leaking into Ep 2 during failover', () => {
+  const ep1Snap = { vodId: 'tt28429213', season: 1, episode: 1, cur: 2650 };
+  // Same episode -> resumes at 2650s
+  assert.equal(
+    resolveSameEpisodePlaybackCurSec(ep1Snap, {
+      vodId: 'tt28429213',
+      type: 'series',
+      season: 1,
+      episode: 1,
+      fallbackStartSec: 0,
+    }),
+    2650
+  );
+  // Switched to Ep 2 -> MUST NOT leak 2650s from Ep 1!
+  assert.equal(
+    resolveSameEpisodePlaybackCurSec(ep1Snap, {
+      vodId: 'tt28429213',
+      type: 'series',
+      season: 1,
+      episode: 2,
+      fallbackStartSec: 0,
+    }),
+    0
+  );
+  // Switched to a different show -> MUST NOT leak 2650s!
+  assert.equal(
+    resolveSameEpisodePlaybackCurSec(ep1Snap, {
+      vodId: 'tt99999999',
+      type: 'movie',
+      season: 1,
+      episode: 1,
+      fallbackStartSec: 120,
+    }),
+    120
+  );
+});
+
+test('resolveEffectiveLiveTvEpg ignores expired TV EPG snapshot and switches seamlessly to fresh local EPG', () => {
+  const now = 1_800_000_000_000;
+  const expiredRemote = {
+    epgTitle: 'Old Ended Show',
+    epgStart: now - 3600_000,
+    epgEnd: now - 60_000, // ended 1 min ago!
+    epgNext: 'Current Show',
+    epgNextStart: now - 60_000,
+  };
+  const freshLocal = {
+    now: { title: 'Current Show', start: now - 60_000, stop: now + 3540_000 },
+    next: { title: 'Upcoming Show', start: now + 3540_000, stop: now + 7200_000 },
+  };
+  const res = resolveEffectiveLiveTvEpg(expiredRemote, freshLocal, now);
+  assert.equal(res.title, 'Current Show');
+  assert.equal(res.nextTitle, 'Upcoming Show');
+  assert.equal(res.hasWindow, true);
+  assert.equal(res.remainingMin, 59);
+
+  // When remote EPG is still active, prefer it directly
+  const activeRemote = {
+    epgTitle: 'Live Match',
+    epgStart: now - 1800_000,
+    epgEnd: now + 1800_000,
+    epgNext: 'Post-Match',
+    epgNextStart: now + 1800_000,
+  };
+  const res2 = resolveEffectiveLiveTvEpg(activeRemote, null, now);
+  assert.equal(res2.title, 'Live Match');
+  assert.equal(res2.nextTitle, 'Post-Match');
+  assert.equal(res2.progressPct, 50);
+  assert.equal(res2.remainingMin, 30);
+});
+
+test('extractAvcCodecHexFromMp4Init detects avcC inside <1536-byte fMP4 empty_moov header without waiting for first video fragment', () => {
+  // Real ffmpeg empty_moov header is ~1252 bytes (< 1536) and already contains avcC
+  const buf = new Uint8Array(1252);
+  buf[600] = 0x61; // 'a'
+  buf[601] = 0x76; // 'v'
+  buf[602] = 0x63; // 'c'
+  buf[603] = 0x43; // 'C'
+  buf[604] = 0x01; // version
+  buf[605] = 0x64; // High profile
+  buf[606] = 0x00; // compat
+  buf[607] = 0x29; // Level 4.1
+  assert.equal(extractAvcCodecHexFromMp4Init(buf), '640029');
+
+  // Empty buffer without avcC returns null
+  assert.equal(extractAvcCodecHexFromMp4Init(new Uint8Array(512)), null);
+});
+
+test('series 4K source persistence reuses 4K season pack in same season and preserves maxQ=4k across episodes/seasons', () => {
+  assert.equal(inferVodQualityTier('4K UHD', 'MobLand.S01.2160p.AMZN.WEB-DL'), '4k');
+  assert.equal(inferVodQualityTier('1080p Full HD', 'MobLand.S01E02.1080p'), '1080');
+  assert.equal(inferVodQualityTier(undefined, 'Show.S02E03.2160p.WEB-DL.H265'), '4k');
+
+  assert.equal(isSeriesSeasonPackRelease('MobLand.S01.2160p.AMZN.WEB-DL.H.265-RAWR', 1), true);
+  assert.equal(isSeriesSeasonPackRelease('Полярный (4 сезон: 1-17 серии из 17) 2160p', 4), true);
+  assert.equal(isSeriesSeasonPackRelease('MobLand.S01E01.2160p.AMZN.WEB-DL', 1), false);
+
+  // 1. User picked a 4K season pack on S1E1 -> moving to S1E2 reuses the exact same 4K pack + maxQ=4k
+  const s1PackPref = {
+    server: 'filelist_torrent' as const,
+    preferQuality: '4k' as const,
+    torrentId: 923700,
+    season: 1,
+    isSeasonPack: true,
+    updatedAt: 1000,
+  };
+  assert.deepEqual(resolveSeriesSavedSourceForEpisode(s1PackPref, 1), {
+    preferredServer: 'filelist_torrent',
+    preferredMaxQ: '4k',
+    reusePackTorrentId: 923700,
+  });
+
+  // 2. Moving to Season 2 drops S1's torrentId, but KEEPS maxQ='4k' so S2 auto-picks 4K!
+  assert.deepEqual(resolveSeriesSavedSourceForEpisode(s1PackPref, 2), {
+    preferredServer: 'filelist_torrent',
+    preferredMaxQ: '4k',
+    reusePackTorrentId: undefined,
+  });
+
+  // 3. Single-episode 4K choice on S1E1 -> on S1E2 drops E1's torrentId, keeps maxQ='4k'!
+  const singleEp4kPref = {
+    server: 'filelist_torrent' as const,
+    preferQuality: '4k' as const,
+    torrentId: 981111,
+    season: 1,
+    isSeasonPack: false,
+    updatedAt: 1000,
+  };
+  assert.deepEqual(resolveSeriesSavedSourceForEpisode(singleEp4kPref, 1), {
+    preferredServer: 'filelist_torrent',
+    preferredMaxQ: '4k',
+    reusePackTorrentId: undefined,
+  });
+});
+
+test('shouldArmCreditsAutoNext arms immediately on exact credits marker and in final 30s on heuristic fallback', () => {
+  const base = {
+    mediaType: 'series' as const,
+    hasNextEpisode: true,
+    isPlaying: true,
+    autoNextDismissed: false,
+    hasTriggeredAutoNext: false,
+    isMenuOpen: false,
+    resolvedOutroStartSec: 2520,
+    displayTimeSec: 2522,
+    remainingTimeSec: 88,
+    hasKnownDuration: true,
+    hasExactCreditsMarker: true,
+    watchedTicks: 10,
+  };
+
+  // Exact IntroDB / MKV / Subtitle credits start -> arms right away even with 88s of credits left
+  assert.equal(shouldArmCreditsAutoNext(base), true);
+
+  // Paused or dismissed -> does NOT arm
+  assert.equal(shouldArmCreditsAutoNext({ ...base, isPlaying: false }), false);
+  assert.equal(shouldArmCreditsAutoNext({ ...base, autoNextDismissed: true }), false);
+
+  // Duration-only heuristic fallback (no exact credits marker) -> waits until final 30s so final scene is never cut
+  assert.equal(
+    shouldArmCreditsAutoNext({ ...base, hasExactCreditsMarker: false, remainingTimeSec: 65 }),
+    false
+  );
+  assert.equal(
+    shouldArmCreditsAutoNext({ ...base, hasExactCreditsMarker: false, remainingTimeSec: 28 }),
+    true
+  );
+
+  // Movies never auto-jump
+  assert.equal(shouldArmCreditsAutoNext({ ...base, mediaType: 'movie' }), false);
 });

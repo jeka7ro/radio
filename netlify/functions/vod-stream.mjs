@@ -38,6 +38,13 @@ function extractBalancedJsonArray(str, startIdx) {
 const DEFAULT_VOD_UA =
   'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36';
 
+const IS_SERVERLESS_VOD_RUNTIME = Boolean(
+  process.env.NETLIFY ||
+    process.env.AWS_LAMBDA_FUNCTION_NAME ||
+    process.env.AWS_EXECUTION_ENV ||
+    process.env.VERCEL
+);
+
 function pickSafeDesktopUa(userAgent = '') {
   const ua = String(userAgent || '').trim();
   if (
@@ -84,6 +91,8 @@ function decodeVkHtmlEntities(str) {
 
 const vkPlaylistCache = new Map();
 const VK_CACHE_TTL_MS = 10 * 60 * 1000;
+const vkEpisodeStreamCache = new Map();
+const VK_EPISODE_STREAM_CACHE_TTL_MS = 10 * 60 * 1000;
 
 async function fetchVkRawSectionList(oid, section) {
   const cacheKey = `${oid}_${section}`;
@@ -138,10 +147,18 @@ async function extractVkVideoStreams(
   vkHash = '',
   isSmartTv = false
 ) {
+  const cleanHash = String(vkHash || '').replace(/[^a-zA-Z0-9]/g, '');
+  const streamCacheKey = `${oid}_${vid}_${cleanHash}_${isSmartTv ? 'tv' : 'web'}`;
+  const cachedStream = vkEpisodeStreamCache.get(streamCacheKey);
+  if (
+    cachedStream &&
+    Date.now() - cachedStream.ts < VK_EPISODE_STREAM_CACHE_TTL_MS
+  ) {
+    return cachedStream.value;
+  }
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 8000);
   try {
-    const cleanHash = String(vkHash || '').replace(/[^a-zA-Z0-9]/g, '');
     const res = await fetch('https://vkvideo.ru/al_video.php?act=show', {
       method: 'POST',
       headers: {
@@ -182,7 +199,8 @@ async function extractVkVideoStreams(
     const detectedMaxHeight =
       qualities[0]?.height || (rawMaxMp4Height > 0 ? rawMaxMp4Height : 1080);
     const vkIdToken = cleanHash ? `${oid}_${vid}_${cleanHash}` : `${oid}_${vid}`;
-    const vkIdParam = `&vk=${encodeURIComponent(vkIdToken)}`;
+    const localSignedFlag = !IS_SERVERLESS_VOD_RUNTIME ? '&lns=1' : '';
+    const vkIdParam = `&vk=${encodeURIComponent(vkIdToken)}${localSignedFlag}`;
     const proxiedHls = hlsUrl
       ? wrapTvProxyUrl(hlsUrl, 'https://vkvideo.ru/', DEFAULT_VOD_UA, vkIdParam)
       : '';
@@ -194,7 +212,7 @@ async function extractVkVideoStreams(
         `${vkIdParam}&vkq=${bestMp4.height}`
       )
       : '';
-    return {
+    const resolvedPayload = {
       bestUrl: proxiedBestMp4 || proxiedHls,
       hlsUrl: proxiedBestMp4 || proxiedHls,
       fallbackHlsUrl: proxiedHls || undefined,
@@ -220,6 +238,15 @@ async function extractVkVideoStreams(
         ),
       })),
     };
+    if (vkEpisodeStreamCache.size > 60) {
+      const oldest = vkEpisodeStreamCache.keys().next().value;
+      if (oldest) vkEpisodeStreamCache.delete(oldest);
+    }
+    vkEpisodeStreamCache.set(streamCacheKey, {
+      ts: Date.now(),
+      value: resolvedPayload,
+    });
+    return resolvedPayload;
   } catch {
     return null;
   } finally {

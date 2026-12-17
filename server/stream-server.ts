@@ -22,11 +22,15 @@ import tvProxyHandler from '../netlify/functions/tv-proxy.mjs';
 // @ts-ignore
 import tvEpgHandler from '../netlify/functions/tv-epg.mjs';
 // @ts-ignore
+import { warmLiveEpgFeedsForCountries } from '../netlify/functions/_epgUtils.mjs';
+// @ts-ignore
 import tvEpgArchiveHandler from '../netlify/functions/tv-epg-archive.mjs';
 // @ts-ignore
 import radioMetaHandler from '../netlify/functions/radio-meta.mjs';
 // @ts-ignore
 import iedemVodHandler from '../netlify/functions/iedem-vod.mjs';
+// @ts-ignore
+import { handler as vodStreamHandler } from '../netlify/functions/vod-stream.mjs';
 
 const PORT = Number(process.env.PORT || 8769);
 const HOST = '0.0.0.0';
@@ -628,6 +632,50 @@ const handleRequest = async (
       return;
     }
 
+    if (pathname === '/api/vod-stream') {
+      const reqOrigin = String(req.headers.origin || '').toLowerCase();
+      // Keep 501 only for cross-origin filmio.my requests (filmio.my calls Netlify directly for metadata JSON)
+      if (reqOrigin.includes('filmio.my')) {
+        res.writeHead(501, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': 'no-store',
+        });
+        res.end(
+          JSON.stringify({
+            ok: false,
+            error: 'Route handled by Filmio frontend/Netlify',
+          })
+        );
+        return;
+      }
+      // Run /api/vod-stream NATIVELY on QNAP (0ms Netlify round-trip, warm VK playlists in RAM,
+      // single residential-IP VK signing + background 4 MB moov head pre-warm!).
+      const parsedVodUrl = new URL(rawUrl, `http://127.0.0.1:${PORT}`);
+      const queryStringParameters: Record<string, string> = {};
+      parsedVodUrl.searchParams.forEach((val, key) => {
+        queryStringParameters[key] = val;
+      });
+      const flatHeaders: Record<string, string> = {};
+      for (const [hk, hv] of Object.entries(req.headers)) {
+        if (typeof hv === 'string') flatHeaders[hk.toLowerCase()] = hv;
+        else if (Array.isArray(hv)) flatHeaders[hk.toLowerCase()] = hv.join(', ');
+      }
+      const vodRes = await vodStreamHandler({
+        httpMethod: (req.method || 'GET').toUpperCase(),
+        headers: flatHeaders,
+        queryStringParameters,
+      });
+      const statusCode = Number(vodRes?.statusCode || 200);
+      const outHdrs: Record<string, string> = {
+        'Content-Type': 'application/json; charset=utf-8',
+        'X-Filmio-Runtime': 'qnap-local',
+        ...(vodRes?.headers || {}),
+      };
+      res.writeHead(statusCode, outHdrs);
+      res.end(typeof vodRes?.body === 'string' ? vodRes.body : '');
+      return;
+    }
+
     if (pathname.startsWith('/api/')) {
       const reqOrigin = String(req.headers.origin || '').toLowerCase();
       // If called cross-origin from https://filmio.my for /api/vod-stream, return 501 so filmio.my uses Netlify directly.
@@ -754,6 +802,18 @@ server.listen(PORT, HOST, () => {
       );
     });
   void registerCloudBridgeOnce();
+  // Pre-warm RU + RO live EPG into QNAP RAM & SSD cache 2s after boot (and refresh every 25m) so /api/tv-epg responds in <5ms
+  const warmEpg = () => {
+    warmLiveEpgFeedsForCountries(['RU', 'RO'])
+      .then(() => {
+        console.log('[FilmioStream] EPG warm cache ready (RU + RO)');
+      })
+      .catch(() => {});
+  };
+  const epgBootTimer = setTimeout(warmEpg, 2000);
+  if (typeof epgBootTimer.unref === 'function') epgBootTimer.unref();
+  const epgRefreshTimer = setInterval(warmEpg, 25 * 60 * 1000);
+  if (typeof epgRefreshTimer.unref === 'function') epgRefreshTimer.unref();
 });
 
 function shutdown(signal: string): void {

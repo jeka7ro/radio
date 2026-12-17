@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { ChannelEpgData, EpgProgramme, TvChannel } from '../types/radio';
+import { fetchWithPreferredHomeProxy } from './deviceContinuityService';
 
 export interface RawEpgChannelEntry {
   icon: string;
@@ -24,9 +25,68 @@ const mergedEpgState: EpgApiResponse = {
 
 const countryEpgMap = new Map<string, EpgApiResponse>();
 const loadedCountries = new Map<string, number>();
+const failedCountries = new Map<string, number>();
 const inflightCountries = new Map<string, Promise<EpgApiResponse>>();
 const listeners = new Set<() => void>();
 let epgRevision = 0;
+const EPG_CLIENT_TTL_MS = 20 * 60 * 1000;
+const EPG_FAIL_COOLDOWN_MS = 60 * 1000;
+const EPG_SESSION_KEY_PREFIX = 'aether_epg_cache_v2:';
+
+function hydrateEpgCountryFromSession(normalizedCountry: string, now: number): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    const raw = window.sessionStorage.getItem(`${EPG_SESSION_KEY_PREFIX}${normalizedCountry}`);
+    if (!raw) return false;
+    const parsed = JSON.parse(raw) as { ts?: number; data?: EpgApiResponse };
+    if (
+      !parsed ||
+      typeof parsed.ts !== 'number' ||
+      now - parsed.ts >= EPG_CLIENT_TTL_MS ||
+      !parsed.data?.channels
+    ) {
+      return false;
+    }
+    let populated = 0;
+    for (const [cid, entry] of Object.entries(parsed.data.channels)) {
+      const len = entry?.programmes?.length || 0;
+      if (len > 0) populated += 1;
+      const prev = mergedEpgState.channels[cid];
+      if (!prev || len >= (prev?.programmes?.length || 0)) {
+        mergedEpgState.channels[cid] = entry;
+      }
+    }
+    if (populated === 0) return false;
+    if (parsed.data.keyMap) {
+      for (const [k, v] of Object.entries(parsed.data.keyMap)) {
+        const prevId = mergedEpgState.keyMap[k];
+        const prevLen = prevId ? mergedEpgState.channels[prevId]?.programmes?.length || 0 : 0;
+        const nextLen = mergedEpgState.channels[v]?.programmes?.length || 0;
+        if (!prevId || (prevLen === 0 && nextLen > 0)) {
+          mergedEpgState.keyMap[k] = v;
+        }
+      }
+    }
+    countryEpgMap.set(normalizedCountry, parsed.data);
+    loadedCountries.set(normalizedCountry, parsed.ts);
+    notifyListeners();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function persistEpgCountryToSession(normalizedCountry: string, data: EpgApiResponse, ts: number) {
+  if (typeof window === 'undefined') return;
+  try {
+    window.sessionStorage.setItem(
+      `${EPG_SESSION_KEY_PREFIX}${normalizedCountry}`,
+      JSON.stringify({ ts, data })
+    );
+  } catch {
+    // ignore quota exceeded
+  }
+}
 
 function notifyListeners() {
   epgRevision += 1;
@@ -79,7 +139,14 @@ export async function fetchEpgForCountry(
   const now = Date.now();
   const lastLoaded = loadedCountries.get(normalizedCountry) || 0;
 
-  if (now - lastLoaded < 10 * 60 * 1000) {
+  if (now - lastLoaded < EPG_CLIENT_TTL_MS) {
+    return mergedEpgState;
+  }
+  if (!lastLoaded && hydrateEpgCountryFromSession(normalizedCountry, now)) {
+    return mergedEpgState;
+  }
+  const lastFailed = failedCountries.get(normalizedCountry) || 0;
+  if (now - lastFailed < EPG_FAIL_COOLDOWN_MS) {
     return mergedEpgState;
   }
 
@@ -90,21 +157,25 @@ export async function fetchEpgForCountry(
 
   const promise = (async () => {
     try {
-      const res = await fetch(
+      const res = await fetchWithPreferredHomeProxy(
         `/api/tv-epg?country=${encodeURIComponent(normalizedCountry)}`
       );
       if (!res.ok) {
+        failedCountries.set(normalizedCountry, Date.now());
         return mergedEpgState;
       }
       const data = (await res.json()) as EpgApiResponse;
+      let populatedCount = 0;
       if (data && data.channels) {
         countryEpgMap.set(normalizedCountry, {
           channels: data.channels || {},
           keyMap: data.keyMap || {},
         });
         for (const [cid, entry] of Object.entries(data.channels)) {
+          const entryLen = entry?.programmes?.length || 0;
+          if (entryLen > 0) populatedCount += 1;
           const prev = mergedEpgState.channels[cid];
-          if (!prev || (entry?.programmes?.length || 0) >= (prev?.programmes?.length || 0)) {
+          if (!prev || entryLen >= (prev?.programmes?.length || 0)) {
             mergedEpgState.channels[cid] = entry;
           }
         }
@@ -119,10 +190,23 @@ export async function fetchEpgForCountry(
           }
         }
       }
-      loadedCountries.set(normalizedCountry, Date.now());
+      // Never lock an empty/failed response into the 20-minute cache; apply a 60s failure cooldown to protect Netlify egress!
+      if (populatedCount > 0) {
+        const ts = Date.now();
+        loadedCountries.set(normalizedCountry, ts);
+        failedCountries.delete(normalizedCountry);
+        persistEpgCountryToSession(
+          normalizedCountry,
+          { channels: data.channels || {}, keyMap: data.keyMap || {} },
+          ts
+        );
+      } else {
+        failedCountries.set(normalizedCountry, Date.now());
+      }
       notifyListeners();
       return mergedEpgState;
     } catch {
+      failedCountries.set(normalizedCountry, Date.now());
       return mergedEpgState;
     } finally {
       inflightCountries.delete(normalizedCountry);
@@ -381,7 +465,7 @@ export async function fetchChannelEpgArchive(
     if (channel.tvgId) params.set('tvgId', channel.tvgId);
     params.set('name', channel.name);
 
-    const res = await fetch(`/api/tv-epg-archive?${params.toString()}`);
+    const res = await fetchWithPreferredHomeProxy(`/api/tv-epg-archive?${params.toString()}`);
     if (!res.ok) return [];
 
     const data = (await res.json()) as {

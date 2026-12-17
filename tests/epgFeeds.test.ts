@@ -5,6 +5,7 @@ import {
   getEpgFeedUrlsForCountry,
   mergeEpgFeedResults,
   parseXmltvStreamChunks,
+  parseXmltvTimestampFast,
 } from '../netlify/functions/_epgUtils.mjs';
 
 test('getEpgFeedUrlsForCountry includes epg.one/ru.xml.gz primary + iptvx.one backup for RU', () => {
@@ -115,4 +116,23 @@ test('parseXmltvStreamChunks handles chunked gzip XMLTV, duplicate channel IDs, 
   assert.equal(parsed.channels['146'].programmes.length, 2);
   assert.equal(parsed.channels['146'].programmes[0].t, 'Жить здорово!');
   assert.equal(parsed.channels['146'].programmes[1].t, 'Время покажет');
+  // 0-programme dead channel 3016 MUST be pruned from live payload to keep JSON small & fast
+  assert.equal(parsed.channels['3016'], undefined);
+});
+
+test('parseXmltvTimestampFast matches Date.parse across UTC, +0300, -0500 and rejects malformed input', () => {
+  assert.equal(
+    parseXmltvTimestampFast('20261215101500 +0300'),
+    Date.parse('2026-12-15T10:15:00+03:00')
+  );
+  assert.equal(
+    parseXmltvTimestampFast('20261215071500'),
+    Date.parse('2026-12-15T07:15:00Z')
+  );
+  assert.equal(
+    parseXmltvTimestampFast('20261215021500 -0500'),
+    Date.parse('2026-12-15T02:15:00-05:00')
+  );
+  assert.equal(parseXmltvTimestampFast('bad'), 0);
+  assert.equal(parseXmltvTimestampFast(''), 0);
 });

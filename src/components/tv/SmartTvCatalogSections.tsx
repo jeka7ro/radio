@@ -658,6 +658,22 @@ export const SmartTvCatalogSections: React.FC<any> = React.memo(({
   const [searchCatFilter, setSearchCatFilter] = React.useState<
     'all' | 'movies' | 'series' | 'docs' | 'kinozal' | 'tv'
   >('all');
+  const [brokenMainSearchPosterIds, setBrokenMainSearchPosterIds] = React.useState<Set<string>>(
+    () => new Set()
+  );
+  const markMainSearchPosterMissing = React.useCallback((missingId: string) => {
+    const clean = String(missingId || '').trim();
+    if (!clean) return;
+    setBrokenMainSearchPosterIds((prev) => {
+      if (prev.has(clean)) return prev;
+      const next = new Set(prev);
+      next.add(clean);
+      return next;
+    });
+  }, []);
+  useEffect(() => {
+    setBrokenMainSearchPosterIds((prev) => (prev.size === 0 ? prev : new Set()));
+  }, [searchQuery]);
   const [globalRadioSearchResults, setGlobalRadioSearchResults] =
     React.useState<any[]>([]);
   const [isGlobalRadioSearching, setIsGlobalRadioSearching] =
@@ -3519,17 +3535,38 @@ export const SmartTvCatalogSections: React.FC<any> = React.memo(({
                             )
                         );
 
-                      const moviesGroup = searchResults.filter(
-                        (it) =>
-                          it.type !== 'series' &&
-                          !isDocOrTv(it) &&
-                          !isKinozalRu(it)
+                      const filterBrokenSearchStubs = (list: any[]) => {
+                        if (brokenMainSearchPosterIds.size === 0) return list;
+                        const isBroken = (it: any) =>
+                          brokenMainSearchPosterIds.has(String(it?.id || '')) ||
+                          Boolean(it?.imdbId && brokenMainSearchPosterIds.has(String(it.imdbId)));
+                        if (!list.some((it) => !isBroken(it))) return list;
+                        const qClean = qGlobal.replace(/[^a-zа-я0-9]+/gi, ' ').trim();
+                        return list.filter((it) => {
+                          if (!isBroken(it)) return true;
+                          const n1 = String(it?.name || '').toLowerCase().replace(/[^a-zа-я0-9]+/gi, ' ').trim();
+                          const n2 = String(it?.nameOriginal || '').toLowerCase().replace(/[^a-zа-я0-9]+/gi, ' ').trim();
+                          if (qClean && (n1.includes(qClean) || n2.includes(qClean))) return true;
+                          const rVal = parseFloat(String(it?.imdbRating || it?.ratingKinopoisk || '0')) || 0;
+                          return rVal > 0;
+                        });
+                      };
+
+                      const moviesGroup = filterBrokenSearchStubs(
+                        searchResults.filter(
+                          (it) =>
+                            it.type !== 'series' &&
+                            !isDocOrTv(it) &&
+                            !isKinozalRu(it)
+                        )
                       );
-                      const seriesGroup = searchResults.filter(
-                        (it) =>
-                          it.type === 'series' &&
-                          !isDocOrTv(it) &&
-                          !isKinozalRu(it)
+                      const seriesGroup = filterBrokenSearchStubs(
+                        searchResults.filter(
+                          (it) =>
+                            it.type === 'series' &&
+                            !isDocOrTv(it) &&
+                            !isKinozalRu(it)
+                        )
                       );
                       const docsGroup = searchResults.filter((it) =>
                         isDocOrTv(it)
@@ -3539,7 +3576,11 @@ export const SmartTvCatalogSections: React.FC<any> = React.memo(({
                       );
 
                       const totalVodAndTv =
-                        searchResults.length + matchedTv.length;
+                        moviesGroup.length +
+                        seriesGroup.length +
+                        docsGroup.length +
+                        kinozalGroup.length +
+                        matchedTv.length;
 
                       const renderVodGrid = (
                         itemsList: any[],
@@ -3567,7 +3608,13 @@ export const SmartTvCatalogSections: React.FC<any> = React.memo(({
                                     src={posterUrl}
                                     alt={item.name}
                                     loading="lazy"
-                                    onError={(e) => handleVodPosterImgError(e, item)}
+                                    onError={(e) =>
+                                      handleVodPosterImgError(
+                                        e,
+                                        item,
+                                        markMainSearchPosterMissing
+                                      )
+                                    }
                                     className="w-full h-full object-cover"
                                   />
                                   <div className="absolute top-2.5 left-2.5 z-10 flex items-center gap-1.5 pointer-events-none">

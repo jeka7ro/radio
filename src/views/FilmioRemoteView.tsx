@@ -83,6 +83,7 @@ import {
 } from './smartTvLampaHelpers';
 import {
   formatRemoteVodEpisodeLabel,
+  resolveEffectiveLiveTvEpg,
   resolveRemoteAvailableSeasons,
   resolveRemoteSeriesSortDesc,
   resolveSeriesContinueTarget,
@@ -102,10 +103,13 @@ import {
   buildFileListApiUrl,
   canProfileAccessAdult,
   detectCurrentDeviceName,
+  forgetProfileOnDevice,
   isAdminJekaProfile,
   isLocalHomeServer,
+  isProfileRememberedOnDevice,
   loadSharedActiveProfileId,
   loadSharedProfiles,
+  rememberProfileOnDevice,
   saveSharedActiveProfileId,
   syncSharedProfilesFromServer,
 } from '../services/deviceContinuityService';
@@ -137,6 +141,7 @@ import {
 } from '../services/remoteControlClient';
 import {
   formatRemoteTime,
+  inferLiveTvQualityBadge,
   isRemoteDeviceActivelyPlaying,
   resolveAutoActiveTargetDevice,
   scoreRemoteDevicePriority,
@@ -153,6 +158,7 @@ import {
 import {
   DEFAULT_SMART_FAVORITE_TV_CHANNELS,
   fetchTvChannelsByCountry,
+  resolveSafeTvChannelLogo,
 } from '../services/tvApi';
 import {
   DEFAULT_SMART_FAVORITE_RADIO_STATIONS,
@@ -180,7 +186,27 @@ import {
 import {
   resolveRemoteActivePlaybackOwner,
   resolveRemoteAudioTransferAction,
+  resolveRemoteCardVolumeTargetZone,
 } from '../utils/remoteAudioZoneRouting';
+import {
+  buildVodHandoffPayload,
+  classifyRemoteSearchBucket,
+  createDurationSleepTimer,
+  createEndOfEpisodeSleepTimer,
+  evaluateSleepTimerTick,
+  extractRemoteItemYear,
+  findHandoffTargetTvDevice,
+  isRemoteProfileUnlockedForDevice,
+  processRemoteSearchResults,
+  toLiveTvRecallChannel,
+  updatePreviousLiveTvChannel,
+  verifyRemoteProfilePin,
+  type LiveTvRecallChannel,
+  type RemoteSearchCategoryFilter,
+  type RemoteSearchSortMode,
+  type RemoteSearchYearFilter,
+  type SleepTimerState,
+} from '../utils/remoteSmartHelpers';
 import {
   AudioZonesModal,
 } from '../components/hifi/AudioZonesDrawer';
@@ -220,7 +246,8 @@ type RemoteSheetId =
   | 'subtitles'
   | 'audio'
   | 'sources'
-  | 'keyboard';
+  | 'keyboard'
+  | 'sleep_timer';
 
 interface RemoteCatalogItem {
   id: string;
@@ -234,7 +261,9 @@ interface RemoteCatalogItem {
   poster?: string;
   releaseInfo?: string;
   rating?: string;
+  genres?: string[];
   networkBadge?: string;
+  sourceOrder?: number;
   season?: number;
   episode?: number;
   currentTime?: number;
@@ -265,6 +294,41 @@ function DeviceGlyph({ kind, className = 'w-4 h-4' }: { kind: RemoteDeviceKind; 
   return <Monitor className={className} />;
 }
 
+function RemoteTvLogo({
+  name,
+  logo,
+  epgIcon,
+  imgClassName,
+  fallbackClassName,
+  iconClassName = 'w-4 h-4',
+}: {
+  name: string;
+  logo?: string | null;
+  epgIcon?: string | null;
+  imgClassName: string;
+  fallbackClassName: string;
+  iconClassName?: string;
+}) {
+  const safeSrc = resolveSafeTvChannelLogo(name, logo, epgIcon);
+  const [failedSrc, setFailedSrc] = useState<string>('');
+  if (!safeSrc || failedSrc === safeSrc) {
+    return (
+      <div className={fallbackClassName}>
+        <Tv className={iconClassName} />
+      </div>
+    );
+  }
+  return (
+    <img
+      src={safeSrc}
+      alt={name}
+      loading="lazy"
+      onError={() => setFailedSrc(safeSrc)}
+      className={imgClassName}
+    />
+  );
+}
+
 const REMOTE_PREFERRED_DEVICE_KEY = 'filmio_remote_preferred_device_v1';
 
 function getDeviceSortRank(kind: RemoteDeviceKind): number {
@@ -284,9 +348,11 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
     }
     return loadSharedActiveProfileId() || 'p1';
   });
-  const [unlockedProfileIds, setUnlockedProfileIds] = useState<Record<string, boolean>>(() => ({
-    [loadSharedActiveProfileId() || 'p1']: true,
-  }));
+  const [unlockedProfileTokens, setUnlockedProfileTokens] = useState<Record<string, string>>({});
+  const [authRevision, setAuthRevision] = useState<number>(0);
+  const [gateSelectedProfileId, setGateSelectedProfileId] = useState<string | null>(null);
+  const [gatePinDraft, setGatePinDraft] = useState<string>('');
+  const [gatePinError, setGatePinError] = useState<string>('');
   const [pinPromptProfile, setPinPromptProfile] = useState<SharedTvProfile | null>(null);
   const [pinDraft, setPinDraft] = useState<string>('');
   const [pinError, setPinError] = useState<string>('');
@@ -294,6 +360,9 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
   const [endpoint, setEndpoint] = useState<ResolvedRemoteEndpoint | null>(null);
   const [isSseConnected, setIsSseConnected] = useState<boolean>(false);
   const [isRefreshingDevices, setIsRefreshingDevices] = useState<boolean>(false);
+  const [syncTick, setSyncTick] = useState<number>(0);
+  const lastHiddenAtRef = useRef<number>(0);
+  const lastWakeSyncAtRef = useRef<number>(0);
   const [devices, setDevices] = useState<RemoteDeviceState[]>([]);
   const [profileSummaries, setProfileSummaries] = useState<RemoteProfileSummary[]>([]);
   const [selectedDeviceId, setSelectedDeviceId] = useState<string>(() => {
@@ -704,7 +773,21 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
   // Tab 3: Unified Search (driven directly from the persistent Top-Bar Search input)
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [searchResults, setSearchResults] = useState<RemoteCatalogItem[]>([]);
+  const [brokenSearchPosterIds, setBrokenSearchPosterIds] = useState<Set<string>>(() => new Set());
   const [isSearching, setIsSearching] = useState<boolean>(false);
+  const [searchCatFilter, setSearchCatFilter] = useState<RemoteSearchCategoryFilter>('all');
+  const [searchYearFilter, setSearchYearFilter] = useState<RemoteSearchYearFilter>('all');
+  const [searchSortMode, setSearchSortMode] = useState<RemoteSearchSortMode>('relevance');
+  const handleSearchPosterMissing = useCallback((missingId: string) => {
+    const clean = String(missingId || '').trim();
+    if (!clean) return;
+    setBrokenSearchPosterIds((prev) => {
+      if (prev.has(clean)) return prev;
+      const next = new Set(prev);
+      next.add(clean);
+      return next;
+    });
+  }, []);
   const headerSearchDesktopInputRef = useRef<HTMLInputElement | null>(null);
   const headerSearchMobileInputRef = useRef<HTMLInputElement | null>(null);
   const prevTabBeforeSearchRef = useRef<RemoteTabId | null>(null);
@@ -717,13 +800,18 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
           prevTabBeforeSearchRef.current = activeTab;
           setActiveTab('search');
         }
-      } else if (
-        prevTabBeforeSearchRef.current &&
-        prevTabBeforeSearchRef.current !== 'search'
-      ) {
-        const restoreTab = prevTabBeforeSearchRef.current;
-        prevTabBeforeSearchRef.current = null;
-        setActiveTab(restoreTab);
+      } else {
+        setSearchCatFilter('all');
+        setSearchYearFilter('all');
+        setSearchSortMode('relevance');
+        if (
+          prevTabBeforeSearchRef.current &&
+          prevTabBeforeSearchRef.current !== 'search'
+        ) {
+          const restoreTab = prevTabBeforeSearchRef.current;
+          prevTabBeforeSearchRef.current = null;
+          setActiveTab(restoreTab);
+        }
       }
     },
     [activeTab]
@@ -731,6 +819,9 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
 
   const handleHeaderSearchClear = useCallback(() => {
     setSearchQuery('');
+    setSearchCatFilter('all');
+    setSearchYearFilter('all');
+    setSearchSortMode('relevance');
     if (
       prevTabBeforeSearchRef.current &&
       prevTabBeforeSearchRef.current !== 'search'
@@ -753,31 +844,53 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
     }, 30);
   }, []);
 
-  const combinedSearchResults = useMemo(() => {
+  const processedSearch = useMemo(() => {
     const q = searchQuery.trim();
-    if (q.length < 2) return [];
-    const merged: RemoteCatalogItem[] = [];
-    const seen = new Set<string>();
-    const pushItem = (item: RemoteCatalogItem) => {
-      const normKey = `${item.type}::${item.name.toLowerCase().replace(/[^a-zа-яё0-9]/gi, '')}`;
-      if (!item.name || seen.has(normKey)) return;
-      seen.add(normKey);
-      merged.push(item);
-    };
+    if (q.length < 2) {
+      return {
+        items: [] as RemoteCatalogItem[],
+        countsByCategory: { all: 0, movie: 0, series: 0, show: 0 } as Record<
+          RemoteSearchCategoryFilter,
+          number
+        >,
+        groupedSections: [] as Array<{
+          bucket: 'movie' | 'series' | 'show';
+          label: string;
+          items: RemoteCatalogItem[];
+        }>,
+      };
+    }
+    const rawPool: RemoteCatalogItem[] = [];
     // Instant local matches from user's own Library/Favorites (non-adult isolated)
     for (const item of [...continueItems, ...savedItems]) {
-      if (matchesSmartSearch(item.name, q)) {
-        pushItem({
+      if (matchesSmartSearch(item.name, q) || (item.nameOriginal && matchesSmartSearch(item.nameOriginal, q))) {
+        rawPool.push({
           ...item,
           networkBadge: item.networkBadge || 'Biblioteca ta',
         });
       }
     }
     for (const item of searchResults) {
-      pushItem(item);
+      rawPool.push(item);
     }
-    return merged.slice(0, 36);
-  }, [searchQuery, continueItems, savedItems, searchResults]);
+    return processRemoteSearchResults(rawPool, q, {
+      category: searchCatFilter,
+      yearFilter: searchYearFilter,
+      sortMode: searchSortMode,
+      limit: 48,
+      brokenPosterIds: brokenSearchPosterIds,
+    });
+  }, [
+    searchQuery,
+    continueItems,
+    savedItems,
+    searchResults,
+    searchCatFilter,
+    searchYearFilter,
+    searchSortMode,
+    brokenSearchPosterIds,
+  ]);
+  const combinedSearchResults = processedSearch.items;
 
   // Tab 4: Live TV, Radio & Music (Audio Sources live in the header Speaker icon modal)
   const [liveSubTab, setLiveSubTab] = useState<'tv' | 'radio' | 'music' | 'audio'>(() =>
@@ -931,13 +1044,30 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
     () => profiles.find((p) => p.id === selectedProfileId) || profiles[0],
     [profiles, selectedProfileId]
   );
+  const isRemoteAccessUnlocked = useMemo(() => {
+    if (!activeProfile) return false;
+    return isRemoteProfileUnlockedForDevice({
+      profile: activeProfile,
+      sessionUnlockedToken: unlockedProfileTokens[activeProfile.id] || null,
+      isDeviceRemembered: isProfileRememberedOnDevice(activeProfile),
+    });
+  }, [activeProfile, unlockedProfileTokens, authRevision]);
+
+  const gateSelectedProfile = useMemo(
+    () =>
+      gateSelectedProfileId
+        ? profiles.find((p) => p.id === gateSelectedProfileId) || null
+        : null,
+    [profiles, gateSelectedProfileId]
+  );
+
   const canAccessAdult18 = useMemo(
-    () => canProfileAccessAdult(activeProfile),
-    [activeProfile]
+    () => isRemoteAccessUnlocked && canProfileAccessAdult(activeProfile),
+    [isRemoteAccessUnlocked, activeProfile]
   );
   const canAccessKlubnichka = useMemo(
-    () => canAccessAdult18 && isAdminJekaProfile(activeProfile),
-    [canAccessAdult18, activeProfile]
+    () => isRemoteAccessUnlocked && canAccessAdult18 && isAdminJekaProfile(activeProfile),
+    [isRemoteAccessUnlocked, canAccessAdult18, activeProfile]
   );
 
   useEffect(() => {
@@ -1117,6 +1247,7 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
   );
 
   useEffect(() => {
+    if (!isRemoteAccessUnlocked) return;
     let cancelled = false;
     let sub: { close: () => void } | null = null;
 
@@ -1147,21 +1278,63 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
     const onBridge = () => {
       void init();
     };
-    const onVisible = () => {
-      if (document.visibilityState === 'visible') {
-        void refreshDevicesSnapshot();
-      }
-    };
     window.addEventListener('aether:local-bridge-changed', onBridge);
-    document.addEventListener('visibilitychange', onVisible);
 
     return () => {
       cancelled = true;
       if (sub) sub.close();
       window.removeEventListener('aether:local-bridge-changed', onBridge);
-      document.removeEventListener('visibilitychange', onVisible);
     };
-  }, [selectedProfileId]);
+  }, [selectedProfileId, isRemoteAccessUnlocked, syncTick]);
+
+  // Auto re-sync SSE + Progress + Library + Audio Zones when laptop/phone wakes after being hidden/asleep (>= 15s) or reconnects online
+  useEffect(() => {
+    if (!isRemoteAccessUnlocked) return;
+    const triggerWakeSync = (force = false) => {
+      const now = Date.now();
+      if (!force && now - lastWakeSyncAtRef.current < 15_000) return;
+      lastWakeSyncAtRef.current = now;
+      setSyncTick((n) => n + 1);
+      void refreshAudioZones(true).catch(() => {});
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        lastHiddenAtRef.current = Date.now();
+        return;
+      }
+      if (document.visibilityState === 'visible') {
+        const hiddenForMs = lastHiddenAtRef.current > 0 ? Date.now() - lastHiddenAtRef.current : 0;
+        if (hiddenForMs >= 15_000) {
+          triggerWakeSync(false);
+        } else {
+          void refreshDevicesSnapshot();
+        }
+      }
+    };
+    const onOnline = () => triggerWakeSync(false);
+    const onPageShow = (ev: PageTransitionEvent) => {
+      if (ev.persisted) triggerWakeSync(true);
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('pageshow', onPageShow);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('pageshow', onPageShow);
+    };
+  }, [isRemoteAccessUnlocked, refreshDevicesSnapshot]);
+
+  const handleManualFullSync = useCallback(() => {
+    triggerSoftHaptic(10);
+    lastWakeSyncAtRef.current = Date.now();
+    setSyncTick((n) => n + 1);
+    void refreshAudioZones(true).catch(() => {});
+    void syncSharedProfilesFromServer().then((synced) => {
+      if (Array.isArray(synced) && synced.length > 0) setProfiles(synced);
+    });
+    showToast('Sincronizat');
+  }, [showToast]);
 
   // Sort connected devices: actively playing first, then loaded/paused, then TVs -> Laptops -> Tablets -> Phones
   const sortedRemoteDevices = useMemo(
@@ -1302,6 +1475,7 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
       payload?: Record<string, unknown>,
       feedbackLabel?: string
     ) => {
+      if (!isRemoteAccessUnlocked) return;
       triggerSoftHaptic(12);
       const targetId = targetDevice?.deviceId || '';
       if (!targetId) {
@@ -1344,6 +1518,7 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
     [
       endpoint,
       isPinnedDeviceOffline,
+      isRemoteAccessUnlocked,
       refreshDevicesSnapshot,
       selectedProfileId,
       showToast,
@@ -1356,6 +1531,7 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
 
   // Load Continue Watching (with full per-episode watched map) & Favorites per active profile
   useEffect(() => {
+    if (!isRemoteAccessUnlocked) return;
     let cancelled = false;
     setIsLoadingLibrary(true);
 
@@ -1541,7 +1717,7 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
     return () => {
       cancelled = true;
     };
-  }, [selectedProfileId, canAccessAdult18]);
+  }, [selectedProfileId, canAccessAdult18, isRemoteAccessUnlocked, syncTick]);
 
   // Unified VOD Search (Tab 3)
   useEffect(() => {
@@ -1576,17 +1752,11 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
 
         if (cancelled) return;
         const out: RemoteCatalogItem[] = [];
-        const seen = new Set<string>();
-        const pushUnique = (item: RemoteCatalogItem) => {
-          const normKey = `${item.type}::${item.name.toLowerCase().replace(/[^a-zа-яё0-9]/gi, '')}`;
-          if (!item.name || seen.has(normKey)) return;
-          seen.add(normKey);
-          out.push(item);
-        };
 
         if (ruRes.status === 'fulfilled' && Array.isArray(ruRes.value)) {
-          for (const item of ruRes.value.slice(0, 10)) {
-            pushUnique({
+          for (const item of ruRes.value.slice(0, 16)) {
+            if (!item?.title) continue;
+            out.push({
               id:
                 item.fid > 0
                   ? `iedem_${item.fid}`
@@ -1606,8 +1776,9 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
         }
 
         if (flRes.status === 'fulfilled' && Array.isArray(flRes.value?.items)) {
-          for (const item of flRes.value.items.slice(0, 8)) {
-            pushUnique({
+          for (const item of flRes.value.items.slice(0, 14)) {
+            if (!item?.name) continue;
+            out.push({
               id: item.imdbId || item.id,
               imdbId: item.imdbId,
               type: item.type === 'series' ? 'series' : 'movie',
@@ -1621,8 +1792,9 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
 
         for (const res of [movRes, serRes]) {
           if (res.status === 'fulfilled' && Array.isArray(res.value?.metas)) {
-            for (const m of res.value.metas.slice(0, 10)) {
-              pushUnique({
+            res.value.metas.slice(0, 20).forEach((m: any, idx: number) => {
+              if (!m?.name) return;
+              out.push({
                 id: m.imdb_id || m.id,
                 imdbId: m.imdb_id || (String(m.id || '').startsWith('tt') ? m.id : undefined),
                 type: m.type === 'series' ? 'series' : 'movie',
@@ -1630,15 +1802,20 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
                 poster: m.poster,
                 releaseInfo: m.releaseInfo,
                 rating: m.imdbRating ? String(m.imdbRating) : undefined,
+                genres: Array.isArray(m.genres) ? m.genres.slice(0, 2) : undefined,
+                sourceOrder: idx,
               });
-            }
+            });
           }
         }
 
         if (kpRes.status === 'fulfilled' && Array.isArray(kpRes.value?.items)) {
-          for (const f of kpRes.value.items.slice(0, 10)) {
+          kpRes.value.items.slice(0, 18).forEach((f: any, idx: number) => {
             const countryStr = Array.isArray(f.countries)
               ? f.countries.map((c: { country?: string }) => c?.country).filter(Boolean).join(', ')
+              : undefined;
+            const kpGenres = Array.isArray(f.genres)
+              ? f.genres.map((g: { genre?: string }) => g?.genre).filter(Boolean).slice(0, 2)
               : undefined;
             const isRuKp = isRussianVodItem({
               country: countryStr,
@@ -1657,9 +1834,9 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
               posterUrl: f.posterUrl,
               posterUrlPreview: f.posterUrlPreview,
             });
-            if (!cardFields.name) continue;
+            if (!cardFields.name) return;
             const isSer = f.type === 'TV_SERIES' || f.type === 'MINI_SERIES' || f.type === 'TV_SHOW';
-            pushUnique({
+            out.push({
               id: f.imdbId || `kp_${f.kinopoiskId}`,
               imdbId: f.imdbId || undefined,
               kpId: f.kinopoiskId ? String(f.kinopoiskId) : undefined,
@@ -1670,11 +1847,14 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
               poster: cardFields.poster,
               releaseInfo: f.year ? String(f.year) : undefined,
               rating: f.ratingKinopoisk ? String(f.ratingKinopoisk) : undefined,
+              genres: kpGenres,
+              sourceOrder: idx,
             });
-          }
+          });
         }
 
-        setSearchResults(out.slice(0, 30));
+        setBrokenSearchPosterIds((prev) => (prev.size === 0 ? prev : new Set()));
+        setSearchResults(out);
       } finally {
         if (!cancelled) setIsSearching(false);
       }
@@ -1725,6 +1905,7 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
 
   // Load profile Radio & TV Favorites once per profile so contextual deck favorites & player heart stay accurate
   useEffect(() => {
+    if (!isRemoteAccessUnlocked) return;
     let cancelled = false;
     const loadFavorites = async () => {
       try {
@@ -1761,7 +1942,7 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
     return () => {
       cancelled = true;
     };
-  }, [selectedProfileId]);
+  }, [selectedProfileId, isRemoteAccessUnlocked, syncTick]);
 
   // Load Radio Stations + Batch "Cine cântă" metadata (Tab 4 -> Radio)
   useEffect(() => {
@@ -1841,6 +2022,7 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
 
   // Sync profile-specific Music Favorites & Recent tracks when Music tab opens or profile changes
   useEffect(() => {
+    if (!isRemoteAccessUnlocked) return;
     const localMusic = loadLocalProfileMusicState(selectedProfileId);
     setMusicLikedTracks(localMusic.likedTracks);
     setMusicRecentTracks(localMusic.recentTracks);
@@ -1860,7 +2042,7 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
     return () => {
       cancelled = true;
     };
-  }, [activeTab, liveSubTab, selectedProfileId]);
+  }, [activeTab, liveSubTab, selectedProfileId, isRemoteAccessUnlocked]);
 
   // Lazy-load live Deezer Top Charts once when user switches to Top Hituri
   useEffect(() => {
@@ -2380,42 +2562,168 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
     }
   };
 
+  const handleGatePickProfile = useCallback((prof: SharedTvProfile) => {
+    triggerSoftHaptic(8);
+    if (prof.pin && String(prof.pin).trim()) {
+      setGateSelectedProfileId(prof.id);
+      setGatePinDraft('');
+      setGatePinError('');
+      return;
+    }
+    saveSharedActiveProfileId(prof.id);
+    rememberProfileOnDevice(prof);
+    setUnlockedProfileTokens((prev) => ({ ...prev, [prof.id]: 'unlocked' }));
+    setSelectedProfileId(prof.id);
+    setSelectedDeviceId('');
+    setGateSelectedProfileId(null);
+    setGatePinDraft('');
+    setGatePinError('');
+    setAuthRevision((v) => v + 1);
+  }, []);
+
+  const handleGatePinDigit = useCallback(
+    (digit: string) => {
+      if (!gateSelectedProfile) return;
+      triggerSoftHaptic(8);
+      const next = (gatePinDraft + digit).slice(0, 4);
+      setGatePinDraft(next);
+      setGatePinError('');
+      if (next.length === 4) {
+        if (verifyRemoteProfilePin(next, gateSelectedProfile.pin)) {
+          saveSharedActiveProfileId(gateSelectedProfile.id);
+          rememberProfileOnDevice(gateSelectedProfile);
+          setUnlockedProfileTokens((prev) => ({
+            ...prev,
+            [gateSelectedProfile.id]: next,
+          }));
+          setSelectedProfileId(gateSelectedProfile.id);
+          setSelectedDeviceId('');
+          setGateSelectedProfileId(null);
+          setGatePinDraft('');
+          setGatePinError('');
+          setAuthRevision((v) => v + 1);
+        } else {
+          triggerSoftHaptic(40);
+          setGatePinError('PIN incorect');
+          setGatePinDraft('');
+        }
+      }
+    },
+    [gatePinDraft, gateSelectedProfile]
+  );
+
+  const handleLockCurrentDevice = useCallback(() => {
+    triggerSoftHaptic(12);
+    for (const p of profiles) {
+      forgetProfileOnDevice(p.id);
+    }
+    setUnlockedProfileTokens({});
+    setDevices([]);
+    setProfileSummaries([]);
+    setContinueItems([]);
+    setSavedItems([]);
+    setAdult18Items([]);
+    setPinPromptProfile(null);
+    setPinDraft('');
+    setPinError('');
+    setGateSelectedProfileId(null);
+    setGatePinDraft('');
+    setGatePinError('');
+    setOpenSheet(null);
+    setAuthRevision((v) => v + 1);
+  }, [profiles]);
+
   const handleChooseProfile = (prof: SharedTvProfile) => {
-    if (prof.pin && !unlockedProfileIds[prof.id]) {
+    const alreadyUnlocked = isRemoteProfileUnlockedForDevice({
+      profile: prof,
+      sessionUnlockedToken: unlockedProfileTokens[prof.id] || null,
+      isDeviceRemembered: isProfileRememberedOnDevice(prof),
+    });
+    if (prof.pin && String(prof.pin).trim() && !alreadyUnlocked) {
       setPinPromptProfile(prof);
       setPinDraft('');
       setPinError('');
       return;
     }
+    saveSharedActiveProfileId(prof.id);
+    rememberProfileOnDevice(prof);
+    setUnlockedProfileTokens((prev) => ({
+      ...prev,
+      [prof.id]: prev[prof.id] || (prof.pin ? String(prof.pin).trim() : 'unlocked'),
+    }));
     setSelectedProfileId(prof.id);
     setSelectedDeviceId('');
-    saveSharedActiveProfileId(prof.id);
     setOpenSheet(null);
+    setAuthRevision((v) => v + 1);
     showToast(`Profil activ: ${prof.name}`);
   };
 
-  const handleConfirmPin = (digit: string) => {
-    if (!pinPromptProfile) return;
-    const next = (pinDraft + digit).slice(0, 4);
-    setPinDraft(next);
-    setPinError('');
-    if (next.length === 4) {
-      if (next === String(pinPromptProfile.pin).trim()) {
-        setUnlockedProfileIds((prev) => ({ ...prev, [pinPromptProfile.id]: true }));
-        setSelectedProfileId(pinPromptProfile.id);
-        setSelectedDeviceId('');
-        saveSharedActiveProfileId(pinPromptProfile.id);
-        setPinPromptProfile(null);
-        setPinDraft('');
-        setOpenSheet(null);
-        showToast(`Profil activ: ${pinPromptProfile.name}`);
-      } else {
-        triggerSoftHaptic(40);
-        setPinError('PIN incorect');
-        setPinDraft('');
+  const handleConfirmPin = useCallback(
+    (digit: string) => {
+      if (!pinPromptProfile) return;
+      const next = (pinDraft + digit).slice(0, 4);
+      setPinDraft(next);
+      setPinError('');
+      if (next.length === 4) {
+        if (verifyRemoteProfilePin(next, pinPromptProfile.pin)) {
+          saveSharedActiveProfileId(pinPromptProfile.id);
+          rememberProfileOnDevice(pinPromptProfile);
+          setUnlockedProfileTokens((prev) => ({ ...prev, [pinPromptProfile.id]: next }));
+          setSelectedProfileId(pinPromptProfile.id);
+          setSelectedDeviceId('');
+          setPinPromptProfile(null);
+          setPinDraft('');
+          setOpenSheet(null);
+          setAuthRevision((v) => v + 1);
+          showToast(`Profil activ: ${pinPromptProfile.name}`);
+        } else {
+          triggerSoftHaptic(40);
+          setPinError('PIN incorect');
+          setPinDraft('');
+        }
       }
-    }
-  };
+    },
+    [pinDraft, pinPromptProfile, showToast]
+  );
+
+  // Physical keyboard support (0-9, Backspace, Escape) for both First-Login Lock Screen & Profile Switch PIN pad
+  useEffect(() => {
+    const activeLockPad = !isRemoteAccessUnlocked && Boolean(gateSelectedProfile);
+    const activeSheetPad = isRemoteAccessUnlocked && openSheet === 'profiles' && Boolean(pinPromptProfile);
+    if (!activeLockPad && !activeSheetPad) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (/^[0-9]$/.test(e.key)) {
+        e.preventDefault();
+        if (activeLockPad) handleGatePinDigit(e.key);
+        else handleConfirmPin(e.key);
+      } else if (e.key === 'Backspace') {
+        e.preventDefault();
+        if (activeLockPad) setGatePinDraft((p) => p.slice(0, -1));
+        else setPinDraft((p) => p.slice(0, -1));
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        if (activeLockPad) {
+          setGateSelectedProfileId(null);
+          setGatePinDraft('');
+          setGatePinError('');
+        } else {
+          setPinPromptProfile(null);
+          setPinDraft('');
+          setPinError('');
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    isRemoteAccessUnlocked,
+    gateSelectedProfile,
+    openSheet,
+    pinPromptProfile,
+    handleGatePinDigit,
+    handleConfirmPin,
+  ]);
 
   const filteredTvChannels = useMemo(() => {
     const q = tvFilter.trim().toLowerCase();
@@ -2449,14 +2757,17 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
         (rawId && (c.id === rawId || c.imdbId === rawId)) ||
         (rawImdb && (c.imdbId === rawImdb || c.id === rawImdb)) ||
         (rawKp && c.kpId && String(c.kpId) === rawKp) ||
-        (rawActiveVod.name && c.name && c.name.trim().toLowerCase() === rawActiveVod.name.trim().toLowerCase())
+        (rawActiveVod.name &&
+          c.name &&
+          c.type === rawActiveVod.type &&
+          c.name.trim().toLowerCase() === rawActiveVod.name.trim().toLowerCase())
     );
     const mergedForPoster = {
       ...rawActiveVod,
       kpId: rawActiveVod.kpId || matchedLib?.kpId,
       imdbId: rawActiveVod.imdbId || matchedLib?.imdbId,
-      country: matchedLib?.country,
-      nameOriginal: matchedLib?.nameOriginal,
+      country: rawActiveVod.country || matchedLib?.country,
+      nameOriginal: rawActiveVod.nameOriginal || matchedLib?.nameOriginal,
     };
     const healedName =
       resolveRussianCardDisplayTitle(mergedForPoster as unknown as Partial<CinemetaItem>) ||
@@ -2470,6 +2781,8 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
       ...rawActiveVod,
       kpId: mergedForPoster.kpId,
       imdbId: mergedForPoster.imdbId,
+      country: mergedForPoster.country,
+      nameOriginal: mergedForPoster.nameOriginal,
       name: healedName,
       poster: healedPoster,
     };
@@ -2519,27 +2832,7 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
       resolution: matchedFav?.resolution || 'HD',
       resolutionHeight: matchedFav?.resolutionHeight || 1080,
     });
-    const title = activeLiveTv.epgTitle || resolved?.now?.title || '';
-    const start = activeLiveTv.epgStart || resolved?.now?.start || 0;
-    const stop = activeLiveTv.epgEnd || resolved?.now?.stop || 0;
-    const nextTitle = activeLiveTv.epgNext || resolved?.next?.title || '';
-    const nextStart = activeLiveTv.epgNextStart || resolved?.next?.start || 0;
-    const nowMs = Date.now();
-    const hasWindow = start > 0 && stop > start;
-    const progressPct = hasWindow
-      ? Math.min(100, Math.max(0, Math.round(((nowMs - start) / (stop - start)) * 100)))
-      : 0;
-    const remainingMin = hasWindow ? Math.max(1, Math.ceil((stop - nowMs) / 60_000)) : 0;
-    return {
-      title,
-      start,
-      stop,
-      nextTitle,
-      nextStart,
-      hasWindow,
-      progressPct,
-      remainingMin,
-    };
+    return resolveEffectiveLiveTvEpg(activeLiveTv, resolved, Date.now());
   }, [activeLiveTv, tvFavorites, epgRevision]);
 
   const playbackOwnership = useMemo(
@@ -3080,7 +3373,7 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
           updatedAt: Date.now(),
         };
         rawMap[matchedKey] = updatedEntry;
-        void fetch(`/api/tv-progress?profileId=${encodeURIComponent(selectedProfileId)}`, {
+        void fetch(`/api/tv-progress?profileId=${encodeURIComponent(selectedProfileId)}&ack=1`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ [matchedKey]: updatedEntry }),
@@ -3108,7 +3401,7 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
         (c.imdbId && activeSeriesImdbId && c.imdbId === activeSeriesImdbId) ||
         c.id === activeVod.id ||
         c.id === activeSeriesImdbId ||
-        c.name.toLowerCase() === activeVod.name.toLowerCase()
+        (c.type === activeVod.type && c.name.toLowerCase() === activeVod.name.toLowerCase())
     );
     setEpisodesSortDesc(
       resolveRemoteSeriesSortDesc({
@@ -3154,13 +3447,13 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
           (c.imdbId && activeSeriesImdbId && c.imdbId === activeSeriesImdbId) ||
           c.id === activeVod.id ||
           c.id === activeSeriesImdbId ||
-          c.name.toLowerCase() === activeVod.name.toLowerCase()
+          (c.type === activeVod.type && c.name.toLowerCase() === activeVod.name.toLowerCase())
       ) ||
       adult18Items.find(
         (c) =>
           (c.imdbId && activeSeriesImdbId && c.imdbId === activeSeriesImdbId) ||
           c.id === activeVod.id ||
-          c.name.toLowerCase() === activeVod.name.toLowerCase()
+          (c.type === activeVod.type && c.name.toLowerCase() === activeVod.name.toLowerCase())
       );
     const epProgressMap = activeSeriesProgressEntry?.episodeProgressMap;
 
@@ -3405,16 +3698,388 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
     [audioZonesState.zones, hardwareOnlyZoneId]
   );
 
+  const cardVolumeTargetZone = useMemo(
+    () =>
+      resolveRemoteCardVolumeTargetZone({
+        isHomeAudioLan: Boolean(
+          audioZonesState.coreAvailable && !audioZonesState.remoteNetwork
+        ),
+        zones: audioZonesState.zones,
+        activeHardwareVolumeZone,
+        selectedAudioZoneId: audioZonesState.activeZoneId,
+        localZoneId: LOCAL_AUDIO_ZONE_ID,
+        targetDeviceType: targetDevice?.deviceType || null,
+        hasActiveVodOrLiveTv: Boolean(activeVod || activeLiveTv),
+      }),
+    [
+      audioZonesState.coreAvailable,
+      audioZonesState.remoteNetwork,
+      audioZonesState.zones,
+      audioZonesState.activeZoneId,
+      activeHardwareVolumeZone,
+      targetDevice?.deviceType,
+      activeVod,
+      activeLiveTv,
+    ]
+  );
+
+  const isCardVolumeMuted = cardVolumeTargetZone
+    ? Boolean(cardVolumeTargetZone.muted)
+    : Boolean(activeVod?.muted);
+
+  // Feature #3: Sleep Timer (15/30/60 min + La final de episod)
+  const [sleepTimer, setSleepTimer] = useState<SleepTimerState | null>(null);
+  const [sleepTimerNowMs, setSleepTimerNowMs] = useState<number>(() => Date.now());
+  const activeVodForSleepRef = useRef<{
+    id: string;
+    season?: number;
+    episode?: number;
+    currentTime: number;
+    duration: number;
+    paused: boolean;
+  } | null>(null);
+  activeVodForSleepRef.current = activeVod
+    ? {
+        id: activeVod.id,
+        season: activeVod.season,
+        episode: activeVod.episode,
+        currentTime: shownVodSec,
+        duration: activeVod.duration,
+        paused: activeVod.paused,
+      }
+    : null;
+
+  const stopAllPlaybackForSleepRef = useRef<() => void>(() => {});
+  stopAllPlaybackForSleepRef.current = () => {
+    if (zoneRadioState) {
+      void handleStopZoneRadio();
+    } else if (playingHardwareZone) {
+      void sendAudioZoneTransport(playingHardwareZone.id, 'stop').catch(() => {});
+    }
+    if (targetDevice?.deviceId && (activeVod || activeLiveTv || activeRadio || activeMusic)) {
+      void sendCmd(activeRadio ? 'stop_radio' : 'close_player', undefined, 'Sleep Timer · Redare oprită');
+    } else {
+      showToast('Sleep Timer · Redare oprită');
+    }
+  };
+
+  useEffect(() => {
+    if (!sleepTimer) return;
+    setSleepTimerNowMs(Date.now());
+    const id = window.setInterval(() => {
+      const now = Date.now();
+      setSleepTimerNowMs(now);
+      const tick = evaluateSleepTimerTick(sleepTimer, now, activeVodForSleepRef.current);
+      if (tick.expired) {
+        window.clearInterval(id);
+        setSleepTimer(null);
+        stopAllPlaybackForSleepRef.current();
+      }
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [sleepTimer]);
+
+  const sleepTimerTick = useMemo(
+    () =>
+      sleepTimer
+        ? evaluateSleepTimerTick(
+            sleepTimer,
+            sleepTimerNowMs,
+            activeVod
+              ? {
+                  id: activeVod.id,
+                  season: activeVod.season,
+                  episode: activeVod.episode,
+                  currentTime: shownVodSec,
+                  duration: activeVod.duration,
+                  paused: activeVod.paused,
+                }
+              : null
+          )
+        : null,
+    [sleepTimer, sleepTimerNowMs, activeVod, shownVodSec]
+  );
+
+  // Feature #5: Track previous distinct Live TV channel for 1-tap PREV CH Recall
+  const [prevLiveTvChannel, setPrevLiveTvChannel] = useState<LiveTvRecallChannel | null>(() => {
+    try {
+      const raw = window.sessionStorage.getItem('filmio_remote_prev_tv_v1');
+      return raw ? (JSON.parse(raw) as LiveTvRecallChannel) : null;
+    } catch {
+      return null;
+    }
+  });
+  const lastActiveLiveTvRef = useRef<LiveTvRecallChannel | null>(null);
+
+  useEffect(() => {
+    const cur = toLiveTvRecallChannel(activeLiveTv);
+    if (!cur) return;
+    setPrevLiveTvChannel((prev) => {
+      const next = updatePreviousLiveTvChannel(prev, lastActiveLiveTvRef.current, cur);
+      try {
+        if (next) window.sessionStorage.setItem('filmio_remote_prev_tv_v1', JSON.stringify(next));
+        else window.sessionStorage.removeItem('filmio_remote_prev_tv_v1');
+      } catch {
+        // ignore storage quota
+      }
+      return next;
+    });
+    lastActiveLiveTvRef.current = cur;
+  }, [activeLiveTv?.id, activeLiveTv?.url, activeLiveTv?.name]);
+
+  const handleRecallPrevLiveTv = useCallback(() => {
+    if (!prevLiveTvChannel) return;
+    triggerSoftHaptic(10);
+    void sendCmd(
+      'play_tv_channel',
+      { channel: prevLiveTvChannel },
+      `TV Live: ${prevLiveTvChannel.name}`
+    );
+  }, [prevLiveTvChannel, sendCmd]);
+
+  // Feature #6: 1-Tap "Continuă pe TV" handoff when controlling a non-TV device & online TV exists
+  const handoffTvDevice = useMemo(() => {
+    if (!targetDevice || targetDevice.deviceType === 'tv') return null;
+    if (!activeVod && !activeLiveTv && !activeRadio) return null;
+    return findHandoffTargetTvDevice(devices, targetDevice.deviceId);
+  }, [targetDevice, activeVod, activeLiveTv, activeRadio, devices]);
+
+  const handleHandoffToTv = useCallback(async () => {
+    if (!handoffTvDevice || !targetDevice) return;
+    triggerSoftHaptic(14);
+    const ep = endpoint || (await resolveRemoteApiEndpoint());
+    const fromName = `${detectCurrentDeviceName()} Remote`;
+    let sent = false;
+    if (activeVod) {
+      const res = await sendRemoteCommand(
+        {
+          profileId: selectedProfileId,
+          targetDeviceId: handoffTvDevice.deviceId,
+          fromDeviceName: fromName,
+          type: 'open_vod',
+          payload: buildVodHandoffPayload(activeVod, shownVodSec),
+        },
+        ep
+      );
+      sent = res.ok;
+    } else if (activeLiveTv) {
+      const ch = toLiveTvRecallChannel(activeLiveTv);
+      if (ch) {
+        const res = await sendRemoteCommand(
+          {
+            profileId: selectedProfileId,
+            targetDeviceId: handoffTvDevice.deviceId,
+            fromDeviceName: fromName,
+            type: 'play_tv_channel',
+            payload: { channel: ch },
+          },
+          ep
+        );
+        sent = res.ok;
+      }
+    } else if (activeRadio) {
+      const res = await sendRemoteCommand(
+        {
+          profileId: selectedProfileId,
+          targetDeviceId: handoffTvDevice.deviceId,
+          fromDeviceName: fromName,
+          type: 'play_radio_station',
+          payload: {
+            station: {
+              stationuuid: activeRadio.stationuuid,
+              name: activeRadio.name,
+              url_resolved: activeRadio.streamUrl || '',
+              url: activeRadio.streamUrl || '',
+              favicon: activeRadio.favicon || '',
+              country: activeRadio.country || '',
+            },
+          },
+        },
+        ep
+      );
+      sent = res.ok;
+    }
+    if (!sent) {
+      showToast(`Nu am putut trimite pe ${handoffTvDevice.deviceName}`);
+      return;
+    }
+    // Pause/close source device cleanly and focus Remote on the TV
+    void sendRemoteCommand(
+      {
+        profileId: selectedProfileId,
+        targetDeviceId: targetDevice.deviceId,
+        fromDeviceName: fromName,
+        type: activeRadio ? 'stop_radio' : 'close_player',
+      },
+      ep
+    );
+    selectRemoteTargetDevice(handoffTvDevice.deviceId, handoffTvDevice.deviceName);
+    showToast(`Continuă pe ${handoffTvDevice.deviceName}`);
+  }, [
+    handoffTvDevice,
+    targetDevice,
+    endpoint,
+    selectedProfileId,
+    activeVod,
+    shownVodSec,
+    activeLiveTv,
+    activeRadio,
+    selectRemoteTargetDevice,
+    showToast,
+  ]);
+
+  const liveQualityBadge = useMemo(() => {
+    if (activeVod) {
+      return (
+        activeVod.qualityBadge ||
+        activeVod.torrents?.find((t) => t.active)?.quality ||
+        undefined
+      );
+    }
+    if (activeLiveTv) {
+      const matchedFav = tvFavorites.find(
+        (c) =>
+          c.id === activeLiveTv.id ||
+          c.name.trim().toLowerCase() === activeLiveTv.name.trim().toLowerCase()
+      );
+      return (
+        activeLiveTv.qualityBadge ||
+        inferLiveTvQualityBadge(
+          matchedFav?.resolution,
+          matchedFav?.resolutionHeight,
+          activeLiveTv.name
+        )
+      );
+    }
+    if (activeRadio) {
+      if (activeRadio.qualityBadge) return activeRadio.qualityBadge;
+      const br = Number(activeRadioMatchedStation?.bitrate || 0);
+      const codec = String(activeRadioMatchedStation?.codec || '').trim().toUpperCase();
+      if (br > 0) return codec ? `${codec} · ${br} kbps` : `${br} kbps`;
+      return codec || undefined;
+    }
+    if (activeMusic) {
+      if (activeMusic.qualityBadge) return activeMusic.qualityBadge;
+      if (playingHardwareZone) {
+        return (playingHardwareZone.maxSampleRateHz || 0) >= 96000
+          ? 'Hi-Res 24-bit'
+          : 'Lossless 48 kHz';
+      }
+      return 'AAC 256k';
+    }
+    return undefined;
+  }, [
+    activeVod,
+    activeLiveTv,
+    tvFavorites,
+    activeRadio,
+    activeRadioMatchedStation,
+    activeMusic,
+    playingHardwareZone,
+  ]);
+
+  const isLiveQualityPremium = Boolean(
+    liveQualityBadge && /4k|2160|uhd|hi-res|lossless|flac/i.test(liveQualityBadge)
+  );
+
+  const handleCardVolumeStep = useCallback(
+    (stepDelta: number) => {
+      if (cardVolumeTargetZone) {
+        triggerSoftHaptic(8);
+        const curVol = Number(cardVolumeTargetZone.volume ?? 0);
+        const nextVol = Math.max(0, Math.min(100, Math.round(curVol + stepDelta)));
+        if (
+          cardVolumeTargetZone.airplaySyncGrouped &&
+          audioZonesState.airplaySyncMemberIds.length >= 2
+        ) {
+          const syncedMembers = audioZonesState.zones.filter(
+            (z) => z.online && audioZonesState.airplaySyncMemberIds.includes(z.id)
+          );
+          for (const m of syncedMembers) {
+            const mNext = Math.max(0, Math.min(100, Math.round((m.volume ?? 0) + stepDelta)));
+            void setAudioZoneVolume(m.id, mNext);
+          }
+        } else {
+          const isSonosGroup =
+            cardVolumeTargetZone.kind === 'sonos' &&
+            (cardVolumeTargetZone.groupMemberIds?.length || 0) > 1;
+          void setAudioZoneVolume(cardVolumeTargetZone.id, nextVol, {
+            group: isSonosGroup,
+          });
+        }
+        showToast(`${cardVolumeTargetZone.name} · ${nextVol}%`);
+        // Restore browser <video> software volume to 100% if previously attenuated so it never caps Sonos/Devialet!
+        if (
+          stepDelta > 0 &&
+          (activeVod || activeLiveTv) &&
+          (activeVod?.muted ||
+            (typeof activeVod?.volume === 'number' && activeVod.volume < 0.98))
+        ) {
+          void sendCmd('volume_set', { volume: 1 });
+        }
+        return;
+      }
+      void sendCmd('volume_delta', { delta: stepDelta > 0 ? 0.1 : -0.1 });
+    },
+    [
+      cardVolumeTargetZone,
+      audioZonesState.airplaySyncMemberIds,
+      audioZonesState.zones,
+      activeVod,
+      activeLiveTv,
+      sendCmd,
+      showToast,
+    ]
+  );
+
+  const handleCardVolumeMuteToggle = useCallback(() => {
+    if (cardVolumeTargetZone) {
+      triggerSoftHaptic(10);
+      const nextMuted = !cardVolumeTargetZone.muted;
+      if (
+        cardVolumeTargetZone.airplaySyncGrouped &&
+        audioZonesState.airplaySyncMemberIds.length >= 2
+      ) {
+        const syncedMembers = audioZonesState.zones.filter(
+          (z) => z.online && audioZonesState.airplaySyncMemberIds.includes(z.id)
+        );
+        for (const m of syncedMembers) {
+          void setAudioZoneMute(m.id, nextMuted);
+        }
+      } else {
+        const isSonosGroup =
+          cardVolumeTargetZone.kind === 'sonos' &&
+          (cardVolumeTargetZone.groupMemberIds?.length || 0) > 1;
+        void setAudioZoneMute(cardVolumeTargetZone.id, nextMuted, {
+          group: isSonosGroup,
+        });
+      }
+      showToast(
+        nextMuted
+          ? `${cardVolumeTargetZone.name} · Mut`
+          : `${cardVolumeTargetZone.name} · ${cardVolumeTargetZone.volume}%`
+      );
+      return;
+    }
+    void sendCmd('mute_toggle');
+  }, [
+    cardVolumeTargetZone,
+    audioZonesState.airplaySyncMemberIds,
+    audioZonesState.zones,
+    sendCmd,
+    showToast,
+  ]);
+
   const {
     isSupported: isControlCenterSupported,
     isActive: isControlCenterActive,
     isAutoEnabled: isControlCenterAutoEnabled,
     toggleControlCenter,
   } = useAppleControlCenterBridge({
-    activeVod: activeVod || null,
-    activeLiveTv: activeLiveTv || null,
-    activeRadio: activeRadio || null,
-    activeMusic: activeMusic || null,
+    activeVod: isRemoteAccessUnlocked ? (activeVod || null) : null,
+    activeLiveTv: isRemoteAccessUnlocked ? (activeLiveTv || null) : null,
+    activeRadio: isRemoteAccessUnlocked ? (activeRadio || null) : null,
+    activeMusic: isRemoteAccessUnlocked ? (activeMusic || null) : null,
     shownVodSec,
     targetDeviceName: targetDevice?.deviceName || 'LG Smart TV',
     onSendCommand: sendCmd,
@@ -3428,16 +4093,6 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
         ? 'QNAP Live'
         : 'Cloud';
 
-  const quickCatalogShortcuts: Array<{ id: RemoteBrowseSectionId; label: string }> = [
-    { id: 'home', label: 'Acasă' },
-    { id: 'movies', label: 'Filme' },
-    { id: 'series', label: 'Seriale' },
-    { id: 'imdb', label: 'Top IMDb' },
-    { id: 'uhd_4k', label: '4K UHD' },
-    { id: 'iedem_vod', label: 'Kinozal RU' },
-    { id: 'ru_shows', label: 'Emisiuni RU' },
-  ];
-
   const openActiveVodDetail = useCallback(() => {
     if (!activeVod) return;
     triggerSoftHaptic(8);
@@ -3445,21 +4100,25 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
       continueItems.find(
         (c) =>
           (c.imdbId && activeVod.imdbId && c.imdbId === activeVod.imdbId) ||
+          (c.kpId && activeVod.kpId && String(c.kpId) === String(activeVod.kpId)) ||
           c.id === activeVod.id ||
-          c.name.toLowerCase() === activeVod.name.toLowerCase()
+          (c.type === activeVod.type && c.name.toLowerCase() === activeVod.name.toLowerCase())
       ) ||
       savedItems.find(
         (s) =>
           (s.imdbId && activeVod.imdbId && s.imdbId === activeVod.imdbId) ||
+          (s.kpId && activeVod.kpId && String(s.kpId) === String(activeVod.kpId)) ||
           s.id === activeVod.id ||
-          s.name.toLowerCase() === activeVod.name.toLowerCase()
+          (s.type === activeVod.type && s.name.toLowerCase() === activeVod.name.toLowerCase())
       );
     setDetailModalItem({
       id: activeVod.imdbId || activeVod.id,
       imdbId: activeVod.imdbId || matchingLib?.imdbId,
-      kpId: matchingLib?.kpId,
-      iedemFid: matchingLib?.iedemFid,
+      kpId: activeVod.kpId || matchingLib?.kpId,
+      iedemFid: activeVod.iedemFid || matchingLib?.iedemFid,
       name: activeVod.name,
+      nameOriginal: activeVod.nameOriginal || matchingLib?.nameOriginal,
+      country: activeVod.country || matchingLib?.country,
       type: activeVod.type,
       poster: activeVod.poster || matchingLib?.poster,
       backdrop: activeVod.backdrop,
@@ -3711,24 +4370,60 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
                       ? 'Pauză'
                       : 'Redă acum'}
                 </span>
-                {activeVod.qualityBadge && (
-                  <span className="px-2.5 py-1 rounded-full text-[13px] font-medium bg-white/[0.09] text-white/85">
-                    {activeVod.qualityBadge}
-                  </span>
+                {liveQualityBadge && (
+                  <button
+                    type="button"
+                    data-remote-live-quality="true"
+                    onClick={() => {
+                      triggerSoftHaptic(8);
+                      setOpenSheet('sources');
+                    }}
+                    title="Schimbă sursa și calitatea"
+                    style={{ touchAction: 'manipulation' }}
+                    className={`px-2.5 py-1 rounded-full text-[13px] font-semibold border transition active:scale-95 cursor-pointer ${
+                      isLiveQualityPremium
+                        ? 'bg-[#E2BE74]/15 hover:bg-[#E2BE74]/25 text-[#E2BE74] border-[#E2BE74]/35'
+                        : 'bg-white/[0.09] hover:bg-white/[0.16] text-white/90 border-white/[0.12]'
+                    }`}
+                  >
+                    {liveQualityBadge}
+                  </button>
                 )}
               </>
             ) : activeLiveTv ? (
-              <span
-                data-remote-hero-badge="tv"
-                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-400/25"
-              >
-                TV Live
-              </span>
+              <>
+                <span
+                  data-remote-hero-badge="tv"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-400/25"
+                >
+                  TV Live
+                </span>
+                {liveQualityBadge && (
+                  <span
+                    data-remote-live-quality="true"
+                    className={`px-2.5 py-1 rounded-full text-xs font-semibold border ${
+                      isLiveQualityPremium
+                        ? 'bg-[#E2BE74]/15 text-[#E2BE74] border-[#E2BE74]/35'
+                        : 'bg-white/[0.09] text-white/90 border-white/[0.12]'
+                    }`}
+                  >
+                    {liveQualityBadge}
+                  </span>
+                )}
+              </>
             ) : activeRadio && activeRadioInfo ? (
               <>
                 <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-[#E2BE74]/18 text-[#E2BE74] border border-[#E2BE74]/30">
                   {activeRadio.paused ? 'Radio în pauză' : 'Radio Live'}
                 </span>
+                {liveQualityBadge && (
+                  <span
+                    data-remote-live-quality="true"
+                    className="px-2 py-1 rounded-full text-[11px] font-semibold bg-white/[0.09] text-white/85 border border-white/[0.12]"
+                  >
+                    {liveQualityBadge}
+                  </span>
+                )}
                 {activeRadioInfo.hasSongInfo && (
                   <span className="px-2.5 py-1 rounded-full text-xs font-medium bg-white/[0.09] text-white/85 truncate max-w-[140px]">
                     {activeRadioInfo.stationName}
@@ -3745,6 +4440,18 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
                 <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-semibold bg-[#E2BE74]/18 text-[#E2BE74] border border-[#E2BE74]/30">
                   {activeMusic.paused ? 'Muzică în pauză' : 'Muzică'}
                 </span>
+                {liveQualityBadge && (
+                  <span
+                    data-remote-live-quality="true"
+                    className={`px-2 py-1 rounded-full text-[11px] font-semibold border ${
+                      isLiveQualityPremium
+                        ? 'bg-[#E2BE74]/15 text-[#E2BE74] border-[#E2BE74]/35'
+                        : 'bg-white/[0.09] text-white/85 border-white/[0.12]'
+                    }`}
+                  >
+                    {liveQualityBadge}
+                  </span>
+                )}
                 {activeMusic.zoneName && (
                   <span className="px-2.5 py-1 rounded-full text-xs font-medium bg-emerald-500/15 text-emerald-300 truncate max-w-[140px]">
                     {activeMusic.zoneName}
@@ -3762,6 +4469,39 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
             data-remote-hero-actions="true"
             className="flex items-center gap-1.5 shrink-0"
           >
+            {(activeVod || activeLiveTv || activeRadio || activeMusic || Boolean(sleepTimer)) && (
+              <button
+                type="button"
+                data-remote-sleep-timer-btn="true"
+                onClick={() => {
+                  triggerSoftHaptic(8);
+                  setOpenSheet('sleep_timer');
+                }}
+                aria-label={
+                  sleepTimerTick?.pillLabel
+                    ? `Sleep Timer activ (${sleepTimerTick.pillLabel})`
+                    : 'Sleep Timer (oprire automată)'
+                }
+                title={
+                  sleepTimerTick?.pillLabel
+                    ? `Sleep Timer: ${sleepTimerTick.pillLabel}`
+                    : 'Sleep Timer (15 / 30 / 60 min · Final episod)'
+                }
+                style={{ touchAction: 'manipulation' }}
+                className={`h-10 rounded-full flex items-center justify-center gap-1.5 border transition active:scale-95 cursor-pointer ${
+                  sleepTimer
+                    ? 'px-3 bg-[#E2BE74]/20 border-[#E2BE74]/50 text-[#E2BE74]'
+                    : 'w-10 bg-white/[0.1] hover:bg-white/[0.18] border-transparent text-white/90 hover:text-[#E2BE74]'
+                }`}
+              >
+                <Moon className="w-[17px] h-[17px] shrink-0" />
+                {sleepTimerTick?.pillLabel && (
+                  <span className="text-xs font-semibold tabular-nums whitespace-nowrap">
+                    {sleepTimerTick.pillLabel}
+                  </span>
+                )}
+              </button>
+            )}
             <button
               type="button"
               onClick={() => void handlePopoutMiniWindow()}
@@ -3846,45 +4586,78 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
                 )}
               </button>
 
-              <button
-                type="button"
-                onClick={openActiveVodDetail}
-                aria-label={`Vezi detalii pentru ${activeVod.name}`}
-                style={{ touchAction: 'manipulation' }}
-                className="group min-w-0 flex-1 space-y-2 text-left rounded-2xl -m-1.5 p-1.5 hover:bg-white/[0.04] active:scale-[0.99] transition cursor-pointer"
-              >
-                <h1 className="text-[24px] sm:text-[28px] xl:text-[24px] leading-tight font-bold text-white line-clamp-2 group-hover:text-[#E2BE74] transition-colors">
-                  {activeVod.name}
-                </h1>
-
-                <p
-                  data-remote-vod-episode="true"
-                  className="text-base sm:text-[17px] xl:text-[15px] font-semibold text-white/85 tabular-nums leading-snug break-words"
+              <div className="min-w-0 flex-1 space-y-2">
+                <button
+                  type="button"
+                  onClick={openActiveVodDetail}
+                  aria-label={`Vezi detalii pentru ${activeVod.name}`}
+                  style={{ touchAction: 'manipulation' }}
+                  className="group w-full min-w-0 space-y-1.5 text-left rounded-2xl -m-1.5 p-1.5 hover:bg-white/[0.04] active:scale-[0.99] transition cursor-pointer"
                 >
-                  {activeVod.type === 'series' && activeVod.season && activeVod.episode
-                    ? formatRemoteVodEpisodeLabel(
-                        activeVod.season,
-                        activeVod.episode,
-                        activeVod.releasedCount,
-                        activeVod.totalCount
-                      )
-                    : activeVod.year || 'Film'}
-                </p>
+                  <h1 className="text-[24px] sm:text-[28px] xl:text-[24px] leading-tight font-bold text-white line-clamp-2 group-hover:text-[#E2BE74] transition-colors">
+                    {activeVod.name}
+                  </h1>
 
-                <div className="flex items-center gap-2 text-sm xl:text-[13px] text-white/60 truncate">
-                  {activeVod.activeAudioLabel && (
-                    <span className="truncate">Audio: {activeVod.activeAudioLabel}</span>
-                  )}
-                  {activeVod.activeSubLabel && (
-                    <span className="truncate">· Sub: {activeVod.activeSubLabel}</span>
-                  )}
-                </div>
+                  <p
+                    data-remote-vod-episode="true"
+                    className="text-base sm:text-[17px] xl:text-[15px] font-semibold text-white/85 tabular-nums leading-snug break-words"
+                  >
+                    {activeVod.type === 'series' && activeVod.season && activeVod.episode
+                      ? formatRemoteVodEpisodeLabel(
+                          activeVod.season,
+                          activeVod.episode,
+                          activeVod.releasedCount,
+                          activeVod.totalCount
+                        )
+                      : activeVod.year || 'Film'}
+                  </p>
 
-                <div className="inline-flex items-center gap-1 text-[13px] font-semibold text-[#E2BE74] pt-1">
-                  <span>Detalii & {activeVod.type === 'series' ? 'Episoade' : 'Info'}</span>
-                  <ChevronRight className="w-4 h-4" />
+                  <div className="inline-flex items-center gap-1 text-[13px] font-semibold text-[#E2BE74] pt-0.5">
+                    <span>Detalii & {activeVod.type === 'series' ? 'Episoade' : 'Info'}</span>
+                    <ChevronRight className="w-4 h-4" />
+                  </div>
+                </button>
+
+                {/* Feature #4: 1-Tap Interactive Audio & Subtitle Badges */}
+                <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
+                  <button
+                    type="button"
+                    data-remote-badge-audio="true"
+                    onClick={() => {
+                      triggerSoftHaptic(8);
+                      setOpenSheet('audio');
+                    }}
+                    style={{ touchAction: 'manipulation' }}
+                    className="min-h-[30px] max-w-full px-2.5 py-1 rounded-full bg-white/[0.07] hover:bg-white/[0.14] active:scale-95 border border-white/[0.1] text-xs font-medium text-white/85 inline-flex items-center gap-1 transition cursor-pointer"
+                  >
+                    <AudioLines className="w-3.5 h-3.5 text-[#E2BE74] shrink-0" />
+                    <span className="truncate max-w-[140px]">
+                      {activeVod.activeAudioLabel || 'Audio'}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    data-remote-badge-sub="true"
+                    onClick={() => {
+                      triggerSoftHaptic(8);
+                      setOpenSheet('subtitles');
+                    }}
+                    style={{ touchAction: 'manipulation' }}
+                    className={`min-h-[30px] max-w-full px-2.5 py-1 rounded-full active:scale-95 border text-xs font-medium inline-flex items-center gap-1 transition cursor-pointer ${
+                      activeVod.activeSubLabel
+                        ? 'bg-[#E2BE74]/14 hover:bg-[#E2BE74]/22 border-[#E2BE74]/30 text-[#E2BE74]'
+                        : 'bg-white/[0.07] hover:bg-white/[0.14] border-white/[0.1] text-white/75'
+                    }`}
+                  >
+                    <Subtitles className="w-3.5 h-3.5 shrink-0" />
+                    <span className="truncate max-w-[130px]">
+                      {activeVod.activeSubLabel
+                        ? activeVod.activeSubLabel.replace(/\s*\(MKV\)/i, '')
+                        : 'Sub: Oprit'}
+                    </span>
+                  </button>
                 </div>
-              </button>
+              </div>
             </div>
 
             {/* Interactive Live Timeline Scrubber — Bold & Touch-Friendly */}
@@ -3953,17 +4726,26 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
               style={{ touchAction: 'manipulation' }}
               className="group relative w-full text-left flex items-center gap-3.5 min-w-0 rounded-2xl -m-2 p-2 hover:bg-white/[0.04] active:scale-[0.99] transition cursor-pointer"
             >
-              {activeLiveTv.logo ? (
-                <img
-                  src={activeLiveTv.logo}
-                  alt={activeLiveTv.name}
-                  className="w-16 h-16 rounded-2xl object-contain bg-white/10 p-2 shrink-0 border border-white/10 group-hover:scale-[1.03] transition-transform"
-                />
-              ) : (
-                <div className="w-16 h-16 rounded-2xl bg-[#1A1C24] border border-white/10 shrink-0 flex items-center justify-center text-[#E2BE74]">
-                  <Tv className="w-7 h-7" />
-                </div>
-              )}
+              <RemoteTvLogo
+                name={activeLiveTv.name}
+                logo={activeLiveTv.logo}
+                epgIcon={
+                  resolveChannelEpg({
+                    id: activeLiveTv.id,
+                    name: activeLiveTv.name,
+                    url: activeLiveTv.url || '',
+                    logo: activeLiveTv.logo || '',
+                    group: activeLiveTv.group || '',
+                    countryCode: activeLiveTv.countryCode || 'RU',
+                    tvgId: activeLiveTv.tvgId,
+                    resolution: '',
+                    resolutionHeight: 0,
+                  })?.icon
+                }
+                imgClassName="w-16 h-16 rounded-2xl object-contain bg-white/10 p-2 shrink-0 border border-white/10 group-hover:scale-[1.03] transition-transform"
+                fallbackClassName="w-16 h-16 rounded-2xl bg-[#1A1C24] border border-white/10 shrink-0 flex items-center justify-center text-[#E2BE74]"
+                iconClassName="w-7 h-7"
+              />
               <div className="min-w-0 flex-1 space-y-1">
                 <h1 className="text-[19px] font-semibold text-white group-hover:text-[#E2BE74] transition-colors truncate">
                   {activeLiveTv.name}
@@ -3994,6 +4776,18 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
                   <span>{formatEpgTime(activeLiveTvEpg.stop)}</span>
                 </div>
               </div>
+            )}
+            {prevLiveTvChannel && (
+              <button
+                type="button"
+                data-remote-tv-recall="true"
+                onClick={handleRecallPrevLiveTv}
+                style={{ touchAction: 'manipulation' }}
+                className="w-full min-h-[40px] px-3 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] active:scale-[0.99] border border-white/[0.09] text-xs font-semibold text-white/90 inline-flex items-center justify-center gap-2 transition cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5 text-[#E2BE74] shrink-0" />
+                <span className="truncate">Ultimul canal: {prevLiveTvChannel.name}</span>
+              </button>
             )}
           </div>
         ) : activeRadio && activeRadioInfo ? (
@@ -4336,6 +5130,23 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
 
                 <button
                   type="button"
+                  data-remote-what-did-they-say="true"
+                  onClick={() =>
+                    void sendCmd(
+                      'what_did_they_say',
+                      { seconds: 10, durationSec: 15 },
+                      '„Ce a zis?” · -10s + Sub 15s'
+                    )
+                  }
+                  style={{ touchAction: 'manipulation' }}
+                  className="min-h-[44px] px-3 rounded-2xl bg-[#E2BE74]/14 hover:bg-[#E2BE74]/22 active:scale-95 text-[#E2BE74] text-xs font-semibold inline-flex items-center justify-center gap-2 border border-[#E2BE74]/30 transition cursor-pointer min-w-0"
+                >
+                  <RotateCcw className="w-4 h-4 shrink-0" />
+                  <span className="truncate">Ce a zis? · -10s</span>
+                </button>
+
+                <button
+                  type="button"
                   onClick={() => void sendCmd('cycle_fit', undefined, 'Aspect ecran schimbat')}
                   className="min-h-[44px] px-3 rounded-2xl bg-[#1A1C24] hover:bg-white/12 text-white text-xs font-medium inline-flex items-center justify-center gap-2 border border-white/[0.08] cursor-pointer min-w-0"
                 >
@@ -4343,6 +5154,19 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
                   <span className="truncate">Aspect ecran</span>
                 </button>
               </>
+            )}
+
+            {handoffTvDevice && (
+              <button
+                type="button"
+                data-remote-handoff-tv="true"
+                onClick={() => void handleHandoffToTv()}
+                style={{ touchAction: 'manipulation' }}
+                className="col-span-2 min-h-[44px] px-3 rounded-2xl bg-[#E2BE74] hover:bg-[#ecd091] active:scale-[0.99] text-black text-xs font-bold inline-flex items-center justify-center gap-2 shadow-[0_6px_20px_rgba(226,190,116,0.28)] transition cursor-pointer min-w-0"
+              >
+                <Tv className="w-4 h-4 shrink-0" />
+                <span className="truncate">Continuă pe {handoffTvDevice.deviceName}</span>
+              </button>
             )}
 
             <button
@@ -4359,7 +5183,7 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
                 void sendCmd(activeRadio ? 'stop_radio' : 'close_player', undefined, 'Redare oprită');
               }}
               className={`min-h-[44px] px-3 rounded-2xl bg-red-500/12 hover:bg-red-500/20 text-red-300 text-xs font-medium inline-flex items-center justify-center gap-2 border border-red-400/20 cursor-pointer min-w-0 ${
-                !activeVod ? 'col-span-2' : ''
+                !activeVod || activeVod.type === 'series' ? 'col-span-2' : ''
               }`}
             >
               <Power className="w-4 h-4 shrink-0" />
@@ -4395,8 +5219,9 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
           </button>
           <button
             type="button"
-            aria-label="Volum minus"
-            onClick={() => void sendCmd('volume_delta', { delta: -0.1 })}
+            aria-label={cardVolumeTargetZone ? `Volum minus (${cardVolumeTargetZone.name})` : 'Volum minus'}
+            title={cardVolumeTargetZone ? `${cardVolumeTargetZone.name} (${cardVolumeTargetZone.volume}%)` : 'Volum minus'}
+            onClick={() => handleCardVolumeStep(-4)}
             style={{ touchAction: 'manipulation' }}
             className="min-h-[44px] rounded-xl bg-[#1A1C24] hover:bg-white/12 active:scale-95 text-white/90 flex items-center justify-center border border-white/[0.07] cursor-pointer"
           >
@@ -4404,21 +5229,32 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
           </button>
           <button
             type="button"
-            aria-label="Mut"
-            onClick={() => void sendCmd('mute_toggle')}
+            data-remote-volume-mute="true"
+            aria-label={cardVolumeTargetZone ? `Mut (${cardVolumeTargetZone.name} · ${cardVolumeTargetZone.volume}%)` : 'Mut'}
+            title={cardVolumeTargetZone ? `${cardVolumeTargetZone.name} (${cardVolumeTargetZone.muted ? 'Mut' : `${cardVolumeTargetZone.volume}%`})` : 'Mut'}
+            onClick={handleCardVolumeMuteToggle}
             style={{ touchAction: 'manipulation' }}
-            className={`min-h-[44px] rounded-xl active:scale-95 flex items-center justify-center border cursor-pointer ${
-              activeVod?.muted
+            className={`min-h-[44px] px-1 rounded-xl active:scale-95 flex items-center justify-center gap-1 border cursor-pointer ${
+              isCardVolumeMuted
                 ? 'bg-red-500/20 text-red-300 border-red-400/30'
                 : 'bg-[#1A1C24] hover:bg-white/12 text-white/90 border-white/[0.07]'
             }`}
           >
-            <VolumeX className="w-4 h-4" />
+            <VolumeX className="w-3.5 h-3.5 shrink-0" />
+            {cardVolumeTargetZone && (
+              <span
+                data-remote-hardware-vol-pct="true"
+                className="text-[11px] font-semibold tabular-nums leading-none"
+              >
+                {isCardVolumeMuted ? 'Mut' : `${cardVolumeTargetZone.volume}%`}
+              </span>
+            )}
           </button>
           <button
             type="button"
-            aria-label="Volum plus"
-            onClick={() => void sendCmd('volume_delta', { delta: 0.1 })}
+            aria-label={cardVolumeTargetZone ? `Volum plus (${cardVolumeTargetZone.name})` : 'Volum plus'}
+            title={cardVolumeTargetZone ? `${cardVolumeTargetZone.name} (${cardVolumeTargetZone.volume}%)` : 'Volum plus'}
+            onClick={() => handleCardVolumeStep(4)}
             style={{ touchAction: 'manipulation' }}
             className="min-h-[44px] rounded-xl bg-[#1A1C24] hover:bg-white/12 active:scale-95 text-white/90 flex items-center justify-center border border-white/[0.07] cursor-pointer"
           >
@@ -4467,18 +5303,14 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
                       : 'bg-[#121318] hover:bg-[#191B23] border-white/[0.08]'
                   }`}
                 >
-                  {ch.logo ? (
-                    <img
-                      src={ch.logo}
-                      alt={ch.name}
-                      loading="lazy"
-                      className="w-10 h-10 rounded-xl object-contain bg-white/10 p-1.5 shrink-0 border border-white/10"
-                    />
-                  ) : (
-                    <div className="w-10 h-10 rounded-xl bg-[#1A1C24] shrink-0 flex items-center justify-center text-[#E2BE74]">
-                      <Tv className="w-4 h-4" />
-                    </div>
-                  )}
+                  <RemoteTvLogo
+                    name={ch.name}
+                    logo={ch.logo}
+                    epgIcon={chEpg?.icon}
+                    imgClassName="w-10 h-10 rounded-xl object-contain bg-white/10 p-1.5 shrink-0 border border-white/10"
+                    fallbackClassName="w-10 h-10 rounded-xl bg-[#1A1C24] shrink-0 flex items-center justify-center text-[#E2BE74] border border-white/[0.06]"
+                    iconClassName="w-4 h-4"
+                  />
                   <div className="min-w-0 flex-1">
                     <div
                       className={`text-sm font-semibold truncate ${
@@ -5217,34 +6049,8 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
             )}
           </div>
 
-          {/* Quick Browse Catalog Categories inside Remote (Filme, Seriale, Acasă, Top IMDb, 4K UHD, Kinozal, Emisiuni) */}
-          <div data-remote-catalog-pills="true" className="flex items-center gap-2 overflow-x-auto remote-no-scrollbar pb-1">
-            {quickCatalogShortcuts.map((sc) => {
-              const isSelectedCat = trimmedSearch.length < 2 && selectedCatalogSection === sc.id;
-              return (
-                <button
-                  key={sc.id}
-                  type="button"
-                  onClick={() => {
-                    triggerSoftHaptic(8);
-                    setSearchQuery('');
-                    setSelectedCatalogSection(sc.id);
-                  }}
-                  style={{ touchAction: 'manipulation' }}
-                  className={`shrink-0 min-h-[40px] px-3.5 rounded-full text-xs font-semibold border transition cursor-pointer ${
-                    isSelectedCat
-                      ? 'bg-[#E2BE74] text-black border-[#E2BE74]'
-                      : 'bg-[#121318] hover:bg-white/10 text-white/85 border-white/[0.08]'
-                  }`}
-                >
-                  {sc.label}
-                </button>
-              );
-            })}
-          </div>
-
           {trimmedSearch.length >= 2 ? (
-            <div className="space-y-3">
+            <div className="space-y-3.5">
               <div className="flex items-center justify-between gap-2 px-0.5">
                 <div className="flex items-center gap-2 min-w-0">
                   <h3 className="text-sm font-semibold text-white truncate">
@@ -5267,21 +6073,160 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
                 </button>
               </div>
 
+              {/* Row 1: Category Filter Pills with Live Counts */}
+              <div
+                data-remote-search-cat-filters="true"
+                className="flex items-center gap-1.5 overflow-x-auto remote-no-scrollbar pb-0.5"
+              >
+                {(
+                  [
+                    { id: 'all', label: 'Toate', count: processedSearch.countsByCategory.all },
+                    { id: 'movie', label: 'Filme', count: processedSearch.countsByCategory.movie },
+                    { id: 'series', label: 'Seriale', count: processedSearch.countsByCategory.series },
+                    ...(processedSearch.countsByCategory.show > 0
+                      ? [{ id: 'show' as const, label: 'Emisiuni', count: processedSearch.countsByCategory.show }]
+                      : []),
+                  ] as const
+                ).map((cat) => {
+                  const isActive = searchCatFilter === cat.id;
+                  return (
+                    <button
+                      key={cat.id}
+                      type="button"
+                      data-remote-search-cat={cat.id}
+                      onClick={() => {
+                        triggerSoftHaptic(8);
+                        setSearchCatFilter(cat.id);
+                      }}
+                      style={{ touchAction: 'manipulation' }}
+                      className={`shrink-0 min-h-[36px] px-3.5 rounded-full text-xs font-semibold border inline-flex items-center gap-1.5 transition cursor-pointer ${
+                        isActive
+                          ? 'bg-[#E2BE74] text-black border-[#E2BE74]'
+                          : 'bg-[#121318] hover:bg-white/10 text-white/80 border-white/[0.08]'
+                      }`}
+                    >
+                      <span>{cat.label}</span>
+                      <span
+                        className={`text-[11px] tabular-nums ${
+                          isActive ? 'text-black/70' : 'text-white/45'
+                        }`}
+                      >
+                        {cat.count}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Row 2: Year Filter + Sort Controls */}
+              <div
+                data-remote-search-year-sort="true"
+                className="flex items-center gap-1.5 overflow-x-auto remote-no-scrollbar pb-0.5"
+              >
+                {(
+                  [
+                    { id: 'all', label: 'Toți anii' },
+                    { id: '2026', label: '2026' },
+                    { id: '2025', label: '2025' },
+                    { id: '2020s', label: '2020–2024' },
+                    { id: '2010s', label: '2010–2019' },
+                    { id: 'classic', label: '< 2010' },
+                  ] as const
+                ).map((yr) => {
+                  const isActive = searchYearFilter === yr.id;
+                  return (
+                    <button
+                      key={yr.id}
+                      type="button"
+                      data-remote-search-year={yr.id}
+                      onClick={() => {
+                        triggerSoftHaptic(8);
+                        setSearchYearFilter(yr.id);
+                      }}
+                      style={{ touchAction: 'manipulation' }}
+                      className={`shrink-0 min-h-[32px] px-3 rounded-full text-[11px] font-semibold border transition cursor-pointer tabular-nums ${
+                        isActive
+                          ? 'bg-white text-black border-white'
+                          : 'bg-white/[0.05] hover:bg-white/[0.11] text-white/75 border-white/[0.08]'
+                      }`}
+                    >
+                      {yr.label}
+                    </button>
+                  );
+                })}
+                <span className="shrink-0 w-px h-4 bg-white/15 mx-0.5" aria-hidden="true" />
+                {(
+                  [
+                    { id: 'relevance', label: 'Relevanță' },
+                    { id: 'year_desc', label: 'An ↓ Noi' },
+                    { id: 'year_asc', label: 'An ↑ Vechi' },
+                    { id: 'rating_desc', label: 'Rating ★' },
+                  ] as const
+                ).map((sm) => {
+                  const isActive = searchSortMode === sm.id;
+                  return (
+                    <button
+                      key={sm.id}
+                      type="button"
+                      data-remote-search-sort={sm.id}
+                      onClick={() => {
+                        triggerSoftHaptic(8);
+                        setSearchSortMode(sm.id);
+                      }}
+                      style={{ touchAction: 'manipulation' }}
+                      className={`shrink-0 min-h-[32px] px-3 rounded-full text-[11px] font-semibold border transition cursor-pointer ${
+                        isActive
+                          ? 'bg-[#E2BE74]/20 text-[#E2BE74] border-[#E2BE74]/45'
+                          : 'bg-white/[0.05] hover:bg-white/[0.11] text-white/70 border-white/[0.08]'
+                      }`}
+                    >
+                      {sm.label}
+                    </button>
+                  );
+                })}
+              </div>
+
               {isSearching && combinedSearchResults.length === 0 ? (
                 <div className="py-10 text-center text-sm text-white/55">
                   Se caută în cataloage...
                 </div>
               ) : combinedSearchResults.length === 0 ? (
-                <div className="py-10 text-center text-sm text-white/55">
-                  Niciun rezultat pentru „{trimmedSearch}”.
+                <div className="rounded-2xl bg-[#121318] border border-white/[0.08] py-8 px-4 text-center space-y-2.5">
+                  <p className="text-sm text-white/65">
+                    Niciun rezultat pentru „{trimmedSearch}” cu filtrele selectate.
+                  </p>
+                  {(searchCatFilter !== 'all' || searchYearFilter !== 'all') && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSearchCatFilter('all');
+                        setSearchYearFilter('all');
+                      }}
+                      className="min-h-[36px] px-4 rounded-full bg-[#E2BE74] text-black text-xs font-semibold cursor-pointer"
+                    >
+                      Resetează filtrele
+                    </button>
+                  )}
                 </div>
-              ) : (
-                <div className="space-y-2.5" data-remote-search-results="true">
-                  {combinedSearchResults.map((item) => (
+              ) : (() => {
+                const renderSearchCard = (item: RemoteCatalogItem) => {
+                  const safePoster = resolveSafeVodPosterUrl(item) || item.poster;
+                  const bucket = classifyRemoteSearchBucket(item);
+                  const yearNum = extractRemoteItemYear(item.releaseInfo);
+                  const typeLabel =
+                    bucket === 'show' ? 'Emisiune' : bucket === 'series' ? 'Serial' : 'Film';
+                  const typeBadgeCls =
+                    bucket === 'movie'
+                      ? 'bg-[#E2BE74]/16 text-[#E2BE74] border-[#E2BE74]/30'
+                      : bucket === 'series'
+                        ? 'bg-sky-500/15 text-sky-300 border-sky-400/25'
+                        : 'bg-purple-500/15 text-purple-300 border-purple-400/25';
+                  return (
                     <div
-                      key={`${item.id}_${item.name}`}
+                      key={`${item.id}_${item.type}_${item.name}`}
                       role="button"
                       tabIndex={0}
+                      data-remote-search-card="true"
                       onClick={() => setDetailModalItem(item)}
                       onKeyDown={(e) => {
                         if (e.key === 'Enter' || e.key === ' ') {
@@ -5291,32 +6236,44 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
                       }}
                       className="group rounded-2xl bg-[#121318] hover:bg-[#191B23] border border-white/[0.08] p-3 flex items-center gap-3 min-w-0 cursor-pointer transition"
                     >
-                      {(() => {
-                        const safePoster = resolveSafeVodPosterUrl(item) || item.poster;
-                        return safePoster ? (
-                          <img
-                            src={safePoster}
-                            alt={item.name}
-                            referrerPolicy="no-referrer"
-                            onError={(e) => handleVodPosterImgError(e, item)}
-                            className="w-12 h-[72px] rounded-xl object-cover shrink-0 bg-zinc-900"
-                          />
-                        ) : (
-                          <div className="w-12 h-[72px] rounded-xl bg-[#1A1C24] shrink-0 flex items-center justify-center text-white/40">
-                            <Film className="w-5 h-5" />
-                          </div>
-                        );
-                      })()}
-                      <div className="min-w-0 flex-1">
+                      {safePoster ? (
+                        <img
+                          src={safePoster}
+                          alt={item.name}
+                          referrerPolicy="no-referrer"
+                          onError={(e) => handleVodPosterImgError(e, item, handleSearchPosterMissing)}
+                          className="w-12 h-[72px] rounded-xl object-cover shrink-0 bg-zinc-900 border border-white/10"
+                        />
+                      ) : (
+                        <div className="w-12 h-[72px] rounded-xl bg-[#1A1C24] shrink-0 flex items-center justify-center text-white/40 border border-white/[0.08]">
+                          <Film className="w-5 h-5" />
+                        </div>
+                      )}
+                      <div className="min-w-0 flex-1 space-y-1">
                         <div className="text-sm font-semibold text-white truncate group-hover:text-[#E2BE74] transition-colors">
                           {item.name}
                         </div>
-                        <div className="flex items-center gap-2 text-xs text-white/55 mt-0.5 flex-wrap">
-                          <span>{item.type === 'series' ? 'Serial' : 'Film'}</span>
-                          {item.releaseInfo && <span>· {item.releaseInfo}</span>}
-                          {item.rating && <span className="text-[#E2BE74]">★ {item.rating}</span>}
+                        <div className="flex items-center gap-1.5 text-xs text-white/60 flex-wrap">
+                          <span className={`px-2 py-0.5 rounded-md text-[11px] font-semibold border ${typeBadgeCls}`}>
+                            {typeLabel}
+                          </span>
+                          {(yearNum > 0 || item.releaseInfo) && (
+                            <span className="font-semibold text-white/80 tabular-nums">
+                              {yearNum > 0 ? yearNum : item.releaseInfo}
+                            </span>
+                          )}
+                          {item.rating && (
+                            <span className="text-[#E2BE74] font-semibold tabular-nums">
+                              ★ {item.rating}
+                            </span>
+                          )}
+                          {item.genres && item.genres.length > 0 && (
+                            <span className="text-white/45 truncate max-w-[140px]">
+                              · {item.genres.slice(0, 2).join(', ')}
+                            </span>
+                          )}
                           {item.networkBadge && (
-                            <span className="px-1.5 py-0.5 rounded bg-white/[0.08] text-white/75 text-[11px]">
+                            <span className="px-1.5 py-0.5 rounded bg-white/[0.08] text-white/75 text-[10px] font-medium">
                               {item.networkBadge}
                             </span>
                           )}
@@ -5334,18 +6291,57 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
                         <ChevronRight className="w-3.5 h-3.5" />
                       </button>
                     </div>
-                  ))}
-                </div>
-              )}
+                  );
+                };
+
+                const useGroupedView =
+                  searchCatFilter === 'all' &&
+                  searchSortMode === 'relevance' &&
+                  processedSearch.groupedSections.length > 1;
+
+                if (useGroupedView) {
+                  return (
+                    <div className="space-y-5" data-remote-search-results="true">
+                      {processedSearch.groupedSections.map((sec) => (
+                        <div key={sec.bucket} className="space-y-2" data-remote-search-group={sec.bucket}>
+                          <div className="flex items-center justify-between gap-2 px-0.5">
+                            <h4 className="text-xs font-bold uppercase tracking-[0.06em] text-white/70 inline-flex items-center gap-1.5">
+                              {sec.bucket === 'movie' ? (
+                                <Film className="w-3.5 h-3.5 text-[#E2BE74]" />
+                              ) : sec.bucket === 'series' ? (
+                                <Tv className="w-3.5 h-3.5 text-sky-400" />
+                              ) : (
+                                <Clapperboard className="w-3.5 h-3.5 text-purple-400" />
+                              )}
+                              <span>{sec.label}</span>
+                              <span className="text-white/40 tabular-nums">({sec.items.length})</span>
+                            </h4>
+                            <button
+                              type="button"
+                              onClick={() => setSearchCatFilter(sec.bucket)}
+                              className="text-[11px] font-semibold text-[#E2BE74] hover:opacity-80 cursor-pointer"
+                            >
+                              Doar {sec.label}
+                            </button>
+                          </div>
+                          <div className="space-y-2">{sec.items.map(renderSearchCard)}</div>
+                        </div>
+                      ))}
+                    </div>
+                  );
+                }
+
+                return (
+                  <div className="space-y-2" data-remote-search-results="true">
+                    {combinedSearchResults.map(renderSearchCard)}
+                  </div>
+                );
+              })()}
             </div>
           ) : (
             <RemoteCatalogBrowser
               section={selectedCatalogSection}
-              targetDeviceName={targetDevice?.deviceName || 'TV'}
               onSelectItem={(item) => setDetailModalItem(item)}
-              onOpenSectionOnTv={(secId, label) =>
-                void sendCmd('navigate_section', { section: secId }, `Deschis pe TV: ${label}`)
-              }
             />
           )}
         </div>
@@ -5355,36 +6351,9 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
     if (tab === 'catalog') {
       return (
         <div className="space-y-4">
-          <div data-remote-catalog-pills="true" className="flex items-center gap-2 overflow-x-auto remote-no-scrollbar pb-1">
-            {quickCatalogShortcuts.map((sc) => {
-              const isSelectedCat = selectedCatalogSection === sc.id;
-              return (
-                <button
-                  key={`cat_${sc.id}`}
-                  type="button"
-                  onClick={() => {
-                    triggerSoftHaptic(8);
-                    setSelectedCatalogSection(sc.id);
-                  }}
-                  style={{ touchAction: 'manipulation' }}
-                  className={`shrink-0 min-h-[40px] px-3.5 rounded-full text-xs font-semibold border transition cursor-pointer ${
-                    isSelectedCat
-                      ? 'bg-[#E2BE74] text-black border-[#E2BE74]'
-                      : 'bg-[#121318] hover:bg-white/10 text-white/85 border-white/[0.08]'
-                  }`}
-                >
-                  {sc.label}
-                </button>
-              );
-            })}
-          </div>
           <RemoteCatalogBrowser
             section={selectedCatalogSection}
-            targetDeviceName={targetDevice?.deviceName || 'TV'}
             onSelectItem={(item) => setDetailModalItem(item)}
-            onOpenSectionOnTv={(secId, label) =>
-              void sendCmd('navigate_section', { section: secId }, `Deschis pe TV: ${label}`)
-            }
           />
         </div>
       );
@@ -6271,17 +7240,14 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
                           : 'bg-[#121318] hover:bg-[#191B23] border-white/[0.08]'
                       }`}
                     >
-                      {ch.logo ? (
-                        <img
-                          src={ch.logo}
-                          alt={ch.name}
-                          className="w-11 h-11 rounded-xl object-contain bg-white/10 p-1.5 shrink-0"
-                        />
-                      ) : (
-                        <div className="w-11 h-11 rounded-xl bg-[#1A1C24] flex items-center justify-center text-white/50 shrink-0">
-                          <Tv className="w-5 h-5" />
-                        </div>
-                      )}
+                      <RemoteTvLogo
+                        name={ch.name}
+                        logo={ch.logo}
+                        epgIcon={epg?.icon}
+                        imgClassName="w-11 h-11 rounded-xl object-contain bg-white/10 p-1.5 shrink-0 border border-white/10"
+                        fallbackClassName="w-11 h-11 rounded-xl bg-[#1A1C24] flex items-center justify-center text-[#E2BE74] shrink-0 border border-white/[0.06]"
+                        iconClassName="w-5 h-5"
+                      />
                       <div className="min-w-0 flex-1">
                         <div className="text-sm font-semibold text-white truncate">{ch.name}</div>
                         <div className="text-xs text-white/55 truncate">
@@ -7109,13 +8075,7 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
   const isFullPageCatalog =
     activeTab === 'catalog' || activeTab === 'adult_18' || activeTab === 'klubnichka';
   const isDeckDetachedWide = isWideLayout && (isFullPageCatalog || isMiniDetached || Boolean(pipWindow));
-  const wideMaxWidthCls = isWideLayout
-    ? isFullPageCatalog || isMiniDetached
-      ? 'max-w-[1440px]'
-      : isSidebarOpen
-        ? 'max-w-7xl'
-        : 'max-w-5xl'
-    : 'max-w-5xl';
+  const wideMaxWidthCls = isWideLayout ? 'max-w-[1440px]' : 'max-w-5xl';
 
   // Reusable Detachable Mini Player surface (used in Draggable Floating Card, Always-on-Top PiP Window, and /remote?mini=1 Popup)
   const renderMiniPlayerSurface = (variant: 'floating' | 'pip' | 'popup') => {
@@ -7147,7 +8107,7 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
             : 'Pregătit pentru redare';
     const miniPoster =
       activeVod?.poster ||
-      activeLiveTv?.logo ||
+      (activeLiveTv ? resolveSafeTvChannelLogo(activeLiveTv.name, activeLiveTv.logo) : '') ||
       activeRadioInfo?.coverUrl ||
       activeMusic?.artwork ||
       '';
@@ -7433,10 +8393,37 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
                           ? 'Muzică'
                           : 'Pregătit'}
                 </span>
-                {activeVod?.qualityBadge && (
-                  <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-white/[0.07] text-white/75">
-                    {activeVod.qualityBadge}
-                  </span>
+                {liveQualityBadge && (
+                  activeVod ? (
+                    <button
+                      type="button"
+                      data-remote-live-quality="true"
+                      onClick={() => {
+                        triggerSoftHaptic(8);
+                        if (variant === 'pip') window.focus();
+                        setOpenSheet('sources');
+                      }}
+                      title="Schimbă sursa și calitatea"
+                      className={`px-2 py-0.5 rounded-full text-[11px] font-semibold border transition active:scale-95 cursor-pointer ${
+                        isLiveQualityPremium
+                          ? 'bg-[#E2BE74]/15 hover:bg-[#E2BE74]/25 text-[#E2BE74] border-[#E2BE74]/35'
+                          : 'bg-white/[0.08] hover:bg-white/[0.15] text-white/85 border-white/[0.12]'
+                      }`}
+                    >
+                      {liveQualityBadge}
+                    </button>
+                  ) : (
+                    <span
+                      data-remote-live-quality="true"
+                      className={`px-2 py-0.5 rounded-full text-[11px] font-semibold border ${
+                        isLiveQualityPremium
+                          ? 'bg-[#E2BE74]/15 text-[#E2BE74] border-[#E2BE74]/35'
+                          : 'bg-white/[0.08] text-white/85 border-white/[0.12]'
+                      }`}
+                    >
+                      {liveQualityBadge}
+                    </span>
+                  )
                 )}
               </div>
               <div className="text-[16px] font-semibold text-white truncate leading-tight">
@@ -7642,6 +8629,22 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
                 <span>Sursă</span>
               </button>
             )}
+            {activeVod && (
+              <button
+                type="button"
+                onClick={() =>
+                  void sendCmd(
+                    'what_did_they_say',
+                    { seconds: 10, durationSec: 15 },
+                    '„Ce a zis?” · -10s + Sub 15s'
+                  )
+                }
+                className="min-h-[38px] px-3 rounded-xl bg-[#E2BE74]/14 hover:bg-[#E2BE74]/22 text-[#E2BE74] text-xs font-semibold inline-flex items-center justify-center gap-1.5 border border-[#E2BE74]/30 cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                <span>Ce a zis?</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setIsMiniDpadOpen((p) => !p)}
@@ -7686,28 +8689,36 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
             </button>
             <button
               type="button"
-              aria-label="Volum minus"
-              onClick={() => void sendCmd('volume_delta', { delta: -0.1 })}
+              aria-label={cardVolumeTargetZone ? `Volum minus (${cardVolumeTargetZone.name})` : 'Volum minus'}
+              title={cardVolumeTargetZone ? `${cardVolumeTargetZone.name} (${cardVolumeTargetZone.volume}%)` : 'Volum minus'}
+              onClick={() => handleCardVolumeStep(-4)}
               className="min-h-[38px] rounded-xl bg-white/[0.06] hover:bg-white/[0.12] text-white/90 flex items-center justify-center border border-white/[0.07] cursor-pointer"
             >
               <Volume1 className="w-4 h-4" />
             </button>
             <button
               type="button"
-              aria-label="Mut"
-              onClick={() => void sendCmd('mute_toggle')}
-              className={`min-h-[38px] rounded-xl flex items-center justify-center border cursor-pointer ${
-                activeVod?.muted
+              aria-label={cardVolumeTargetZone ? `Mut (${cardVolumeTargetZone.name} · ${cardVolumeTargetZone.volume}%)` : 'Mut'}
+              title={cardVolumeTargetZone ? `${cardVolumeTargetZone.name} (${cardVolumeTargetZone.muted ? 'Mut' : `${cardVolumeTargetZone.volume}%`})` : 'Mut'}
+              onClick={handleCardVolumeMuteToggle}
+              className={`min-h-[38px] px-1 rounded-xl flex items-center justify-center gap-1 border cursor-pointer ${
+                isCardVolumeMuted
                   ? 'bg-red-500/20 text-red-300 border-red-400/30'
                   : 'bg-white/[0.06] hover:bg-white/[0.12] text-white/90 border-white/[0.07]'
               }`}
             >
-              <VolumeX className="w-4 h-4" />
+              <VolumeX className="w-3.5 h-3.5 shrink-0" />
+              {cardVolumeTargetZone && (
+                <span className="text-[11px] font-semibold tabular-nums leading-none">
+                  {isCardVolumeMuted ? 'Mut' : `${cardVolumeTargetZone.volume}%`}
+                </span>
+              )}
             </button>
             <button
               type="button"
-              aria-label="Volum plus"
-              onClick={() => void sendCmd('volume_delta', { delta: 0.1 })}
+              aria-label={cardVolumeTargetZone ? `Volum plus (${cardVolumeTargetZone.name})` : 'Volum plus'}
+              title={cardVolumeTargetZone ? `${cardVolumeTargetZone.name} (${cardVolumeTargetZone.volume}%)` : 'Volum plus'}
+              onClick={() => handleCardVolumeStep(4)}
               className="min-h-[38px] rounded-xl bg-white/[0.06] hover:bg-white/[0.12] text-white/90 flex items-center justify-center border border-white/[0.07] cursor-pointer"
             >
               <Volume2 className="w-4 h-4" />
@@ -7785,13 +8796,159 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
       data-remote-theme={remoteTheme}
       className="filmio-remote-root min-h-[100dvh] w-full max-w-[100vw] overflow-x-clip bg-black text-white flex flex-col transition-colors duration-200"
     >
-      {isMiniPopupMode ? (
+      {!isRemoteAccessUnlocked ? (
+        <main
+          data-remote-pin-gate="true"
+          className="flex-1 flex flex-col items-center justify-center px-5 py-8"
+          style={{
+            paddingTop: 'max(2rem, env(safe-area-inset-top))',
+            paddingBottom: 'max(2rem, env(safe-area-inset-bottom))',
+          }}
+        >
+          <div className="w-full max-w-[400px] rounded-[30px] bg-[#121318] border border-white/[0.1] p-6 sm:p-7 shadow-[0_24px_64px_rgba(0,0,0,0.75)] space-y-6">
+            <div className="flex flex-col items-center text-center space-y-2.5">
+              <div className="w-12 h-12 rounded-2xl bg-[#E2BE74]/16 border border-[#E2BE74]/35 text-[#E2BE74] flex items-center justify-center shadow-lg">
+                <Lock className="w-5 h-5" />
+              </div>
+              <h1 className="text-xl font-bold text-white tracking-tight">
+                {gateSelectedProfile ? `PIN · ${gateSelectedProfile.name}` : 'Filmio Remote'}
+              </h1>
+              <p className="text-xs text-white/60 leading-relaxed max-w-[280px]">
+                {gateSelectedProfile
+                  ? 'Introdu codul PIN din 4 cifre pentru a debloca telecomanda pe acest dispozitiv.'
+                  : 'Alege profilul tău. La prima conectare de pe un dispozitiv nou, conturile protejate cer PIN.'}
+              </p>
+            </div>
+
+            {gateSelectedProfile ? (
+              <div className="space-y-5 text-center" data-remote-pin-gate-pad="true">
+                <div className="flex items-center justify-center gap-2.5">
+                  {gateSelectedProfile.avatarUrl ? (
+                    <img
+                      src={gateSelectedProfile.avatarUrl}
+                      alt={gateSelectedProfile.name}
+                      className="w-10 h-10 rounded-full object-cover border border-[#E2BE74]/50"
+                    />
+                  ) : (
+                    <div className="w-10 h-10 rounded-full bg-[#E2BE74] text-black font-bold flex items-center justify-center">
+                      {gateSelectedProfile.name.slice(0, 1).toUpperCase()}
+                    </div>
+                  )}
+                  <span className="text-sm font-semibold text-white">
+                    {gateSelectedProfile.name}
+                  </span>
+                </div>
+
+                <div className="flex justify-center gap-3.5 py-1" aria-label="Cod PIN">
+                  {[0, 1, 2, 3].map((i) => (
+                    <span
+                      key={i}
+                      className={`w-4 h-4 rounded-full border transition-all ${
+                        gatePinDraft.length > i
+                          ? 'bg-[#E2BE74] border-[#E2BE74] scale-110'
+                          : 'border-white/30 bg-white/[0.04]'
+                      }`}
+                    />
+                  ))}
+                </div>
+
+                {gatePinError && (
+                  <p
+                    data-remote-pin-gate-error="true"
+                    className="text-xs font-semibold text-red-400"
+                  >
+                    {gatePinError}
+                  </p>
+                )}
+
+                <div className="grid grid-cols-3 gap-2.5 max-w-[264px] mx-auto">
+                  {['1', '2', '3', '4', '5', '6', '7', '8', '9', '', '0', '⌫'].map((k, idx) =>
+                    k === '' ? (
+                      <div key={idx} />
+                    ) : (
+                      <button
+                        key={k}
+                        type="button"
+                        data-remote-pin-key={k}
+                        onClick={() => {
+                          if (k === '⌫') setGatePinDraft((p) => p.slice(0, -1));
+                          else handleGatePinDigit(k);
+                        }}
+                        style={{ touchAction: 'manipulation' }}
+                        className="h-14 rounded-2xl bg-white/[0.09] hover:bg-white/[0.17] active:scale-95 text-lg font-semibold text-white border border-white/[0.08] transition cursor-pointer tabular-nums"
+                      >
+                        {k}
+                      </button>
+                    )
+                  )}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setGateSelectedProfileId(null);
+                    setGatePinDraft('');
+                    setGatePinError('');
+                  }}
+                  style={{ touchAction: 'manipulation' }}
+                  className="min-h-[40px] px-4 rounded-full bg-white/[0.06] hover:bg-white/[0.12] text-xs font-semibold text-white/75 hover:text-white inline-flex items-center gap-1.5 transition cursor-pointer"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                  <span>Alege alt profil</span>
+                </button>
+              </div>
+            ) : (
+              <div className="space-y-2.5" data-remote-pin-gate-profiles="true">
+                {profiles.map((prof) => {
+                  const hasPin = Boolean(prof.pin && String(prof.pin).trim());
+                  return (
+                    <button
+                      key={prof.id}
+                      type="button"
+                      data-remote-gate-profile={prof.id}
+                      onClick={() => handleGatePickProfile(prof)}
+                      style={{ touchAction: 'manipulation' }}
+                      className="w-full text-left rounded-2xl p-3.5 flex items-center gap-3.5 bg-white/[0.06] hover:bg-white/[0.12] active:scale-[0.99] border border-white/[0.1] transition cursor-pointer"
+                    >
+                      {prof.avatarUrl ? (
+                        <img
+                          src={prof.avatarUrl}
+                          alt={prof.name}
+                          className="w-12 h-12 rounded-full object-cover shrink-0 border border-white/20"
+                        />
+                      ) : (
+                        <div className="w-12 h-12 rounded-full bg-[#E2BE74] text-black font-bold text-base flex items-center justify-center shrink-0">
+                          {prof.name.slice(0, 1).toUpperCase()}
+                        </div>
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <div className="text-[15px] font-semibold text-white truncate">
+                          {prof.name}
+                        </div>
+                        <div className="text-xs text-white/55">
+                          {hasPin ? 'Protejat cu PIN (4 cifre)' : 'Acces direct fără PIN'}
+                        </div>
+                      </div>
+                      {hasPin ? (
+                        <Lock className="w-4 h-4 text-[#E2BE74] shrink-0" />
+                      ) : (
+                        <ChevronRight className="w-4 h-4 text-white/50 shrink-0" />
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </main>
+      ) : isMiniPopupMode ? (
         renderMiniPlayerSurface('popup')
       ) : (
         <>
-          {/* Floating Liquid Glass Top Header — Slightly larger, more comfortable status bar on Mobile & iPad */}
+          {/* Floating Liquid Glass Top Header — Exact same outer horizontal gutter & max-width as sidebar/main containers */}
           <header
-        className="sticky top-0 z-30 px-3 pt-2 pb-2.5"
+        data-remote-header="true"
+        className="sticky top-0 z-30 w-full px-3.5 pt-2 pb-2.5"
         style={{
           paddingTop: 'max(0.5rem, env(safe-area-inset-top))',
           background:
@@ -7801,7 +8958,8 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
         }}
       >
         <div
-          className={`${wideMaxWidthCls} mx-auto apple-liquid-glass rounded-full px-2.5 py-2 xl:px-2 xl:py-1.5 flex items-center justify-between gap-1.5 transition-[max-width] duration-200`}
+          data-remote-header-bar="true"
+          className={`w-full ${wideMaxWidthCls} mx-auto apple-liquid-glass rounded-full px-2.5 py-2 xl:px-2 xl:py-1.5 flex items-center justify-between gap-1.5 transition-[max-width] duration-200`}
         >
           {/* Left Cluster: Collapsible Sidebar Toggle + Profile Selector Pill */}
           <div className="flex items-center gap-1 min-w-0 shrink">
@@ -7822,7 +8980,7 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
             <button
               type="button"
               onClick={() => setOpenSheet('profiles')}
-              className="min-h-[44px] pl-1.5 pr-2.5 rounded-full hover:bg-white/10 inline-flex items-center gap-2 transition cursor-pointer min-w-0 shrink"
+              className="min-h-[44px] pl-1.5 pr-2 rounded-full hover:bg-white/10 inline-flex items-center gap-1.5 sm:gap-2 transition cursor-pointer min-w-0 shrink"
             >
               {activeProfile?.avatarUrl ? (
                 <img
@@ -7835,7 +8993,7 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
                   {(activeProfile?.name || 'J').slice(0, 1).toUpperCase()}
                 </span>
               )}
-              <span className="text-sm font-semibold text-white truncate max-w-[82px] sm:max-w-[116px]">
+              <span className="text-sm font-semibold text-white truncate max-w-[64px] sm:max-w-[116px]">
                 {activeProfile?.name || 'JEKA'}
               </span>
               <ChevronDown className="w-4 h-4 text-white/55 shrink-0" />
@@ -7963,10 +9121,26 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
 
             <button
               type="button"
+              data-remote-header-refresh="true"
+              aria-label="Reîmprospătează progresul și conexiunea live"
+              title="Sincronizează live (TV, progres, boxe)"
+              onClick={handleManualFullSync}
+              style={{ touchAction: 'manipulation' }}
+              className="w-10 h-10 sm:w-11 sm:h-11 min-w-[40px] min-h-[40px] sm:min-w-[44px] sm:min-h-[44px] rounded-full bg-white/[0.07] hover:bg-white/[0.14] active:scale-95 text-white flex items-center justify-center transition cursor-pointer shrink-0"
+            >
+              <RefreshCw
+                className={`w-[17px] h-[17px] sm:w-[18px] sm:h-[18px] ${
+                  isRefreshingDevices || isLoadingLibrary ? 'animate-spin text-[#E2BE74]' : ''
+                }`}
+              />
+            </button>
+
+            <button
+              type="button"
               aria-label={remoteTheme === 'dark' ? 'Comută pe modul Light' : 'Comută pe modul Dark'}
               title={remoteTheme === 'dark' ? 'Mod Light' : 'Mod Dark'}
               onClick={handleToggleRemoteTheme}
-              className="w-11 h-11 min-w-[44px] min-h-[44px] rounded-full bg-white/[0.07] hover:bg-white/[0.14] active:scale-95 text-white flex items-center justify-center transition cursor-pointer shrink-0"
+              className="w-10 h-10 sm:w-11 sm:h-11 min-w-[40px] min-h-[40px] sm:min-w-[44px] sm:min-h-[44px] rounded-full bg-white/[0.07] hover:bg-white/[0.14] active:scale-95 text-white flex items-center justify-center transition cursor-pointer shrink-0"
             >
               {remoteTheme === 'dark' ? (
                 <Sun className="w-[18px] h-[18px] text-[#E2BE74]" />
@@ -7980,7 +9154,7 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
               aria-label={isFullscreen ? 'Ieși din Fullscreen' : 'Ecran complet (Fullscreen)'}
               title={isFullscreen ? 'Ieși din Fullscreen' : 'Fullscreen'}
               onClick={handleToggleFullscreen}
-              className="w-11 h-11 min-w-[44px] min-h-[44px] rounded-full bg-white/[0.07] hover:bg-white/[0.14] active:scale-95 text-white flex items-center justify-center transition cursor-pointer shrink-0"
+              className="w-10 h-10 sm:w-11 sm:h-11 min-w-[40px] min-h-[40px] sm:min-w-[44px] sm:min-h-[44px] rounded-full bg-white/[0.07] hover:bg-white/[0.14] active:scale-95 text-white flex items-center justify-center transition cursor-pointer shrink-0"
             >
               {isFullscreen ? (
                 <Minimize2 className="w-[18px] h-[18px]" />
@@ -7994,18 +9168,22 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
 
       {/* Main Content Area — Single DOM render with Sticky Collapsible Categories Sidebar & Full-Width Catalog Pages */}
       <main
-        className={`flex-1 w-full ${wideMaxWidthCls} mx-auto px-3.5 pt-2 transition-[max-width] duration-200`}
+        className="flex-1 w-full px-3.5 pt-2"
         style={{
           paddingBottom: 'calc(6.5rem + env(safe-area-inset-bottom))',
         }}
       >
+        <div
+          data-remote-page-container="true"
+          className={`w-full ${wideMaxWidthCls} mx-auto transition-[max-width] duration-200`}
+        >
         {/* Scrollable Top Now Playing Card (Mobile / Narrow Window < 1024px) — Scrolls naturally UP with page so cards NEVER pass underneath it */}
         {!isWideLayout && showNarrowPersistentPlayer && (() => {
           const barCover =
             (activeVod ? resolveSafeVodPosterUrl(activeVod) || activeVod.poster : '') ||
             activeRadioInfo?.coverUrl ||
             activeMusic?.artwork ||
-            activeLiveTv?.logo ||
+            (activeLiveTv ? resolveSafeTvChannelLogo(activeLiveTv.name, activeLiveTv.logo) : '') ||
             '';
           const barTitle = activeVod
             ? activeVod.name
@@ -8132,21 +9310,57 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
                             ? 'Pauză'
                             : 'Redă acum'}
                       </span>
-                      {activeVod.qualityBadge && (
-                        <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-white/[0.09] text-white/85">
-                          {activeVod.qualityBadge}
-                        </span>
+                      {liveQualityBadge && (
+                        <button
+                          type="button"
+                          data-remote-live-quality="true"
+                          onClick={() => {
+                            triggerSoftHaptic(8);
+                            setOpenSheet('sources');
+                          }}
+                          title="Schimbă sursa și calitatea"
+                          style={{ touchAction: 'manipulation' }}
+                          className={`px-2 py-0.5 rounded-full text-[11px] font-semibold border transition active:scale-95 cursor-pointer ${
+                            isLiveQualityPremium
+                              ? 'bg-[#E2BE74]/15 hover:bg-[#E2BE74]/25 text-[#E2BE74] border-[#E2BE74]/35'
+                              : 'bg-white/[0.09] hover:bg-white/[0.16] text-white/90 border-white/[0.12]'
+                          }`}
+                        >
+                          {liveQualityBadge}
+                        </button>
                       )}
                     </>
                   ) : activeLiveTv ? (
-                    <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-400/25">
-                      TV Live
-                    </span>
+                    <>
+                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-400/25">
+                        TV Live
+                      </span>
+                      {liveQualityBadge && (
+                        <span
+                          data-remote-live-quality="true"
+                          className={`px-2 py-0.5 rounded-full text-[11px] font-semibold border ${
+                            isLiveQualityPremium
+                              ? 'bg-[#E2BE74]/15 text-[#E2BE74] border-[#E2BE74]/35'
+                              : 'bg-white/[0.09] text-white/90 border-white/[0.12]'
+                          }`}
+                        >
+                          {liveQualityBadge}
+                        </span>
+                      )}
+                    </>
                   ) : activeRadio && activeRadioInfo ? (
                     <>
                       <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-[#E2BE74]/18 text-[#E2BE74] border border-[#E2BE74]/30">
                         {activeRadio.paused ? 'Radio în pauză' : 'Radio Live'}
                       </span>
+                      {liveQualityBadge && (
+                        <span
+                          data-remote-live-quality="true"
+                          className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-white/[0.09] text-white/85 border border-white/[0.12]"
+                        >
+                          {liveQualityBadge}
+                        </span>
+                      )}
                       {activeRadio.zoneName && (
                         <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-emerald-500/15 text-emerald-300 truncate max-w-[120px]">
                           {activeRadio.zoneName}
@@ -8158,6 +9372,18 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
                       <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold bg-[#E2BE74]/18 text-[#E2BE74] border border-[#E2BE74]/30">
                         {activeMusic.paused ? 'Muzică în pauză' : 'Muzică'}
                       </span>
+                      {liveQualityBadge && (
+                        <span
+                          data-remote-live-quality="true"
+                          className={`px-2 py-0.5 rounded-full text-[11px] font-semibold border ${
+                            isLiveQualityPremium
+                              ? 'bg-[#E2BE74]/15 text-[#E2BE74] border-[#E2BE74]/35'
+                              : 'bg-white/[0.09] text-white/85 border-white/[0.12]'
+                          }`}
+                        >
+                          {liveQualityBadge}
+                        </span>
+                      )}
                       {activeMusic.zoneName && (
                         <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-emerald-500/15 text-emerald-300 truncate max-w-[120px]">
                           {activeMusic.zoneName}
@@ -8172,6 +9398,39 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
                 </div>
 
                 <div className="flex items-center gap-1.5 shrink-0">
+                  {(hasAnyActiveMedia || Boolean(sleepTimer)) && (
+                    <button
+                      type="button"
+                      data-remote-sleep-timer-btn="true"
+                      onClick={() => {
+                        triggerSoftHaptic(8);
+                        setOpenSheet('sleep_timer');
+                      }}
+                      aria-label={
+                        sleepTimerTick?.pillLabel
+                          ? `Sleep Timer activ (${sleepTimerTick.pillLabel})`
+                          : 'Sleep Timer'
+                      }
+                      title={
+                        sleepTimerTick?.pillLabel
+                          ? `Sleep Timer: ${sleepTimerTick.pillLabel}`
+                          : 'Sleep Timer (15 / 30 / 60 min · Final episod)'
+                      }
+                      style={{ touchAction: 'manipulation' }}
+                      className={`h-9 rounded-full flex items-center justify-center gap-1 border transition active:scale-95 cursor-pointer ${
+                        sleepTimer
+                          ? 'px-2.5 bg-[#E2BE74]/20 border-[#E2BE74]/50 text-[#E2BE74]'
+                          : 'w-9 bg-white/[0.1] hover:bg-white/[0.18] border-transparent text-white/90 hover:text-[#E2BE74]'
+                      }`}
+                    >
+                      <Moon className="w-4 h-4 shrink-0" />
+                      {sleepTimerTick?.pillLabel && (
+                        <span className="text-[11px] font-semibold tabular-nums whitespace-nowrap">
+                          {sleepTimerTick.pillLabel}
+                        </span>
+                      )}
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => void handlePopoutMiniWindow()}
@@ -8386,8 +9645,9 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
                 </button>
                 <button
                   type="button"
-                  aria-label="Volum minus"
-                  onClick={() => void sendCmd('volume_delta', { delta: -0.1 })}
+                  aria-label={cardVolumeTargetZone ? `Volum minus (${cardVolumeTargetZone.name})` : 'Volum minus'}
+                  title={cardVolumeTargetZone ? `${cardVolumeTargetZone.name} (${cardVolumeTargetZone.volume}%)` : 'Volum minus'}
+                  onClick={() => handleCardVolumeStep(-4)}
                   style={{ touchAction: 'manipulation' }}
                   className="min-h-[40px] rounded-xl bg-white/[0.07] hover:bg-white/[0.14] active:scale-95 text-white/90 flex items-center justify-center border border-white/[0.08] transition cursor-pointer"
                 >
@@ -8395,27 +9655,85 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
                 </button>
                 <button
                   type="button"
-                  aria-label="Mut"
-                  onClick={() => void sendCmd('mute_toggle')}
+                  data-remote-volume-mute="true"
+                  aria-label={cardVolumeTargetZone ? `Mut (${cardVolumeTargetZone.name} · ${cardVolumeTargetZone.volume}%)` : 'Mut'}
+                  title={cardVolumeTargetZone ? `${cardVolumeTargetZone.name} (${cardVolumeTargetZone.muted ? 'Mut' : `${cardVolumeTargetZone.volume}%`})` : 'Mut'}
+                  onClick={handleCardVolumeMuteToggle}
                   style={{ touchAction: 'manipulation' }}
-                  className={`min-h-[40px] rounded-xl active:scale-95 flex items-center justify-center border transition cursor-pointer ${
-                    activeVod?.muted
+                  className={`min-h-[40px] px-1 rounded-xl active:scale-95 flex items-center justify-center gap-1 border transition cursor-pointer ${
+                    isCardVolumeMuted
                       ? 'bg-red-500/20 text-red-300 border-red-400/30'
                       : 'bg-white/[0.07] hover:bg-white/[0.14] text-white/90 border-white/[0.08]'
                   }`}
                 >
-                  <VolumeX className="w-4 h-4" />
+                  <VolumeX className="w-3.5 h-3.5 shrink-0" />
+                  {cardVolumeTargetZone && (
+                    <span
+                      data-remote-hardware-vol-pct="true"
+                      className="text-[11px] font-semibold tabular-nums leading-none"
+                    >
+                      {isCardVolumeMuted ? 'Mut' : `${cardVolumeTargetZone.volume}%`}
+                    </span>
+                  )}
                 </button>
                 <button
                   type="button"
-                  aria-label="Volum plus"
-                  onClick={() => void sendCmd('volume_delta', { delta: 0.1 })}
+                  aria-label={cardVolumeTargetZone ? `Volum plus (${cardVolumeTargetZone.name})` : 'Volum plus'}
+                  title={cardVolumeTargetZone ? `${cardVolumeTargetZone.name} (${cardVolumeTargetZone.volume}%)` : 'Volum plus'}
+                  onClick={() => handleCardVolumeStep(4)}
                   style={{ touchAction: 'manipulation' }}
                   className="min-h-[40px] rounded-xl bg-white/[0.07] hover:bg-white/[0.14] active:scale-95 text-white/90 flex items-center justify-center border border-white/[0.08] transition cursor-pointer"
                 >
                   <Volume2 className="w-4 h-4" />
                 </button>
               </div>
+              {/* Compact Quick Action Strip: "Ce a zis?" / "Ultimul canal" / "Continuă pe TV" */}
+              {(activeVod || (activeLiveTv && prevLiveTvChannel) || handoffTvDevice) && (
+                <div className="flex items-center gap-1.5 flex-wrap pt-0.5">
+                  {activeVod && (
+                    <button
+                      type="button"
+                      data-remote-what-did-they-say="true"
+                      onClick={() =>
+                        void sendCmd(
+                          'what_did_they_say',
+                          { seconds: 10, durationSec: 15 },
+                          '„Ce a zis?” · -10s + Sub 15s'
+                        )
+                      }
+                      style={{ touchAction: 'manipulation' }}
+                      className="flex-1 min-w-[116px] min-h-[36px] px-2.5 rounded-xl bg-[#E2BE74]/14 hover:bg-[#E2BE74]/22 active:scale-95 border border-[#E2BE74]/30 text-[11px] font-semibold text-[#E2BE74] inline-flex items-center justify-center gap-1.5 transition cursor-pointer"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">Ce a zis? · -10s</span>
+                    </button>
+                  )}
+                  {activeLiveTv && prevLiveTvChannel && (
+                    <button
+                      type="button"
+                      data-remote-tv-recall="true"
+                      onClick={handleRecallPrevLiveTv}
+                      style={{ touchAction: 'manipulation' }}
+                      className="flex-1 min-w-[120px] min-h-[36px] px-2.5 rounded-xl bg-white/[0.07] hover:bg-white/[0.14] active:scale-95 border border-white/[0.1] text-[11px] font-semibold text-white/90 inline-flex items-center justify-center gap-1.5 transition cursor-pointer"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5 text-[#E2BE74] shrink-0" />
+                      <span className="truncate">Înapoi: {prevLiveTvChannel.name}</span>
+                    </button>
+                  )}
+                  {handoffTvDevice && (
+                    <button
+                      type="button"
+                      data-remote-handoff-tv="true"
+                      onClick={() => void handleHandoffToTv()}
+                      style={{ touchAction: 'manipulation' }}
+                      className="flex-1 min-w-[140px] min-h-[36px] px-2.5 rounded-xl bg-[#E2BE74] hover:bg-[#ecd091] active:scale-95 text-black text-[11px] font-bold inline-flex items-center justify-center gap-1.5 transition cursor-pointer"
+                    >
+                      <Tv className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">Continuă pe {handoffTvDevice.deviceName}</span>
+                    </button>
+                  )}
+                </div>
+              )}
             </section>
           );
         })()}
@@ -8425,16 +9743,20 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
             : renderSecondaryTab(activeTab)
         ) : isDeckDetachedWide ? (
           <div
+            data-remote-wide-grid="true"
             className={`grid gap-5 items-start ${
               isSidebarOpen ? 'grid-cols-[216px_minmax(0,1fr)]' : 'grid-cols-1'
             }`}
           >
             {isSidebarOpen && (
-              <aside className="sticky top-20 rounded-[26px] bg-[#121318] border border-white/[0.08] p-3 max-h-[calc(100dvh-6.5rem)] overflow-y-auto remote-no-scrollbar">
+              <aside
+                data-remote-sidebar="true"
+                className="sticky top-20 rounded-[26px] bg-[#121318] border border-white/[0.08] p-3 max-h-[calc(100dvh-6.5rem)] overflow-y-auto remote-no-scrollbar"
+              >
                 {renderCategoriesSidebarContent(false)}
               </aside>
             )}
-            <div className="min-w-0 space-y-4">
+            <div data-remote-content-col="true" className="min-w-0 space-y-4">
               <div className="flex items-center flex-wrap gap-2">
                 <button
                   type="button"
@@ -8485,6 +9807,7 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
           </div>
         ) : (
           <div
+            data-remote-wide-grid="true"
             className={`grid gap-5 items-start ${
               isSidebarOpen
                 ? 'grid-cols-[214px_432px_minmax(0,1fr)] xl:grid-cols-[214px_428px_minmax(0,1fr)]'
@@ -8492,14 +9815,17 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
             }`}
           >
             {isSidebarOpen && (
-              <aside className="sticky top-20 rounded-[26px] bg-[#121318] border border-white/[0.08] p-3 max-h-[calc(100dvh-6.5rem)] overflow-y-auto remote-no-scrollbar">
+              <aside
+                data-remote-sidebar="true"
+                className="sticky top-20 rounded-[26px] bg-[#121318] border border-white/[0.08] p-3 max-h-[calc(100dvh-6.5rem)] overflow-y-auto remote-no-scrollbar"
+              >
                 {renderCategoriesSidebarContent(false)}
               </aside>
             )}
             <div className="sticky top-20 max-h-[calc(100dvh-6.5rem)] overflow-y-auto remote-no-scrollbar">
               {renderRemoteDeck()}
             </div>
-            <div className="min-w-0 space-y-4">
+            <div data-remote-content-col="true" className="min-w-0 space-y-4">
               <div className="inline-flex rounded-full bg-[#121318] p-1 border border-white/[0.08]">
                 {(
                   [
@@ -8534,6 +9860,7 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
             </div>
           </div>
         )}
+        </div>
       </main>
 
       {/* Floating Mini-Remote Dock on Desktop/iPad when browsing Full-Width Content Pages (hidden when Draggable Mini Player is active) */}
@@ -8710,7 +10037,7 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
 
       {/* Floating Liquid Glass Bottom Tab Bar (Mobile / Narrow Window) */}
       <div
-        className="lg:hidden fixed bottom-0 inset-x-0 z-30 px-3 pt-2 pointer-events-none"
+        className="lg:hidden fixed bottom-0 inset-x-0 z-30 px-3.5 pt-2 pointer-events-none"
         style={{ paddingBottom: 'max(0.75rem, env(safe-area-inset-bottom))' }}
       >
         <nav aria-label="Navigare telecomandă">
@@ -8789,6 +10116,7 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
                 {openSheet === 'audio' && 'Pistă audio'}
                 {openSheet === 'sources' && 'Sursă și calitate'}
                 {openSheet === 'keyboard' && 'Tastatură TV'}
+                {openSheet === 'sleep_timer' && 'Sleep Timer · Oprire automată'}
               </h2>
               <div className="flex items-center gap-2 shrink-0">
                 {openSheet === 'episodes' && activeVod && (
@@ -8894,7 +10222,12 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
                             <span className="text-sm font-semibold text-white truncate">
                               {prof.name}
                             </span>
-                            {prof.pin && !unlockedProfileIds[prof.id] && (
+                            {prof.pin &&
+                              !isRemoteProfileUnlockedForDevice({
+                                profile: prof,
+                                sessionUnlockedToken: unlockedProfileTokens[prof.id] || null,
+                                isDeviceRemembered: isProfileRememberedOnDevice(prof),
+                              }) && (
                               <Lock className="w-3.5 h-3.5 text-white/50 shrink-0" />
                             )}
                           </div>
@@ -8910,6 +10243,16 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
                       </button>
                     );
                   })}
+                  <button
+                    type="button"
+                    data-remote-lock-device-btn="true"
+                    onClick={handleLockCurrentDevice}
+                    style={{ touchAction: 'manipulation' }}
+                    className="w-full min-h-[44px] mt-1 px-3.5 rounded-2xl bg-red-500/12 hover:bg-red-500/20 text-red-300 text-xs font-semibold border border-red-400/25 inline-flex items-center justify-center gap-2 transition cursor-pointer"
+                  >
+                    <Lock className="w-3.5 h-3.5 shrink-0" />
+                    <span>Blochează &amp; deconectează acest dispozitiv</span>
+                  </button>
                 </div>
               ))}
 
@@ -9448,6 +10791,95 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
                 </div>
               </form>
             )}
+
+            {/* 8. SLEEP TIMER SHEET (15 / 30 / 60 min + La final de episod) */}
+            {openSheet === 'sleep_timer' && (
+              <div className="space-y-3" data-remote-sleep-timer-sheet="true">
+                {sleepTimer && sleepTimerTick && (
+                  <div className="rounded-2xl bg-[#E2BE74]/14 border border-[#E2BE74]/35 px-4 py-3 flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-[#E2BE74]">
+                        Oprire programată activă
+                      </div>
+                      <div className="text-sm font-bold text-white tabular-nums mt-0.5">
+                        {sleepTimer.mode === 'end_of_episode'
+                          ? `La finalul ${activeVod?.type === 'series' ? 'episodului' : 'filmului'} (${sleepTimerTick.pillLabel})`
+                          : `Se oprește în ${sleepTimerTick.pillLabel}`}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        triggerSoftHaptic(8);
+                        setSleepTimer(null);
+                        setOpenSheet(null);
+                        showToast('Sleep Timer anulat');
+                      }}
+                      className="min-h-[38px] px-3 rounded-xl bg-red-500/20 hover:bg-red-500/30 text-red-200 text-xs font-semibold border border-red-400/30 shrink-0 cursor-pointer"
+                    >
+                      Anulează
+                    </button>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-2 gap-2.5">
+                  {[15, 30, 60].map((mins) => (
+                    <button
+                      key={mins}
+                      type="button"
+                      data-remote-sleep-option={`${mins}m`}
+                      onClick={() => {
+                        triggerSoftHaptic(10);
+                        setSleepTimer(createDurationSleepTimer(mins));
+                        setOpenSheet(null);
+                        showToast(`Sleep Timer: ${mins} min`);
+                      }}
+                      className="min-h-[52px] px-4 rounded-2xl bg-white/[0.07] hover:bg-white/[0.14] active:scale-[0.98] border border-white/[0.1] text-white font-semibold text-sm inline-flex items-center justify-center gap-2 transition cursor-pointer"
+                    >
+                      <Clock className="w-4 h-4 text-[#E2BE74] shrink-0" />
+                      <span className="tabular-nums">{mins} min</span>
+                    </button>
+                  ))}
+
+                  <button
+                    type="button"
+                    disabled={!activeVod}
+                    data-remote-sleep-option="end_of_episode"
+                    onClick={() => {
+                      if (!activeVod) return;
+                      triggerSoftHaptic(10);
+                      setSleepTimer(
+                        createEndOfEpisodeSleepTimer({
+                          vodId: activeVod.id,
+                          season: activeVod.season,
+                          episode: activeVod.episode,
+                        })
+                      );
+                      setOpenSheet(null);
+                      showToast(
+                        activeVod.type === 'series'
+                          ? 'Sleep Timer: la final de episod'
+                          : 'Sleep Timer: la final de film'
+                      );
+                    }}
+                    className={`min-h-[52px] px-4 rounded-2xl border font-semibold text-sm inline-flex items-center justify-center gap-2 transition ${
+                      activeVod
+                        ? 'bg-[#E2BE74]/14 hover:bg-[#E2BE74]/24 active:scale-[0.98] border-[#E2BE74]/35 text-[#E2BE74] cursor-pointer'
+                        : 'bg-white/[0.03] border-white/[0.06] text-white/30 cursor-not-allowed'
+                    }`}
+                  >
+                    <Moon className="w-4 h-4 shrink-0" />
+                    <span className="truncate">
+                      {activeVod?.type === 'movie' ? 'Final de film' : 'Final de episod'}
+                    </span>
+                  </button>
+                </div>
+
+                <p className="text-[11px] text-white/50 text-center">
+                  Oprește automat redarea pe TV și boxele Sonos / Phantom la expirare.
+                </p>
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -9490,7 +10922,14 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
         onClose={() => setIsFullPlayerOpen(false)}
         targetDeviceName={targetDevice?.deviceName || 'LG Smart TV'}
         activeVod={activeVod || null}
-        activeLiveTv={activeLiveTv || null}
+        activeLiveTv={
+          activeLiveTv
+            ? {
+                ...activeLiveTv,
+                logo: resolveSafeTvChannelLogo(activeLiveTv.name, activeLiveTv.logo),
+              }
+            : null
+        }
         activeRadio={activeRadio || null}
         activeRadioInfo={activeRadioInfo}
         activeMusic={activeMusic || null}
@@ -9585,21 +11024,31 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
             : undefined
         }
         onOpenVodDetails={activeVod ? openActiveVodDetail : undefined}
-        hardwareZoneVolume={activeHardwareVolumeZone ? activeHardwareVolumeZone.volume : null}
-        hardwareZoneMuted={activeHardwareVolumeZone ? Boolean(activeHardwareVolumeZone.muted) : false}
+        liveQualityBadge={liveQualityBadge}
+        hardwareZoneVolume={cardVolumeTargetZone ? cardVolumeTargetZone.volume : null}
+        hardwareZoneMuted={cardVolumeTargetZone ? Boolean(cardVolumeTargetZone.muted) : false}
         onSetHardwareZoneVolume={
-          activeHardwareVolumeZone
-            ? (vol) => void setAudioZoneVolume(activeHardwareVolumeZone.id, vol)
+          cardVolumeTargetZone
+            ? (vol) => {
+                const isSonosGroup =
+                  cardVolumeTargetZone.kind === 'sonos' &&
+                  (cardVolumeTargetZone.groupMemberIds?.length || 0) > 1;
+                void setAudioZoneVolume(cardVolumeTargetZone.id, vol, {
+                  group: isSonosGroup,
+                });
+                if (
+                  vol > cardVolumeTargetZone.volume &&
+                  (activeVod || activeLiveTv) &&
+                  (activeVod?.muted ||
+                    (typeof activeVod?.volume === 'number' && activeVod.volume < 0.98))
+                ) {
+                  void sendCmd('volume_set', { volume: 1 });
+                }
+              }
             : undefined
         }
         onToggleHardwareZoneMute={
-          activeHardwareVolumeZone
-            ? () =>
-                void setAudioZoneMute(
-                  activeHardwareVolumeZone.id,
-                  !activeHardwareVolumeZone.muted
-                )
-            : undefined
+          cardVolumeTargetZone ? handleCardVolumeMuteToggle : undefined
         }
       />
 
@@ -9614,7 +11063,8 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
                   c.id === detailModalItem.id ||
                   (c.imdbId && detailModalItem.imdbId && c.imdbId === detailModalItem.imdbId) ||
                   (c.kpId && detailModalItem.kpId && String(c.kpId) === String(detailModalItem.kpId)) ||
-                  c.name.toLowerCase() === detailModalItem.name.toLowerCase()
+                  (c.type === detailModalItem.type &&
+                    c.name.toLowerCase() === detailModalItem.name.toLowerCase())
               ) || null
             : null
         }

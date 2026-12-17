@@ -557,6 +557,18 @@ function buildCdnPreviewThumbs(posterUrl: string): string[] {
   return [posterUrl];
 }
 
+async function fetchViaHomeProxyOrCloud(
+  relativeApiPath: string,
+  init?: RequestInit
+): Promise<Response> {
+  try {
+    const mod = await import('./deviceContinuityService');
+    return await mod.fetchWithPreferredHomeProxy(relativeApiPath, init);
+  } catch {
+    return fetch(relativeApiPath, init);
+  }
+}
+
 async function fetchJsonWithProxyFallback(
   targetUrl: string,
   referer = 'https://www.eporner.com/'
@@ -573,7 +585,7 @@ async function fetchJsonWithProxyFallback(
     }
   }
   try {
-    const proxyRes = await fetch(
+    const proxyRes = await fetchViaHomeProxyOrCloud(
       `/api/tv-proxy?raw=1&url=${encodeURIComponent(targetUrl)}&ref=${encodeURIComponent(referer)}`,
       { cache: 'no-store' }
     );
@@ -591,7 +603,7 @@ async function fetchTextWithProxyFallback(
   referer = 'https://www.eporner.com/'
 ): Promise<string> {
   try {
-    const proxyRes = await fetch(
+    const proxyRes = await fetchViaHomeProxyOrCloud(
       `/api/tv-proxy?raw=1&url=${encodeURIComponent(targetUrl)}&ref=${encodeURIComponent(referer)}`,
       { cache: 'no-store' }
     );

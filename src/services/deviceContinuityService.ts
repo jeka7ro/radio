@@ -1011,6 +1011,43 @@ export function buildFileListApiUrl(path: string): string {
     : normalizedPath;
 }
 
+/**
+ * Prefers the live QNAP home bridge (0 MB Netlify egress) for heavy proxy/EPG/catalog
+ * routes when browsing from cloud (`filmio.my`), while keeping relative `/api/...`
+ * on local QNAP or whenever the home bridge is offline.
+ */
+export function buildPreferredHomeProxyUrl(relativeApiPath: string): string {
+  if (!relativeApiPath || !relativeApiPath.startsWith('/api/')) {
+    return relativeApiPath;
+  }
+  if (!isDirectLocalHost() && hasLocalLoopbackBridge()) {
+    return buildFileListApiUrl(relativeApiPath);
+  }
+  return relativeApiPath;
+}
+
+/**
+ * Fetches via the live QNAP home bridge first (0 MB Netlify egress) and falls back
+ * once to the relative Netlify route if the home bridge is unreachable or returns !ok.
+ */
+export async function fetchWithPreferredHomeProxy(
+  relativeApiPath: string,
+  init?: RequestInit
+): Promise<Response> {
+  const preferredUrl = buildPreferredHomeProxyUrl(relativeApiPath);
+  if (preferredUrl !== relativeApiPath) {
+    try {
+      const bridgeRes = await fetch(preferredUrl, init);
+      if (bridgeRes.ok) {
+        return bridgeRes;
+      }
+    } catch {
+      // Fall back once to relative cloud origin below
+    }
+  }
+  return fetch(relativeApiPath, init);
+}
+
 export function normalizeFileListResolveData<
   T extends { streamUrl?: string; ok?: boolean } | null | undefined,
 >(data: T): T {

@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Search,
@@ -78,6 +78,9 @@ export const IedemMediatekaSection: React.FC<IedemMediatekaSectionProps> = ({
   const [hasMore, setHasMore] = useState<boolean>(false);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [isLoadingMore, setIsLoadingMore] = useState<boolean>(false);
+  const heroBannerRef = useRef<HTMLDivElement>(null);
+  const isHeroHoveredRef = useRef<boolean>(false);
+  const [failedHeroLogoKeys, setFailedHeroLogoKeys] = useState<Record<string, boolean>>({});
   const [error, setError] = useState<string | null>(null);
 
   const [activeItem, setActiveItem] = useState<IedemVodItem | null>(null);
@@ -144,8 +147,19 @@ export const IedemMediatekaSection: React.FC<IedemMediatekaSectionProps> = ({
   useEffect(() => {
     if (topBannerItems.length <= 1 || debouncedQuery) return;
     const timer = window.setInterval(() => {
+      if (typeof window !== 'undefined') {
+        const mainEl = document.querySelector('main');
+        if (mainEl && mainEl.scrollTop > 50) return;
+        if (window.scrollY > 50) return;
+      }
+      if (isHeroHoveredRef.current) return;
+      const active =
+        typeof document !== 'undefined' ? document.activeElement : null;
+      if (heroBannerRef.current && active && heroBannerRef.current.contains(active)) {
+        return;
+      }
       setActiveBannerIdx((prev) => (prev + 1) % topBannerItems.length);
-    }, 8000);
+    }, 12000);
     return () => window.clearInterval(timer);
   }, [topBannerItems.length, debouncedQuery]);
 
@@ -296,22 +310,29 @@ export const IedemMediatekaSection: React.FC<IedemMediatekaSectionProps> = ({
     return () => window.clearTimeout(timer);
   }, [searchQuery]);
 
+  const catalogLoadSeqRef = useRef<number>(0);
+
   const loadCatalog = useCallback(
     async (nextOffset = 0, append = false) => {
+      const seq = ++catalogLoadSeqRef.current;
       if (debouncedQuery.length >= 2) {
         setIsLoading(true);
         setError(null);
         try {
           const found = await searchIedemVod(debouncedQuery);
+          if (catalogLoadSeqRef.current !== seq) return;
           setItems(found);
           setHasMore(false);
           setOffset(0);
         } catch (err) {
+          if (catalogLoadSeqRef.current !== seq) return;
           setError(
             err instanceof Error ? err.message : 'Ошибка загрузки Медиатеки iEdem'
           );
         } finally {
-          setIsLoading(false);
+          if (catalogLoadSeqRef.current === seq) {
+            setIsLoading(false);
+          }
         }
         return;
       }
@@ -336,16 +357,20 @@ export const IedemMediatekaSection: React.FC<IedemMediatekaSectionProps> = ({
           tvShowNetwork:
             activeCategory.id === 'tvshows_ru' ? selectedTvNetwork : undefined,
         });
+        if (catalogLoadSeqRef.current !== seq) return;
         setItems((prev) => (append ? [...prev, ...res.items] : res.items));
         setHasMore(res.hasMore);
         setOffset(nextOffset);
       } catch (err) {
+        if (catalogLoadSeqRef.current !== seq) return;
         setError(
           err instanceof Error ? err.message : 'Ошибка загрузки Медиатеки iEdem'
         );
       } finally {
-        setIsLoading(false);
-        setIsLoadingMore(false);
+        if (catalogLoadSeqRef.current === seq) {
+          setIsLoading(false);
+          setIsLoadingMore(false);
+        }
       }
     },
     [
@@ -389,8 +414,9 @@ export const IedemMediatekaSection: React.FC<IedemMediatekaSectionProps> = ({
     if (onOpenVodItem) {
       const isSeries = item.type === 'multistream';
       const seasonMatch = item.title.match(/Сезон\s*(\d+)/i);
-      const parsedSeason =
-        item.explicitSeason || (seasonMatch ? Number(seasonMatch[1]) : 1);
+      const explicitCardSeason =
+        item.explicitSeason || (seasonMatch ? Number(seasonMatch[1]) : undefined);
+      const parsedSeason = explicitCardSeason || 1;
       const cachedMeta = getCachedIedemVerifiedMeta(item);
       const verifiedYear = item.year || cachedMeta?.year;
       const verifiedRating = cachedMeta?.ratingKinopoisk || item.ratingKinopoisk;
@@ -451,8 +477,8 @@ export const IedemMediatekaSection: React.FC<IedemMediatekaSectionProps> = ({
                 : '1080p FHD • iEdem MediaLibrary',
         },
         autoPlayImmediately,
-        isSeries ? parsedSeason : undefined,
-        1
+        isSeries ? explicitCardSeason : undefined,
+        undefined
       );
       return;
     }
@@ -684,11 +710,27 @@ export const IedemMediatekaSection: React.FC<IedemMediatekaSectionProps> = ({
           .toLowerCase()
           .replace(/ё/g, 'е')
           .trim();
-        const matchedCatalogItem = items.find(
-          (x) =>
+        const matchedCatalogItem = items.find((x) => {
+          if (x.type !== rawBannerItem.type) return false;
+          if (
+            rawBannerItem.kpId &&
+            x.kpId &&
+            String(rawBannerItem.kpId) !== String(x.kpId)
+          ) {
+            return false;
+          }
+          if (
+            rawBannerItem.year &&
+            x.year &&
+            Math.abs(Number(rawBannerItem.year) - Number(x.year)) > 1
+          ) {
+            return false;
+          }
+          return (
             cleanIedemBaseTitle(x.title).toLowerCase().replace(/ё/g, 'е').trim() ===
             normBannerKey
-        );
+          );
+        });
         const cachedMeta = getCachedIedemVerifiedMeta(rawBannerItem);
         const bannerItem: IedemVodItem = {
           ...matchedCatalogItem,
@@ -729,11 +771,30 @@ export const IedemMediatekaSection: React.FC<IedemMediatekaSectionProps> = ({
         const isSeriesBanner = bannerItem.type === 'multistream';
         const heroBackdrop = bannerItem.backdropUrl || bannerItem.img;
 
+        const bannerLogoKey = `${bannerItem.fid}_${bannerItem.title}`;
+        const showBannerLogo = Boolean(
+          bannerItem.logoUrl && !failedHeroLogoKeys[bannerLogoKey]
+        );
+
         return (
           <div
+            ref={heroBannerRef}
             data-top-hero-card="true"
             data-mobile-hide-banner="true"
-            className="hidden md:flex relative w-full min-h-[175px] sm:min-h-[210px] lg:min-h-[300px] max-h-[360px] rounded-2xl sm:rounded-[28px] overflow-hidden border border-white/15 shadow-[0_24px_60px_rgba(0,0,0,0.85)] bg-[#111318] flex-col justify-between p-3 sm:p-5 lg:p-8"
+            onMouseEnter={() => {
+              isHeroHoveredRef.current = true;
+            }}
+            onMouseLeave={() => {
+              isHeroHoveredRef.current = false;
+            }}
+            style={{
+              height: '360px',
+              minHeight: '360px',
+              maxHeight: '360px',
+              contain: 'layout paint',
+              overflowAnchor: 'none',
+            }}
+            className="hidden md:flex relative w-full rounded-2xl sm:rounded-[28px] overflow-hidden border border-white/15 shadow-[0_24px_60px_rgba(0,0,0,0.85)] bg-[#111318] flex-col justify-between p-4 sm:p-6 lg:p-8 select-none"
           >
             {/* Full-Bleed Widescreen Backdrop */}
             {heroBackdrop && (
@@ -809,23 +870,29 @@ export const IedemMediatekaSection: React.FC<IedemMediatekaSectionProps> = ({
             </div>
 
             {/* Middle & Bottom: Display Title/Logo + Metadata + Play & More Info + Bottom-Right Badges */}
-            <div className="relative z-10 mt-5 sm:mt-12 flex flex-col gap-3 sm:gap-4">
-              <div className="max-w-2xl space-y-2 sm:space-y-2.5">
-                {bannerItem.logoUrl ? (
-                  <img
-                    key={`kz_hero_logo_${bannerItem.fid}_${bannerItem.title}`}
-                    src={bannerItem.logoUrl}
-                    alt={bannerItem.title}
-                    onError={(e) => {
-                      e.currentTarget.style.display = 'none';
-                    }}
-                    className="max-h-12 sm:max-h-24 max-w-[220px] sm:max-w-[420px] w-auto object-contain object-left drop-shadow-[0_8px_24px_rgba(0,0,0,0.95)]"
-                  />
-                ) : (
-                  <h2 className="text-2xl sm:text-5xl font-black uppercase tracking-tight text-white leading-none drop-shadow-[0_6px_24px_rgba(0,0,0,0.95)] line-clamp-2">
-                    {bannerItem.title}
-                  </h2>
-                )}
+            <div className="relative z-10 mt-auto flex flex-col gap-3 sm:gap-4">
+              <div className="max-w-2xl space-y-2">
+                <div className="h-14 sm:h-20 flex items-end overflow-hidden">
+                  {showBannerLogo ? (
+                    <img
+                      key={`kz_hero_logo_${bannerLogoKey}`}
+                      src={bannerItem.logoUrl}
+                      alt={bannerItem.title}
+                      onError={() => {
+                        setFailedHeroLogoKeys((prev) =>
+                          prev[bannerLogoKey]
+                            ? prev
+                            : { ...prev, [bannerLogoKey]: true }
+                        );
+                      }}
+                      className="max-h-14 sm:max-h-20 max-w-[260px] sm:max-w-[420px] w-auto object-contain object-left drop-shadow-[0_8px_24px_rgba(0,0,0,0.95)]"
+                    />
+                  ) : (
+                    <h2 className="text-2xl sm:text-4xl lg:text-5xl font-black uppercase tracking-tight text-white leading-tight drop-shadow-[0_6px_24px_rgba(0,0,0,0.95)] line-clamp-2">
+                      {bannerItem.title}
+                    </h2>
+                  )}
+                </div>
 
                 {/* Metadata Line: Movie/Series • Country • Year • KP Rating • 4K UHD • 16+ */}
                 <div className="flex flex-wrap items-center gap-2 text-xs sm:text-sm font-bold text-zinc-200 drop-shadow">
@@ -865,11 +932,9 @@ export const IedemMediatekaSection: React.FC<IedemMediatekaSectionProps> = ({
                   </span>
                 </div>
 
-                {bannerItem.overview && (
-                  <p className="text-xs sm:text-sm text-zinc-200/90 line-clamp-2 max-w-xl leading-relaxed drop-shadow">
-                    {bannerItem.overview}
-                  </p>
-                )}
+                <p className="text-xs sm:text-sm text-zinc-200/90 line-clamp-2 max-w-xl leading-relaxed drop-shadow h-10 sm:h-11 overflow-hidden">
+                  {bannerItem.overview || ''}
+                </p>
               </div>
 
               {/* Bottom Action Bar: Left (Play + More Info) & Right (Recently Added + TOP 10 #1) */}

@@ -31,6 +31,47 @@ export function readAppleControlCenterAutoPref(
   }
 }
 
+/**
+ * Decides whether an iOS/iPadOS/macOS `navigator.mediaSession` `'pause'` callback
+ * was an intentional user tap on Lock Screen / Control Center vs an OS audio-focus
+ * interruption (incoming phone call, FaceTime, Siri, WhatsApp voice note, Instagram/YouTube).
+ *
+ * When a phone call rings on iPhone, iOS interrupts `AVAudioSession`, pauses the silent
+ * keepalive `<audio>` element (`audioElementPaused = true`, `wasInterruptedExternally = true`,
+ * `audioSessionState = 'interrupted'`), and ALSO dispatches `mediaSession.pause`.
+ * In that case we MUST NOT forward `play_pause` to the Living Room TV!
+ */
+export function shouldForwardAppleMediaSessionPause(input: {
+  snapshotIsPlaying: boolean;
+  isBridgeActive: boolean;
+  audioElementPaused: boolean;
+  wasInterruptedExternally: boolean;
+  audioSessionState?: string | null;
+  msSinceLastAudioPause: number;
+  msSinceAudioInterruption: number;
+}): boolean {
+  if (!input.snapshotIsPlaying) return false;
+  if (!input.isBridgeActive) return false;
+  if (input.audioElementPaused) return false;
+  if (input.wasInterruptedExternally) return false;
+  if (
+    input.audioSessionState === 'interrupted' ||
+    input.audioSessionState === 'inactive'
+  ) {
+    return false;
+  }
+  if (input.msSinceLastAudioPause >= 0 && input.msSinceLastAudioPause < 1500) {
+    return false;
+  }
+  if (
+    input.msSinceAudioInterruption >= 0 &&
+    input.msSinceAudioInterruption < 2000
+  ) {
+    return false;
+  }
+  return true;
+}
+
 export function writeAppleControlCenterAutoPref(
   enabled: boolean,
   storage?: Pick<Storage, 'setItem'> | null

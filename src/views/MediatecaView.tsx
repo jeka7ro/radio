@@ -88,6 +88,7 @@ import {
   saveSharedActiveProfileId,
   isLocalHomeServer,
   buildFileListApiUrl,
+  fetchWithPreferredHomeProxy,
   normalizeFileListResolveData,
   isFileListExclusiveRomanianTitle,
   canProfileAccessIedem,
@@ -2167,7 +2168,7 @@ export const MediatecaView: React.FC<MediatecaViewProps> = ({
     setImportStatus('Se descarcă arhiva de filme M3U...');
     try {
       const proxied = `/api/tv-proxy?url=${encodeURIComponent(url)}`;
-      let res = await fetch(proxied);
+      let res = await fetchWithPreferredHomeProxy(proxied);
       if (!res.ok) {
         res = await fetch(url);
       }

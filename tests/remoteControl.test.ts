@@ -12,6 +12,8 @@ import {
   computeRemoteDeviceStateSignature,
   summarizeRemoteProfiles,
   formatRemoteTime,
+  formatLiveVideoQualityBadge,
+  inferLiveTvQualityBadge,
   type RemoteDeviceState,
   type RemoteCommand,
 } from '../src/utils/remoteControlProtocol.ts';
@@ -22,6 +24,7 @@ import {
   mergeLiveRadioTrackState,
   resolveRadioTrackDisplay,
   readAppleControlCenterAutoPref,
+  shouldForwardAppleMediaSessionPause,
   writeAppleControlCenterAutoPref,
   APPLE_CONTROL_CENTER_AUTO_STORAGE_KEY,
 } from '../src/utils/appleControlCenterHelpers.ts';
@@ -748,5 +751,78 @@ describe('RemoteControlHub (Multi-Profile Isolation & Command Queue)', () => {
       artistAvatarUrl: 'https://cdn-images.dzcdn.net/images/artist/y.jpg',
     });
     assert.equal(artistOnly.coverUrl, 'https://cdn-images.dzcdn.net/images/artist/y.jpg');
+  });
+
+  it('formats live video & TV quality badges accurately for /remote Now Playing cards', () => {
+    assert.equal(formatLiveVideoQualityBadge(3840, 2160), '4K UHD');
+    assert.equal(formatLiveVideoQualityBadge(3840, 1600), '4K UHD');
+    assert.equal(formatLiveVideoQualityBadge(1920, 1080), '1080p FHD');
+    assert.equal(formatLiveVideoQualityBadge(1920, 800), '1080p FHD');
+    assert.equal(formatLiveVideoQualityBadge(1280, 720), '720p HD');
+    assert.equal(formatLiveVideoQualityBadge(720, 576), '576p SD');
+    assert.equal(formatLiveVideoQualityBadge(0, 0), undefined);
+
+    assert.equal(inferLiveTvQualityBadge('4K', 2160, 'НТВ 4K'), '4K UHD');
+    assert.equal(inferLiveTvQualityBadge('FHD', 1080, 'Первый канал HD orig'), '1080p FHD');
+    assert.equal(inferLiveTvQualityBadge(undefined, 0, 'Пятница! HD'), '720p HD');
+    assert.equal(inferLiveTvQualityBadge(undefined, 0, 'Россия 1 FHD'), '1080p FHD');
+  });
+
+  it('blocks iOS phone-call / AVAudioSession interruption from pausing the TV while allowing explicit Lock Screen pause', () => {
+    // 1. Genuine user tap on Lock Screen Pause: keepalive <audio> still running, session active -> ALLOWED
+    assert.equal(
+      shouldForwardAppleMediaSessionPause({
+        snapshotIsPlaying: true,
+        isBridgeActive: true,
+        audioElementPaused: false,
+        wasInterruptedExternally: false,
+        audioSessionState: 'active',
+        msSinceLastAudioPause: -1,
+        msSinceAudioInterruption: -1,
+      }),
+      true
+    );
+
+    // 2. Incoming phone call interrupts AVAudioSession -> MUST NOT pause TV!
+    assert.equal(
+      shouldForwardAppleMediaSessionPause({
+        snapshotIsPlaying: true,
+        isBridgeActive: true,
+        audioElementPaused: false,
+        wasInterruptedExternally: false,
+        audioSessionState: 'interrupted',
+        msSinceLastAudioPause: -1,
+        msSinceAudioInterruption: -1,
+      }),
+      false
+    );
+
+    // 3. iOS paused silent <audio> element during call / Siri / WhatsApp -> MUST NOT pause TV!
+    assert.equal(
+      shouldForwardAppleMediaSessionPause({
+        snapshotIsPlaying: true,
+        isBridgeActive: false,
+        audioElementPaused: true,
+        wasInterruptedExternally: true,
+        audioSessionState: 'active',
+        msSinceLastAudioPause: 40,
+        msSinceAudioInterruption: 40,
+      }),
+      false
+    );
+
+    // 4. Recent OS audio interruption within 2s -> MUST NOT pause TV!
+    assert.equal(
+      shouldForwardAppleMediaSessionPause({
+        snapshotIsPlaying: true,
+        isBridgeActive: true,
+        audioElementPaused: false,
+        wasInterruptedExternally: false,
+        audioSessionState: 'active',
+        msSinceLastAudioPause: -1,
+        msSinceAudioInterruption: 800,
+      }),
+      false
+    );
   });
 });

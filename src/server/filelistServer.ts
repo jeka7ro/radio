@@ -4544,8 +4544,13 @@ export async function handleFileListRequest(
               targetTorrentId > 0 &&
               episodeMatchedList.some((t) => t.id === targetTorrentId);
             if (!matchesRequestedEp) {
+              const exactHas4k = sortedExact.some(
+                (t) => t.quality === '4K UHD' && t.seeders >= 1
+              );
               targetTorrentId = pickBestDefaultTorrentId(
-                sortedExact.length > 0 ? sortedExact : episodeMatchedList
+                sortedExact.length > 0 && (preferMax1080 || exactHas4k)
+                  ? sortedExact
+                  : episodeMatchedList
               );
             }
           }

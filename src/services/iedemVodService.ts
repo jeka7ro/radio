@@ -2,6 +2,7 @@ import {
   matchesSmartSearch,
   transliterateLatinToCyrillic,
 } from '../utils/smartSearch';
+import { fetchWithPreferredHomeProxy } from './deviceContinuityService';
 
 export type IedemTvShowNetworkId = 'all' | 'tnt' | 'vk' | 'pyatnitsa' | 'sts_ntv';
 
@@ -368,7 +369,7 @@ export const CURATED_TOP_RUSSIAN_TV_SHOWS: IedemVodItem[] = [
     fid: -14171220,
     kpId: 14171220,
     title: 'Звёзды в джунглях (ТНТ • Все 3 сезона)',
-    img: 'https://kinopoiskapiunofficial.tech/images/posters/kp/4761950.jpg',
+    img: 'https://image.tmdb.org/t/p/w500/yuO8uHwfWkqlDVZ2JDq84s82dtc.jpg',
     fhd: true,
     year: 2025,
     ratingKinopoisk: '7.3',
@@ -1722,7 +1723,7 @@ async function fetchSingleIedemPage(params: {
     sp.set('genre', String(params.genre));
   }
 
-  const res = await fetch(`/api/iedem-vod?${sp.toString()}`);
+  const res = await fetchWithPreferredHomeProxy(`/api/iedem-vod?${sp.toString()}`);
   if (!res.ok) {
     throw new Error(`HTTP ${res.status}`);
   }
@@ -2166,7 +2167,7 @@ export async function searchIedemVod(query: string): Promise<IedemVodItem[]> {
     fetchKinozalCatalog({ category: 'all_ru', q: effectiveRuQuery || clean }),
     (async () => {
       try {
-        const res = await fetch(`/api/iedem-vod?${sp.toString()}`);
+        const res = await fetchWithPreferredHomeProxy(`/api/iedem-vod?${sp.toString()}`);
         if (res.ok) {
           const data = (await res.json()) as { items?: IedemVodItem[] };
           return sortIedemItemsByYearDesc(
@@ -2195,7 +2196,7 @@ export async function fetchIedemItemDetail(
     cmd: 'flick',
     fid: String(fid),
   });
-  const res = await fetch(`/api/iedem-vod?${sp.toString()}`);
+  const res = await fetchWithPreferredHomeProxy(`/api/iedem-vod?${sp.toString()}`);
   if (!res.ok) return null;
   const data = (await res.json()) as IedemVodDetailResponse;
   if (data.img) data.img = proxyIedemPosterUrl(data.img);

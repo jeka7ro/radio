@@ -6,6 +6,370 @@ Acest fișier ține evidența tuturor modificărilor făcute în proiect, indife
 
 ---
 
+### 2026-12-17 15:58 — **Eliminare duplicate UI în `/remote` (a doua bară de căutare, butoanele de categorii duplicate din sidebar, titlul redundant + butonul „Deschide pe TV” și textul „Atinge un titlu pentru detalii”)** (`RemoteCatalogBrowser.tsx`, `FilmioRemoteView.tsx`)
+- **Autor:** Antigravity
+- **Ce:**
+  - [RemoteCatalogBrowser.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/components/remote/RemoteCatalogBrowser.tsx): eliminate complet bara de căutare duplicată (`Caută filme, seriale...`, deja existentă în header), rândul cu titlu + butonul `Deschide pe LG Smart TV` și textul redundant `N titluri · Atinge un titlu pentru detalii`; păstrate strict filtrele de gen/subcategorie și grila de postere.
+  - [FilmioRemoteView.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/FilmioRemoteView.tsx): eliminat rândul duplicat de pilule de categorii (`Acasă / Filme / Seriale / Top IMDb / 4K UHD / Kinozal RU / Emisiuni RU`, deja prezente în sidebar-ul din stânga) din tab-urile `search` și `catalog`.
+- **De ce:** Raportul utilizatorului cu 4 screenshot-uri: aceleași butoane și bare de căutare erau dublate pe ecran și ocupau inutil spațiu vertical.
+- **Fișiere:** `src/components/remote/RemoteCatalogBrowser.tsx`, `src/views/FilmioRemoteView.tsx`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-17 15:52 — **Recuperare automată postere reale din TMDB/TVmaze la 404 Metahub + ascundere automată stub-uri IMDb fantomă fără poster în căutare (`/remote` și aplicația principală)** (`smartTvLampaHelpers.ts`, `remoteSmartHelpers.ts`, `FilmioRemoteView.tsx`, `SmartTvCatalogSections.tsx`, `remoteSmartHelpers.test.ts`)
+- **Autor:** Antigravity
+- **Ce:**
+  - **Cauză rădăcină:** (1) `images.metahub.space` returnează `404` pentru seriale noi sau mai puțin populare, iar `handleVodPosterImgError` punea direct placeholder-ul albastru fără să încerce TMDB (`/3/find/{imdbId}`) sau TVmaze (`/lookup/shows?imdb=`). (2) Cinemeta returnează în căutare și stub-uri IMDb fantomă/nepublicate (`Tell Your Friends`, `Your Church Friends`, `Kill Your Content`, `Keep Your Friends Close`) fără poster nici pe Metahub, nici pe TMDB, nici pe TVmaze și fără episoade (`CinemetaMeta 403`), iar penalizarea pe lungime din `scoreRemoteSearchItem` elimina serialele reale cu poze de 5–6 cuvinte (`How to Kill Your Sister`, `50 Ways to Kill Your Mammy`) lăsând stub-urile de 3 cuvinte deasupra `Your Friends & Neighbors`.
+  - [smartTvLampaHelpers.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/smartTvLampaHelpers.ts): adăugat `resolveExternalVodPosterFallback` (cu cache per sesiune, CORS direct în browser, 0 trafic Netlify) în `handleVodPosterImgError` — recuperează automat posterele reale din TMDB și TVmaze, iar dacă un titlu nu are poster nicăieri apelează callback-ul opțional `onNoRealPoster`.
+  - [remoteSmartHelpers.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/utils/remoteSmartHelpers.ts), [FilmioRemoteView.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/FilmioRemoteView.tsx), [SmartTvCatalogSections.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/components/tv/SmartTvCatalogSections.tsx): păstrat rangul de popularitate al catalogului (`sourceOrder`), corectată penalizarea pentru titluri reale de 5–6 cuvinte, eliminate stub-urile fără an/rating și ascunse automat stub-urile parțiale fără poster confirmat când există titluri reale cu postere în categorie (păstrând mereu potrivirile exacte).
+- **De ce:** Raportul utilizatorului cu screenshot: lista de seriale din căutare era plină de carduri cu placeholder albastru fără poze.
+- **Fișiere:** `src/views/smartTvLampaHelpers.ts`, `src/utils/remoteSmartHelpers.ts`, `src/views/FilmioRemoteView.tsx`, `src/components/tv/SmartTvCatalogSections.tsx`, `tests/remoteSmartHelpers.test.ts`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-17 15:42 — **Aliniere exactă la pixel (`0px` diferență) între bara de sus (`<header>`), sidebar (`<aside>`) și containerele principale pe `/remote`** (`FilmioRemoteView.tsx`)
+- **Autor:** Antigravity
+- **Ce:**
+  - **Cauză rădăcină:** `<header>` avea padding-ul `px-3` ÎN AFARA containerului `${wideMaxWidthCls}`, în timp ce `<main>` avea `px-3.5` ÎN INTERIORUL `${wideMaxWidthCls}` — micșorând sidebar-ul și coloanele principale cu `14px` pe stânga și `14px` pe dreapta față de bara de sus (și `2px` pe mobile/laptop); în plus, `wideMaxWidthCls` sărea între `max-w-5xl`, `max-w-7xl` și `max-w-[1440px]` la deschiderea/închiderea sidebar-ului sau schimbarea tab-urilor.
+  - [FilmioRemoteView.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/FilmioRemoteView.tsx):
+    - Unificat `wideMaxWidthCls` pe o singură lățime stabilă (`max-w-[1440px]` pe desktop/iPad, `max-w-5xl` pe mobil).
+    - Aplicat exact același gutter exterior (`px-3.5`) pe `<header>`, `<main>` și bara mobilă de jos, cu wrapper interior identic `w-full ${wideMaxWidthCls} mx-auto`, astfel încât bara de sus, sidebar-ul și containerele de conținut să fie perfect aliniate la stânga și la dreapta pe orice rezoluție.
+- **De ce:** Raportul utilizatorului cu screenshot: bara de sus ieșea în afara sidebar-ului și a containerelor de dedesubt pe ambele laturi.
+- **Fișiere:** `src/views/FilmioRemoteView.tsx`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-17 15:36 — **Motor de căutare inteligent în `/remote` cu scor de relevanță, grupare pe categorii (`Filme` / `Seriale` / `Emisiuni`), filtre de ani și sortare** (`remoteSmartHelpers.ts`, `FilmioRemoteView.tsx`, `remoteSmartHelpers.test.ts`)
+- **Autor:** Antigravity
+- **Ce:**
+  - **Cauză rădăcină:** Căutarea din `/remote` concatena brut rezultatele din 5 surse fără scor de relevanță, fără deduplicare după `imdbId` (pierdea ratingul și genurile), fără eliminare de zgomot (ex. `The Parent Trip` sau rom-com-uri la căutarea `Kill Your Friends`), fără grupare pe categorii și fără niciun filtru de tip/an/sortare.
+  - [remoteSmartHelpers.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/utils/remoteSmartHelpers.ts) & [remoteSmartHelpers.test.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/tests/remoteSmartHelpers.test.ts): adăugate `scoreRemoteSearchItem`, `processRemoteSearchResults`, `extractRemoteItemYear`, `classifyRemoteSearchBucket` + test unitar exact pe `Kill Your Friends` (206/206 PASS).
+  - [FilmioRemoteView.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/FilmioRemoteView.tsx):
+    - Fuziune și clasare inteligentă a tuturor surselor (potrivirile exacte pe #1, eliminat zgomotul irelevant, combinat rating + genuri Kinopoisk cu poster/IMDb Cinemeta).
+    - Bară de filtre pe categorii cu contoare live (`Toate`, `Filme`, `Seriale`, `Emisiuni`), filtre pe ani (`Toți anii`, `2026`, `2025`, `2020–2024`, `2010–2019`, `< 2010`) și sortare (`Relevanță`, `An ↓ Noi`, `An ↑ Vechi`, `Rating ★`).
+    - Rezultatele sunt grupate clar pe secțiuni (`Filme` / `Seriale` / `Emisiuni`, cu categoria celui mai relevant titlu prima) și carduri cu badge-uri colorate de tip, an, rating ★ și gen.
+- **De ce:** Raportul utilizatorului cu screenshot pe căutarea `Kill Your Friends`: rezultatele erau dezorganizate, fără categorii, ani sau filtre.
+- **Fișiere:** `src/utils/remoteSmartHelpers.ts`, `src/views/FilmioRemoteView.tsx`, `tests/remoteSmartHelpers.test.ts`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-17 13:42 — **Fix logo-uri canale TV sparte (`[?]`) în `/remote` & OSD TV (`Euronews`, `Известия`, `РБК`, `Viju+`, `Amedia`, `Кухня`, `Остросюжетное`, `VF`)** (`tvApi.ts`, `FilmioRemoteView.tsx`, `TvOsdChannelList.tsx`)
+- **Autor:** Antigravity
+- **Ce:**
+  - **Cauză rădăcină:** 15 din cele 30 de canale favorite salvate aveau fie URL-uri 404/400 (`ngrch.github.io/iptv/logos/izvestia.png`, `rbk.png`, `viju_megahit.png`, `viju_premiere.png`, `viju_serial.png`, `amedia_premium.png`, `amedia_hit.png`, `ostrosyuzhetnoe.png`, `wikimedia/.../240px-Euronews`), fie `logo: ''`, iar `<img>` în `FilmioRemoteView.tsx` nu avea `onError` fallback (afișa iconița albastră `[?]` în Safari/Chrome).
+  - [tvApi.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/services/tvApi.ts): înlocuite toate URL-urile moarte în `FALLBACK_LOGO_RULES` și `DEFAULT_SMART_FAVORITE_TV_CHANNELS` cu logo-uri oficiale HTTPS `200 OK` verificate din `epg.one/img/*.png` + exportat `resolveSafeTvChannelLogo(name, existingLogo, epgIcon)` care vindecă automat inclusiv favoritele deja salvate pe QNAP.
+  - [FilmioRemoteView.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/FilmioRemoteView.tsx) & [TvOsdChannelList.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/components/tv/TvOsdChannelList.tsx): adăugat componenta `RemoteTvLogo` cu `resolveSafeTvChannelLogo` + fallback `onError` pe toate cardurile/listele Live TV, eliminând complet iconițele sparte `[?]`.
+- **De ce:** Screenshot-ul utilizatorului pe `/remote` (Canale favorite) arăta iconițe sparte `[?]` la `Euronews Россия orig`, `Известия orig`, `РБК FHD` etc.
+- **Fișiere:** `src/services/tvApi.ts`, `src/views/FilmioRemoteView.tsx`, `src/components/tv/TvOsdChannelList.tsx`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-16 20:02 — **Buton Refresh în header bar pe `/remote` + resincronizare automată completă la trezirea laptopului/tab-ului** (`FilmioRemoteView.tsx`)
+- **Autor:** Antigravity
+- **Ce:**
+  - **Cauză rădăcină:** Când laptopul/tab-ul rămânea închis 1 oră, socket-ul SSE (`/api/remote/events`) murea tăcut, iar `loadLib` (`/api/tv-progress` + `/api/tv-saved`) nu se re-executa niciodată la `visibilitychange` / `pageshow` / `online` — deci progresul și cardurile „Continuă vizionarea” rămâneau înghețate.
+  - [FilmioRemoteView.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/FilmioRemoteView.tsx):
+    - Adăugat `syncTick` + handler `handleManualFullSync` și buton dedicat **Refresh** (`RefreshCw`, `data-remote-header-refresh="true"`) direct în bara de sus (`<header>`) pe mobil, iPad și desktop: 1 tap reconectează curat SSE, reîncarcă `/api/tv-progress?fresh=1`, `/api/tv-saved`, favoritele TV/Radio și zonele Sonos/Phantom (cu animație spin și toast `Sincronizat`, fără `.reload()`).
+    - Adăugată resincronizare automată la trezire (`visibilitychange` după >= `15s` în fundal/sleep, `online` și `pageshow` din bfcache), astfel încât progresul și conexiunea live se actualizează singure imediat ce redeschizi laptopul/tab-ul.
+- **De ce:** Raportul utilizatorului: după ce ținea tab-ul/laptopul închis o oră nu se mai sincroniza progresul/conținutul și a cerut buton de Refresh în header-ul `/remote`.
+- **Fișiere:** `src/views/FilmioRemoteView.tsx`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-16 18:04 — **Protecție PIN la prima conectare pe `/remote` (același PIN și memorie per-device ca în Filmio)** (`remoteSmartHelpers.ts`, `FilmioRemoteView.tsx`, `remoteSmartHelpers.test.ts`)
+- **Autor:** Antigravity
+- **Ce:**
+  - [remoteSmartHelpers.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/utils/remoteSmartHelpers.ts) & [remoteSmartHelpers.test.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/tests/remoteSmartHelpers.test.ts): adăugate `verifyRemoteProfilePin` și `isRemoteProfileUnlockedForDevice` + teste unitare (205/205 PASS).
+  - [FilmioRemoteView.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/FilmioRemoteView.tsx):
+    - Eliminată deblocarea automată implicită a profilului `p1` (`JEKA`) pe device-uri noi.
+    - La prima deschidere a `/remote` pe un dispozitiv nou (inclusiv cu `?profile=p1` în URL), afișează ecranul complet de **Alege profil + PIN (4 cifre)** (suport tactil + tastatură `0-9`/`Backspace`/`Esc`) și blochează complet conexiunea SSE, citirea istoricului/favoritelor/18+ și trimiterea comenzilor TV până la deblocare.
+    - Folosește exact același `isProfileRememberedOnDevice` / `rememberProfileOnDevice` din `deviceContinuityService.ts`: odată introdus PIN-ul pe un device, rămâne logat permanent (și se recunoaște reciproc cu aplicația principală), iar dacă PIN-ul profilului este schimbat, device-urile vechi se reblochează automat.
+    - Adăugat buton **Blochează & deconectează acest dispozitiv** (`forgetProfileOnDevice`) în selectorul de conturi.
+- **De ce:** Cerința utilizatorului: `/remote` era accesibil fără PIN de pe orice dispozitiv nou, cu risc de acces neautorizat la profilul `JEKA`, TV și boxe.
+- **Fișiere:** `src/utils/remoteSmartHelpers.ts`, `src/views/FilmioRemoteView.tsx`, `tests/remoteSmartHelpers.test.ts`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-16 17:01 — **Fix episod/film rămas blocat la „95%” în Continuă vizionarea (`The Murder of JonBenét Ramsey S1:E4`)** (`vodSeekHelpers.ts`, `smartTvLampaHelpers.ts`, `SmartTvLampaViewCore.tsx`, `vodSeekAndEpisodeNav.test.ts`)
+- **Autor:** Antigravity
+- **Ce:**
+  - **Cauză rădăcină dublă:**
+    1. Cardul afișa `Math.round((3036 / 3204) * 100) = 95%`, dar `isSeriesEpisodeFinished` / `isMovieProgressWatched` verificau strict `cur >= dur * 0.95` (`3043.8s`), ratând `3036s` (`94.76%`) cu `7.8` secunde.
+    2. În `SmartTvLampaViewCore.tsx` (`updateWatchProgress` + `syncLiveProgress`), la seriale tick-urile `onTimeUpdate` de după `onCreditsReached` suprascriau `isWatched: true` înapoi în `false` dacă procentul era sub `95.00%`.
+  - [vodSeekHelpers.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/utils/vodSeekHelpers.ts) & [smartTvLampaHelpers.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/smartTvLampaHelpers.ts): adăugat `hasReachedWatchedPercent(cur, dur, 95)` bazat pe același `Math.round((cur / dur) * 100) >= 95` afișat pe carduri, aplicat unitar în `isSeriesEpisodeFinished`, `isMovieProgressWatched` și `isEpisodeProgressWatched`.
+  - [SmartTvLampaViewCore.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/SmartTvLampaViewCore.tsx): păstrat `isWatched: true` setat la generic pe seriale (`>= 90%` sau `<= 120s` rămase) ca tick-urile `onTimeUpdate` să nu îl mai șteargă.
+  - [vodSeekAndEpisodeNav.test.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/tests/vodSeekAndEpisodeNav.test.ts): test de regresie exact pe datele reale `The Murder of JonBenét Ramsey S1:E4 (3036/3204)` → avansează curat la `S1:E5 (0s)`.
+- **De ce:** Raportul utilizatorului: *The Murder of JonBenét Ramsey* arăta `S1:E4 · 95%` și nu avansa la episodul 5.
+- **Fișiere:** `src/utils/vodSeekHelpers.ts`, `src/views/smartTvLampaHelpers.ts`, `src/views/SmartTvLampaViewCore.tsx`, `tests/vodSeekAndEpisodeNav.test.ts`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-16 16:07 — **Auto-Next automat la următorul episod la titrări (countdown 5s fără să apeși nimic)** (`vodSeekHelpers.ts`, `VodNativeHlsPlayer.tsx`, `vodSeekAndEpisodeNav.test.ts`)
+- **Autor:** Antigravity
+- **Ce:**
+  - [vodSeekHelpers.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/utils/vodSeekHelpers.ts) & [vodSeekAndEpisodeNav.test.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/tests/vodSeekAndEpisodeNav.test.ts): adăugat `shouldArmCreditsAutoNext` + test unitar (203/203 PASS).
+  - [VodNativeHlsPlayer.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/components/tv/VodNativeHlsPlayer.tsx): când episodul ajunge la titrări (IntroDB / TheIntroDB / IntroHater / MKV chapter / final dialog subtitrări — sau ultimele `30s` pe fallback de durată), pornește automat numărătoarea inversă de `5s` (`5s → 4s → 3s → 2s → 1s`) pe pilula `Următorul Episod` și trece automat la următorul episod fără să mai aștepte finalul genericului și fără să apeși nimic (poți apăsa OK ca să sară instant, sau `×` dacă vrei să rămâi la generic).
+- **De ce:** Utilizatorul a confirmat explicit că vrea ca la titrări să treacă automat la următorul episod, fără să apese nimic.
+- **Fișiere:** `src/utils/vodSeekHelpers.ts`, `src/components/tv/VodNativeHlsPlayer.tsx`, `tests/vodSeekAndEpisodeNav.test.ts`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-16 15:48 — **5 funcții Smart 1-Tap în `/remote` & Player VOD (#2 Ce a zis?, #3 Sleep Timer, #4 Badge-uri interactive, #5 Volum Sonos/Phantom `%` + Ultimul canal, #6 Continuă pe TV)** (`remoteSmartHelpers.ts`, `remoteControlProtocol.ts`, `useFilmioRemoteReceiver.ts`, `VodNativeHlsPlayer.tsx`, `FilmioRemoteView.tsx`, `SmartTvLampaViewCore.tsx`, `remoteSmartHelpers.test.ts`)
+- **Autor:** Antigravity
+- **Ce:**
+  - [remoteSmartHelpers.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/utils/remoteSmartHelpers.ts) & [remoteSmartHelpers.test.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/tests/remoteSmartHelpers.test.ts): funcții pure testate unitar (8 teste noi, 202/202 PASS) pentru planul „Ce a zis?”, Sleep Timer (`15/30/60 min` + `La final de episod`), memoria canalului TV anterior (Recall) și selecția TV-ului online pentru handoff.
+  - **#2 „Ce a zis?” (`what_did_they_say`)** ([remoteControlProtocol.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/utils/remoteControlProtocol.ts), [useFilmioRemoteReceiver.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/hooks/useFilmioRemoteReceiver.ts), [VodNativeHlsPlayer.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/components/tv/VodNativeHlsPlayer.tsx), [FilmioRemoteView.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/FilmioRemoteView.tsx)): 1 tap dă înapoi `-10s` și afișează subtitrări temporare `15s` într-un overlay local (fără să modifice preferința salvată „Subtitrări Oprite” a utilizatorului), apoi le stinge singur.
+  - **#3 Sleep Timer** ([FilmioRemoteView.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/FilmioRemoteView.tsx)): buton `🌙` în header-ul cardului player (cu numărătoare live când e activ) și sheet `15 / 30 / 60 min` + `Final de episod / film`; la expirare oprește automat TV-ul și boxele Sonos / Phantom.
+  - **#4 Badge-uri interactive 1-tap** ([FilmioRemoteView.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/FilmioRemoteView.tsx)): tap pe badge-ul `4K UHD` / `1080p FHD` deschide direct Sursă & Calitate, tap pe `Audio` deschide pista audio, tap pe `Sub` (sau `Sub: Oprit`) deschide direct Subtitrările.
+  - **#5 Procent Volum Hardware live + Ultimul canal (`PREV CH`)** ([FilmioRemoteView.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/FilmioRemoteView.tsx)): butonul central de volum afișează live procentul real al Sonos / Phantom (`54%` / `Mut`) pe toate cardurile player; în TV Live apare butonul 1-tap `Ultimul canal` pentru comutare instant între ultimele 2 canale.
+  - **#6 1-Tap „Continuă pe TV”** ([FilmioRemoteView.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/FilmioRemoteView.tsx), [SmartTvLampaViewCore.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/SmartTvLampaViewCore.tsx)): buton 1-tap în `/remote` (când redă pe Mac/iPhone/iPad și LG Smart TV e online) și buton `Pe TV` în bara de sus a playerului VOD pe telefon/iPad/laptop care trimite filmul/episodul exact la secunda curentă pe LG Smart TV și oprește redarea locală.
+- **De ce:** Cerința utilizatorului: implementarea funcțiilor Smart 1-tap #2–#6 pentru `/remote`.
+- **Fișiere:** `src/utils/remoteSmartHelpers.ts`, `tests/remoteSmartHelpers.test.ts`, `src/utils/remoteControlProtocol.ts`, `src/hooks/useFilmioRemoteReceiver.ts`, `src/components/tv/VodNativeHlsPlayer.tsx`, `src/views/FilmioRemoteView.tsx`, `src/views/SmartTvLampaViewCore.tsx`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-16 15:02 — **Fix apel telefonic iPhone care punea TV-ul pe pauză prin Apple Control Center Bridge** (`useAppleControlCenterBridge.ts`, `appleControlCenterHelpers.ts`, `remoteControl.test.ts`)
+- **Autor:** Antigravity
+- **Ce:**
+  - **Cauză rădăcină:** Când suna telefonul pe iPhone (cu `/remote` deschis), iOS întrerupea `AVAudioSession` pe elementul silențios `<audio>` al bridge-ului Control Center și trimitea simultan evenimentul `mediaSession.pause`, iar `useAppleControlCenterBridge.ts` trimitea imediat `play_pause` la TV-ul LG.
+  - [appleControlCenterHelpers.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/utils/appleControlCenterHelpers.ts) & [useAppleControlCenterBridge.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/hooks/useAppleControlCenterBridge.ts):
+    - Adăugat `shouldForwardAppleMediaSessionPause` + fereastră de verificare de `280ms` și ascultător `navigator.audioSession.statechange` (`interrupted`/`inactive`) + anulare imediată din `el.onpause`: întreruperile de apel, FaceTime, Siri, WhatsApp sau YouTube/Instagram de pe telefon nu mai trimit NICIODATĂ `play_pause` sau `close_player` către TV, păstrând funcțională doar apăsarea intenționată pe Pause din Lock Screen / Control Center.
+  - [remoteControl.test.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/tests/remoteControl.test.ts): test unitar pentru blocarea întreruperilor de apel iOS.
+- **De ce:** Raportul utilizatorului: când suna telefonul, filmul/TV-ul se punea singur pe pauză.
+- **Fișiere:** `src/utils/appleControlCenterHelpers.ts`, `src/hooks/useAppleControlCenterBridge.ts`, `tests/remoteControl.test.ts`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-16 13:26 — **Afișare live a calității redate curent în toate cardurile player `/remote` (VOD, TV Live, Radio, Muzică)** (`remoteControlProtocol.ts`, `useFilmioRemoteReceiver.ts`, `SmartTvLampaViewCore.tsx`, `FilmioRemoteView.tsx`, `RemoteFullPlayerModal.tsx`, `remoteControl.test.ts`)
+- **Autor:** Antigravity
+- **Ce:**
+  - [remoteControlProtocol.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/utils/remoteControlProtocol.ts) & [useFilmioRemoteReceiver.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/hooks/useFilmioRemoteReceiver.ts): adăugat `formatLiveVideoQualityBadge` și `inferLiveTvQualityBadge`; receiver-ul TV citește live dimensiunile reale decodate din `<video>` (`videoWidth × videoHeight` → `4K UHD`, `1080p FHD`, `720p HD`, `576p SD`) atât pentru VOD cât și pentru TV Live și le trimite instant prin SSE către `/remote`.
+  - [SmartTvLampaViewCore.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/SmartTvLampaViewCore.tsx): transmis `qualityBadge` exact în telemetria VOD (inclusiv Direct HLS / VK, nu doar FileList), TV Live (rezoluție canal) și Radio (codec + bitrate kbps).
+  - [FilmioRemoteView.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/FilmioRemoteView.tsx) & [RemoteFullPlayerModal.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/components/remote/RemoteFullPlayerModal.tsx): afișat badge-ul live de calitate (`4K UHD` / `1080p FHD` / `720p HD` / `Hi-Res 24-bit` / `320 kbps`) în toate cele 4 vederi player din `/remote` (cardul principal, Mini Player detașabil, bara restrânsă și Full Player).
+  - [remoteControl.test.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/tests/remoteControl.test.ts): test unitar pentru `formatLiveVideoQualityBadge` și `inferLiveTvQualityBadge`.
+- **De ce:** Cerința utilizatorului: în `/remote`, pe cardul de player să apară vizibil calitatea redată acum live.
+- **Fișiere:** `src/utils/remoteControlProtocol.ts`, `src/hooks/useFilmioRemoteReceiver.ts`, `src/views/SmartTvLampaViewCore.tsx`, `src/views/FilmioRemoteView.tsx`, `src/components/remote/RemoteFullPlayerModal.tsx`, `tests/remoteControl.test.ts`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-16 13:20 — **Memorare sursă 4K pe serial între episoade + butoanele de volum din cardul Remote controlează direct boxa activă (Sonos / Devialet)** (`vodSeekHelpers.ts`, `SmartTvLampaViewCore.tsx`, `filelistServer.ts`, `remoteAudioZoneRouting.ts`, `FilmioRemoteView.tsx`, `vodSeekAndEpisodeNav.test.ts`, `remoteAudioZoneRouting.test.ts`)
+- **Autor:** Antigravity
+- **Ce:**
+  - **Persistență sursă 4K pe serial între episoade:**
+    - [vodSeekHelpers.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/utils/vodSeekHelpers.ts): adăugat `loadSeriesPreferredSource`, `saveSeriesPreferredSource`, `inferVodQualityTier`, `isSeriesSeasonPackRelease` și `resolveSeriesSavedSourceForEpisode`.
+    - [SmartTvLampaViewCore.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/SmartTvLampaViewCore.tsx): când utilizatorul alege manual o sursă `4K UHD` (torent / pack de sezon / VK / Cloud) pe un episod de serial, alegerea este salvată per serial pe toate cheile alias; la trecerea pe episodul următor/anterior (sau la redeschidere) se reutilizează automat același pack 4K de sezon și/sau se trimite `maxQ=4k` pe toate apelurile `/api/filelist/resolve` (inclusiv pre-încărcare), fără a suprascrie preferința la failover automat.
+    - [filelistServer.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/server/filelistServer.ts): când se cere explicit `maxQ=4k` și nu există torent 4K single-episod, caută automat și pack-ul 4K de sezon din `episodeMatchedList`.
+  - **Volum hardware real din cardul player `/remote` (Sonos / Devialet, fără limitare la 100% intern `<video>`):**
+    - [remoteAudioZoneRouting.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/utils/remoteAudioZoneRouting.ts): adăugat `isSonosHomeTheaterSoundbar` și `resolveRemoteCardVolumeTargetZone` — pe Home LAN, butoanele `- / Mut / +` din toate cele 3 carduri player (`/remote` principal, Mini Player, bară restrânsă) și slider-ul Full Player controlează direct boxa hardware activă (Devialet Phantom / Sonos selectat / grup AirPlay Sync / Sonos Arc al TV-ului pe HDMI eARC `0–100%`) și readuc automat volumul intern `<video>` la `100%` dacă fusese atenuat anterior; în afara rețelei de acasă sau pe laptop/telefon local rămâne pe volumul dispozitivului.
+  - **Teste:** adăugat teste unitare dedicate în [vodSeekAndEpisodeNav.test.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/tests/vodSeekAndEpisodeNav.test.ts) și [remoteAudioZoneRouting.test.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/tests/remoteAudioZoneRouting.test.ts).
+- **De ce:** Cerința utilizatorului: (1) sursa 4K aleasă la un episod să rămână automat și pe episoadele următoare; (2) butoanele de volum din cardul de player `/remote` să acționeze direct pe Sonos/boxa activă, nu pe volumul intern al playerului limitat la 100% din volumul deja setat pe Sonos.
+- **Fișiere:** `src/utils/vodSeekHelpers.ts`, `src/views/SmartTvLampaViewCore.tsx`, `src/server/filelistServer.ts`, `src/utils/remoteAudioZoneRouting.ts`, `src/views/FilmioRemoteView.tsx`, `tests/vodSeekAndEpisodeNav.test.ts`, `tests/remoteAudioZoneRouting.test.ts`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-15 22:40 — **Fix pornire torenți mari FileList pe LG TV (`VodNativeHlsPlayer.tsx`, `vodSeekHelpers.ts`): eliminare timeout fals de `8s` pe header fMP4 `<1536 bytes`**
+- **Autor:** Antigravity
+- **Ce:**
+  - **Cauză rădăcină dovedită live pe QNAP (`The Odyssey` `983503`, `19.2 GB`, seek la `42:52`):** `ffmpeg` trimite imediat header-ul `ftyp+moov` de `1252 bytes` (care conține deja box-ul `avcC`), iar apoi are nevoie de ~`8.5–10s` să aducă piesa de `8 MB` la minutul `42:52` înainte de a livra `32 Mbps` (`47.7 MB` în `12s`). Bucla `while (initBuf.length < 1536)` din `VodNativeHlsPlayer.tsx` bloca pe `readChunkWithTimeout(8000)` și omora torentul sănătos fix la `8.0s`, aruncând TV-ul LG pe un HLS 720p cu `fragLoadError`.
+  - [vodSeekHelpers.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/utils/vodSeekHelpers.ts) & [VodNativeHlsPlayer.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/components/tv/VodNativeHlsPlayer.tsx):
+    - Adăugat `extractAvcCodecHexFromMp4Init`: iese imediat (`0ms`) din citirea init-ului de îndată ce `avcC` e găsit în `1252 bytes`, fără a mai bloca cu timeout de `8s`.
+    - Aliniat timeout-urile MSE la pornire/seek la rece (`24s` header/init, `28s` primul cadru video) astfel încât torenții mari de `15–25 GB` cu piese de `8 MB` să pornească curat (torenții morți cu 0 peers pică în continuare la `12s` din watchdog-ul serverului).
+    - Setat `receivedFirstChunk = true` doar după sosirea cadrelor reale (`> 4 KB`), nu doar pe header-ul `empty_moov`.
+  - [vodSeekAndEpisodeNav.test.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/tests/vodSeekAndEpisodeNav.test.ts): test unitar pentru `extractAvcCodecHexFromMp4Init`.
+- **De ce:** Filmul `The Odyssey` (și orice torent FileList mare reluat de la mijloc pe LG TV) nu pornea pe QNAP imediat după reboot.
+- **Fișiere:** `src/utils/vodSeekHelpers.ts`, `src/components/tv/VodNativeHlsPlayer.tsx`, `tests/vodSeekAndEpisodeNav.test.ts`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-15 15:05 — **Corecție completă fiabilitate VOD / Redare / Kinozal / Remote (eliminare încurcături de conținut, blocaje la pornire și desincronizări Remote)** (`SmartTvLampaViewCore.tsx`, `VodNativeHlsPlayer.tsx`, `IedemMediatekaSection.tsx`, `iedemVodService.ts`, `FilmioRemoteView.tsx`, `useFilmioRemoteReceiver.ts`, `remoteControlProtocol.ts`, `vodSeekHelpers.ts`, `vodSeekAndEpisodeNav.test.ts`)
+- **Autor:** Antigravity
+- **Ce:**
+  - **Eliminare încurcături de conținut (Group A):**
+    - [SmartTvLampaViewCore.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/SmartTvLampaViewCore.tsx): adăugat `activeVodItem` în dependențele `handleOpenVod` (evită păstrarea `detailedMeta` și a sezoanelor vechi la schimbarea serialului); adăugat secvență + verificare strictă item/sezon/episod în `handleSelectFileListTorrent` (blochează răspunsurile întârziate chiar și după resetarea selecției); validat rezultatele Cinemeta prin `isCinemetaTitleMatch` și păstrat `id` original la merge `...d.meta`; în îmbogățirea Kinopoisk pentru iEdem, omis `search-by-keyword` când `kpId` există deja și eliminat fallback-urile care amestecau filme cu seriale.
+    - [IedemMediatekaSection.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/components/tv/IedemMediatekaSection.tsx): verificat `type`/`kpId`/`year` pe matching-ul bannerului hero, eliminat forțarea `S1:E1` la deschiderea serialelor (păstrează poziția de reluare salvată) și adăugat secvență anti-race la schimbarea rapidă a categoriilor.
+    - [iedemVodService.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/services/iedemVodService.ts): înlocuit posterul greșit de la `Звёзды в Африке` (`4761950.jpg`) cu posterul oficial al emisiunii `Звёзды в джунглях`.
+    - [FilmioRemoteView.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/FilmioRemoteView.tsx) & [remoteControlProtocol.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/utils/remoteControlProtocol.ts): transmis `kpId`, `iedemFid`, `country` și `nameOriginal` în telemetria VOD și în modalul de detalii + restrâns potrivirea pe nume la același `type` (`movie`/`series`).
+  - **Eliminare blocaje la pornire și failover silențios (Group B):**
+    - [VodNativeHlsPlayer.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/components/tv/VodNativeHlsPlayer.tsx): reparat eroarea fatală `hls.js` pe manifest gol (`hls.loadSource` max 1 dată apoi failover real); strâns `playlistLoadPolicy` (`10s/15s`, 2 retry-uri); adăugat timeout `16s` pe header-ul `fetch` MSE FileList + tratat toate erorile de rețea/reset și eșecurile `appendBuffer` cu failover real; tratat eroarea fatală DASH fără `hlsUrl`; reparat watchdog-ul în faza `loading` (eliminat ieșirea falsă pe `remainingTimeSec <= 35` și adăugat gardă anti-blocaj de `22s`); înlocuit regex-urile corupte de query params cu `replaceUrlQueryParams`; sincronizat `streamOffsetRef` la downgrade 4K→1080p și curățat timerul de retry Safari.
+    - [SmartTvLampaViewCore.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/SmartTvLampaViewCore.tsx): afișat ecran explicit de eroare cu **Reîncearcă / Înapoi** când ambele surse termină fără stream (fără spinner infinit); adăugat `.finally()` pe rezolvarea directă iEdem; curățat `lastPlaybackTimeRef` la schimbarea episodului și protejat timestamp-ul de failover prin `resolveSameEpisodePlaybackCurSec`; reparat `isPlayableNativeVodRef` în efectul de heartbeat/salvare progres la autoplay; actualizat dependențele `handleStartVodPlayback` și `flushPlaybackOnCloseRef` în `handleHeaderCatalogBack`.
+  - **Remote & Navigare (Group C):**
+    - [useFilmioRemoteReceiver.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/hooks/useFilmioRemoteReceiver.ts): permis ID-uri negative Kinozal/Torrentio (`torrentId !== 0`).
+    - [SmartTvLampaViewCore.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/SmartTvLampaViewCore.tsx): permis `startSec === 0` din Remote („Redă de la început”) și adăugat `isDownloadModalOpen` în dependențele `onPopState` & `onKeyDown` (Back închide modalul de descărcare).
+    - [FilmioRemoteView.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/FilmioRemoteView.tsx): ignorat automat EPG-ul expirat (`epgEnd <= Date.now()`) prin `resolveEffectiveLiveTvEpg`.
+  - **Teste:** adăugat 4 suite noi în [vodSeekAndEpisodeNav.test.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/tests/vodSeekAndEpisodeNav.test.ts) pentru `replaceUrlQueryParams`, `isCinemetaTitleMatch`, `resolveSameEpisodePlaybackCurSec` și `resolveEffectiveLiveTvEpg`.
+- **De ce:** Audit complet de fiabilitate cerut de utilizator pentru a elimina încurcăturile de conținut, pornirile blocate și desincronizările pe TV și Remote.
+- **Fișiere:** `src/utils/vodSeekHelpers.ts`, `src/utils/remoteControlProtocol.ts`, `src/services/iedemVodService.ts`, `src/hooks/useFilmioRemoteReceiver.ts`, `src/components/tv/IedemMediatekaSection.tsx`, `src/components/tv/VodNativeHlsPlayer.tsx`, `src/views/FilmioRemoteView.tsx`, `src/views/SmartTvLampaViewCore.tsx`, `tests/vodSeekAndEpisodeNav.test.ts`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-15 14:46 — **Eliminare salt layout (CLS 0px) pe bannerul Kinozal / Emisiuni RU (`IedemMediatekaSection.tsx`)**
+- **Autor:** Antigravity
+- **Ce:**
+  - [IedemMediatekaSection.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/components/tv/IedemMediatekaSection.tsx):
+    - Blocat bannerul hero la înălțime fixă absolută (`height: 360px`, `minHeight: 360px`, `maxHeight: 360px`, `contain: layout paint`, `overflowAnchor: none` — identic cu `HomeHeroBillboard.tsx`), plus slot fix pentru titlu/logo (`h-14 sm:h-20`) și sinopsis (`h-10 sm:h-11`), astfel încât rândurile de filme de dedesubt să nu se mai miște nici cu 1px de la un film la altul.
+    - Fallback automat la titlul `<h2>` dacă `logoUrl` eșuează la încărcare + pauză auto-rotire când utilizatorul a derulat în jos, are hover sau focus în banner (`12s`).
+- **De ce:** Raportul utilizatorului: în pagina Kinozal bannerul își schimba dimensiunea de la un film la altul și muta toate rândurile de dedesubt.
+- **Fișiere:** `src/components/tv/IedemMediatekaSection.tsx`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-15 14:35 — **Accelerare masivă pornire „Кстати” / VK Video pe QNAP & LG TV (~60s → ~2–3s): `/api/vod-stream` nativ pe QNAP, cache RAM `moov` 4 MB (`0.5ms`), slice-uri optime `256 KB × 12` (~18.5 Mbps), limitare anti-tarpit 14 socket-uri VK și amânare scraping torenți inutil** (`tv-proxy.mjs`, `vod-stream.mjs`, `stream-server.ts`, `SmartTvLampaViewCore.tsx`, `tvProxyAccelerator.test.ts`)
+- **Autor:** Antigravity
+- **Ce:**
+  - **Cauze rădăcină măsurate live pe QNAP (`Кстати #93`, `828 MB` MP4 cu atom `moov` de `3.65 MB`, reluare la `40:39`):**
+    1. `tv-proxy.mjs` trimitea toate cererile Range explicite `<= 512 KB` (ex. sondajele secvențiale `MultiBufferDataSource` ale LG TV pentru `moov` de `3.65 MB`) pe **o singură conexiune neaccelerată de `1.28 Mbps`** (`3.3s` per `512 KB` × ~10 cereri = `33s+`).
+    2. `sliceBytes` de `512 KB` bloca livrarea în ordine cu `2.65–5.07s` per slice (`9.49 Mbps`), iar `maxSockets: 64` pe suprapunerea `Range: 0-` + `Range: 500MB-` depășea pragul anti-flood VK (`24+` socket-uri → tarpit la `7.99 Mbps`), plus timeout de `15s` per slice blocat.
+    3. `/api/vod-stream` de pe QNAP făcea round-trip la Netlify AWS (`srcIp=3.142.152.185`), forțând QNAP să re-semneze `al_video.php` a doua oară + `HEAD`, iar `SmartTvLampaViewCore.tsx` pornea în paralel un scrape Kinozal/FileList/Torrentio de `6s` chiar pentru emisiunile VK curated (`Кстати`).
+  - [tv-proxy.mjs](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/netlify/functions/tv-proxy.mjs):
+    - Agent HTTPS dedicat `vkCdnHttpsAgent` (`maxSockets: 14, maxFreeSockets: 12`) — menține VK în zona optimă măsurată **`18.45 Mbps`** fără a declanșa vreodată tarpit-ul la 24+ conexiuni.
+    - `sliceBytes: 256 * 1024` pe QNAP (`18.45 Mbps`, `0.35–1.36s` per slice față de `2.65–5.07s` la `512 KB`), prag single-fetch redus de la `512 KB` la **`64 KB`** (toate Range-urile `> 64 KB` sunt accelerate paralel), timeout progresiv pe slice **`5.5s / 8s / 13s`** (în loc de `15s`), probă zero-`HEAD` (`GET Range: 0-65535`) și cache RAM `moov` pe QNAP (`vkHeadBufferCache`, max 2 intrări × `4 MB` = `8 MB` RAM, TTL 5 min, `0` RAM pe Netlify) care servește întregul atom `moov` de `3.65 MB` în ~20ms fără a lansa conexiuni inutile după `4 MB` când TV-ul sare la `#t=2439`.
+  - [vod-stream.mjs](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/netlify/functions/vod-stream.mjs) & [stream-server.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/server/stream-server.ts):
+    - `/api/vod-stream` rulează acum **nativ direct pe QNAP** (`0ms` Netlify, `vkPlaylistCache` cald permanent în RAM, o singură semnare VK pe IP-ul rezidențial cu flag `&lns=1` + pre-warm instant în fundal al primilor `4 MB` `moov` imediat ce se rezolvă episodul!).
+  - [SmartTvLampaViewCore.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/SmartTvLampaViewCore.tsx): pentru emisiunile rusești VK (`isRuTvShow`), amână cu `2.5s` și sare complet peste scrape-ul Kinozal/FileList/Torrentio de `6s` dacă VK Direct a răspuns deja.
+  - [tvProxyAccelerator.test.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/tests/tvProxyAccelerator.test.ts): actualizat testul pentru configurația optimă `256 KB × 12` pe QNAP.
+- **De ce:** Raportul utilizatorului: episodul **Кстати** a durat ~1 minut să pornească pe LG TV.
+- **Fișiere:** `netlify/functions/tv-proxy.mjs`, `netlify/functions/vod-stream.mjs`, `server/stream-server.ts`, `src/views/SmartTvLampaViewCore.tsx`, `tests/tvProxyAccelerator.test.ts`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-15 13:52 — **Scurtătură globală „3× Back → Acasă direct” de oriunde din aplicație (Live TV + OSD, VOD, Klubnichka, Radio, Muzică, modal-uri, telecomandă LG/Samsung/telefon)** (`vodSeekHelpers.ts`, `SmartTvLampaViewCore.tsx`, `TvPlayerModal.tsx`, `vodSeekAndEpisodeNav.test.ts`)
+- **Autor:** Antigravity
+- **Ce:**
+  - [vodSeekHelpers.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/utils/vodSeekHelpers.ts): adăugat `evaluateTripleBackToHome()` (3 apăsări autentice de Back în fereastra de `1800ms`, cu filtru anti-bounce `110ms` ca dubla declanșare hardware `keydown(461)` + `popstate` de pe LG webOS să nu fie numărată de 2 ori și resetare după declanșare).
+  - [SmartTvLampaViewCore.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/SmartTvLampaViewCore.tsx):
+    - Listener în faza de captură (`window.addEventListener('keydown', ..., true)`) + integrare în `popstate`, astfel încât **3× Back rapid** să funcționeze inclusiv din interiorul OSD-ului OK TV / Grupuri / Arhivă / VOD / Klubnichka / modal-uri (fără a afecta ștergerea textului cu `Backspace` în câmpuri `<input>` și respectând 100% blocarea PIN `isPinLockRequired`).
+    - `goDirectlyHomeRef` salvează progresul VOD curent, oprește Live TV, închide toate overlay-urile/drawer-ele/tastaturile/Klubnichka și duce direct pe ecranul **Acasă** (`top: 0`).
+    - Redus debounce-ul anti-bounce de la `320ms` (`250ms` în [TvPlayerModal.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/components/tv/TvPlayerModal.tsx)) la `140ms` ca apăsările rapide consecutive să nu fie pierdute.
+  - [vodSeekAndEpisodeNav.test.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/tests/vodSeekAndEpisodeNav.test.ts): test unitar TDD pentru 3× Back rapid, filtrare bounce `keydown+popstate` și navigare normală lentă pas-cu-pas.
+- **De ce:** Cerința utilizatorului: „când dau de 3 ori Back să meargă direct Acasă”.
+- **Fișiere:** `src/utils/vodSeekHelpers.ts`, `src/views/SmartTvLampaViewCore.tsx`, `src/components/tv/TvPlayerModal.tsx`, `tests/vodSeekAndEpisodeNav.test.ts`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-15 13:45 — **OSD OK (15 canale) redimensionat la fereastră flotantă adevărată (`76vw / 1380px × 82vh / 860px`) peste video-ul TV live** (`TvPlayerModal.tsx`, `TvOsdChannelList.tsx`)
+- **Autor:** Antigravity
+- **Ce:**
+  - [TvPlayerModal.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/components/tv/TvPlayerModal.tsx): redus `data-tv-osd-overlay-box` de la aproape full-screen (`96vw / 1860px × 94vh / 1030px`) la **fereastră flotantă echilibrată (`76vw / max 1380px × 82vh / max 860px`, ~57% din suprafața ecranului 1080p cu margini generoase pe toate cele 4 laturi)** și fundalul overlay-ului mai transparent (`rgba(0,0,0,0.22)`), astfel încât canalul live să rămână vizibil în jurul ferestrei.
+  - [TvOsdChannelList.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/components/tv/TvOsdChannelList.tsx): recalibrat proporțiile interioare (rânduri `44–49px` pe 1080p / `31–35px` pe 720p, panou EPG dreapta compact `30%`, `370–420px`) astfel încât toate cele 15 canale, bara de progres mare (`138×12px` / `104×10px`), `Urmează:` aliniat dreapta sub minute și panoul `ACUM / URMEAZĂ` să încapă fără scroll în fereastra flotantă.
+- **De ce:** Raportul utilizatorului: varianta anterioară (`96vw × 94vh`) acoperea aproape tot ecranul ca o pagină în loc să fie o fereastră flotantă peste video.
+- **Fișiere:** `src/components/tv/TvPlayerModal.tsx`, `src/components/tv/TvOsdChannelList.tsx`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-15 13:40 — **OSD OK (15 canale): „Urmează” aliniat spre dreapta fix sub minute + bară de progres mult mai mare și mai clară** (`TvOsdChannelList.tsx`)
+- **Autor:** Antigravity
+- **Ce:**
+  - [TvOsdChannelList.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/components/tv/TvOsdChannelList.tsx):
+    - Mutat textul **`Urmează: <emisiune>`** din centrul rândului în coloana din dreapta, **aliniat spre dreapta (`alignItems: 'flex-end'`, `textAlign: 'right'`) exact sub `+Xm` și bara de progres** (pe ambele rezoluții TV `1920×1080` și `1280×720`), lăsând emisiunea curentă curată în stânga.
+    - Mărit substanțial și clarificat contrastul barei de progres pe fiecare rând: **`148×14px`** pe `1080p` (de la `56×10px`, +164% lățime) și **`112×11px`** pe `720p` (de la `44×8px`), cu fundal închis contrastant, contur vizibil `1.5px` și umplere luminoasă cyan/alb (`#22d3ee` / `#ffffff`); mărită și bara de progres din panoul `ACUM` dreapta la **`15px` / `11px`**.
+- **De ce:** Cerința utilizatorului: „ce urmează să fie aliniat spre dreapta sub minute și bara de progres, care și ea trebuie făcută mai mare — este mult prea mică și nu prea clară”.
+- **Fișiere:** `src/components/tv/TvOsdChannelList.tsx`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-15 13:34 — **OSD OK (lista de 15 canale pe LG TV) extins pe aproape tot ecranul (`96vw × 94vh` / `1860×1030`), fonturi mari TV pe 1080p și 720p + panou dreapta EPG dedicat „ACUM” & „URMEAZĂ (în X min)”** (`TvPlayerModal.tsx`, `TvOsdChannelList.tsx`)
+- **Autor:** Antigravity
+- **Ce:**
+  - [TvPlayerModal.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/components/tv/TvPlayerModal.tsx): extins containerul `data-tv-osd-overlay-box` de la `90vw / 1160px × 90vh / 940px` la **`96vw / 1860px × 94vh / 1030px`** astfel încât fereastra OSD OK cu 15 canale să umple curat ecranul LG Smart TV (atât pe `1920×1080`, cât și pe `1280×720`).
+  - [TvOsdChannelList.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/components/tv/TvOsdChannelList.tsx):
+    - **Layout TV în 2 coloane (`>= 1024px` în `isOverlayMode`)**:
+      - **Stânga (~63%) — Lista de 15 canale mari**: fonturi explicite în `px` (fără `clamp()` și fără dependență de flexbox `gap`, 100% compatibil LG webOS Chromium): pe `1080p` nume canal **`24px`**, număr **`23px`**, logo **`50×34px`**, emisiune curentă **`18px`**, indicator inline **`• Urm: <următoarea emisiune>` (`16px`, amber)** și `+Xm` **`19px`**; pe `720p` nume canal **`21px`**, emisiune **`18px`**, număr **`19px`**, toate cele 15 rânduri încadrându-se fără tăiere și fără scroll.
+      - **Dreapta (~37%) — Panou EPG live mare (`data-tv-osd-epg-preview`)** pentru canalul evidențiat din telecomandă: logo mare (`70×48px`), nume canal (`30px` / `22px`), card **`ACUM`** (`29px` / `21px`, interval orar, **`încă X min`**, bară progres groasă, descriere), card **`URMEAZĂ`** evidențiat amber (`27px` / `20px`, interval orar, **`în X min`** la `24px` / `18px`, descriere) și lista **`Mai târziu`** (următoarele 2 emisiuni cu ore și `în X min`).
+    - Pe ecrane înguste (`< 1024px`) afișează linia `Urmează: <titlu> (în X min)` direct pe rândul selectat; reparată și iconița `<X />` din butonul de închidere al header-ului OSD.
+- **De ce:** Raportul utilizatorului: pe OSD la apăsarea OK (lista de 15 canale) fereastra rămăsese la fel de mică și nu se vedea emisiunea următoare.
+- **Fișiere:** `src/components/tv/TvPlayerModal.tsx`, `src/components/tv/TvOsdChannelList.tsx`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-15 13:26 — **OSD Live TV pe LG cu fonturi mari de 10-foot TV (`36–42px`), afișare clară „Urmează: <emisiune>” + numărătoare „în X min” și fonturi mărite pe lista OK** (`TvPlayerModal.tsx`, `TvOsdChannelList.tsx`)
+- **Autor:** Antigravity
+- **Ce:**
+  - [TvPlayerModal.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/components/tv/TvPlayerModal.tsx):
+    - Mărit fonturile bannerului OSD de jos pentru vizionare de pe canapea pe LG TV `1920×1080` (compatibil și cu LG webOS Chromium 68, fără `clamp()`): număr canal `42px`, nume canal `38px`, emisiune curentă `36px`, ore `28px`, ora ceas `38px`, logo `50px`, bară progres `h-3`, rezoluție `22px`.
+    - Pe rândul 1 afișat clar **`încă X min`** (sau `1h Xm`), iar pe rândul 2 afișat clar **`Urmează: <titlu>`** (`28px`) și numărătoarea reală până la start **`în X min`** (`25px`, amber — în loc de durata emisiunii următoare), plus afișarea rândului „Urmează” și pe mobil.
+  - [TvOsdChannelList.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/components/tv/TvOsdChannelList.tsx): mărit fonturile în lista OK de 15 canale (`19px` nume canal, `15px` EPG live, `16px` număr canal, `15px` minute rămase).
+- **De ce:** Cerința utilizatorului: pe OSD pe TV să se vadă clar și următoarea emisiune cu în cât timp începe, cu font mai mare ușor de citit de pe TV.
+- **Fișiere:** `src/components/tv/TvPlayerModal.tsx`, `src/components/tv/TvOsdChannelList.tsx`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-15 13:20 — **Accelerare masivă schimbare canale Live TV (~3–5s → ~0.6–1.2s, nivel Smart IPTV pe LG): eliminare apel `tv-epg-archive` la fiecare zap, streaming `.ts` zero-`HEAD` cu pre-warm instant în RAM pe QNAP și `hls.js progressive: true`** (`tv-proxy.mjs`, `TvPlayerModal.tsx`, `tvProxyAccelerator.test.ts`)
+- **Autor:** Antigravity
+- **Ce:**
+  - **Cauze rădăcină măsurate live pe QNAP (`rossteleccom.net` segmente de 10s, `2.58 MB`):**
+    1. `TvPlayerModal.tsx` chema `fetchChannelEpgArchive(currentTvChannel)` la **fiecare schimbare de canal**, bombardând CPU-ul Celeron al QNAP-ului și pool-ul de conexiuni HTTP al TV-ului chiar când tab-ul de Arhivă nu era deschis.
+    2. `tv-proxy.mjs` trimitea un `HEAD` blocant (`+175 ms`) înainte de fiecare segment `.ts` nou (cache miss mereu pe live), ridicând TTFB la `369 ms`.
+    3. `hls.js` rula fără `progressive: true` (aștepta 100% din cei `2.58 MB` înainte să trimită 1 byte la decodorul hardware!), aștepta `MEDIA_ATTACHED` înainte de `hls.loadSource()`, folosea `liveSyncDurationCount: 3` (30s în spate pe segmente de 10s) și suprapunea 2 overlay-uri de loading cu `backdrop-blur`.
+  - [tv-proxy.mjs](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/netlify/functions/tv-proxy.mjs):
+    - Cale rapidă zero-`HEAD` pentru segmente live `.ts`/`.m4s`/`.aac`: trimite direct `GET Range: bytes=0-196607` (192 KB inițial cu primul keyframe IDR + `totalBytes` din `Content-Range`), emite imediat cei 192 KB către `hls.js` și descarcă restul în paralel.
+    - Pre-warm în RAM exclusiv pe QNAP (`!IS_SERVERLESS_RUNTIME`, max 4 intrări / `768 KB`, TTL 12s, `0` cost Netlify): imediat ce QNAP rescrie `.m3u8` live iEdem, pornește în fundal descărcarea primilor 192 KB ai `segs[len - 2]` (`pickLivePrewarmSegmentUrl`), astfel încât cererea `.ts` a TV-ului de peste 40 ms primește TTFB de câțiva milisecunde!
+  - [TvPlayerModal.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/components/tv/TvPlayerModal.tsx):
+    - `fetchChannelEpgArchive` rulează doar când tab-ul `archive` este deschis sau rulează o emisiune din arhivă.
+    - `hls.js` optimizat pentru zap instant: `progressive: true`, `liveSyncDurationCount: 1.5`, `liveMaxLatencyDurationCount: 5`, `maxBufferLength: 20`, `hls.loadSource()` lansat în paralel cu `hls.attachMedia()`, `safeAutoPlay()` la `FRAG_PARSING_DATA`, `onCanPlay` → `playing`.
+    - Bannerul OSD de jos apare instant la schimbarea canalului (ca în Smart IPTV) și eliminat overlay-ul duplicat `backdrop-blur` `Loader2`.
+  - [tvProxyAccelerator.test.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/tests/tvProxyAccelerator.test.ts): test unitar TDD pentru `pickLivePrewarmSegmentUrl`.
+- **De ce:** Raportul utilizatorului: pe LG TV schimbarea canalelor live dura 3–5+ secunde față de ~1s în aplicația Smart IPTV cu același abonament iEdem.
+- **Fișiere:** `netlify/functions/tv-proxy.mjs`, `src/components/tv/TvPlayerModal.tsx`, `tests/tvProxyAccelerator.test.ts`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-15 13:09 — **LG Smart TV Live TV OSD mărit & ridicat mai sus + listă canale OK la 15 canale/pagină, schimbare pagină Stânga/Dreapta și reparare bug canal #1 ascuns sub bara de sus** (`TvPlayerModal.tsx`, `TvOsdChannelList.tsx`, `vodSeekHelpers.ts`, `vodSeekAndEpisodeNav.test.ts`)
+- **Autor:** Antigravity
+- **Ce:**
+  - [TvPlayerModal.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/components/tv/TvPlayerModal.tsx):
+    - Mărit bannerul OSD de jos pe LG TV / desktop (`padding: 26px 36px`, bară progres `h-2.5`, cifră canal `34px`, nume canal `30px`, titlu EPG curent `27px`, oră `28px`, logo `42px`, stea favorit `★`) și ridicat mai sus (`bottom: 56px`, `left/right: 36px`).
+    - Extins containerul ferestrei de canale OK (`maxHeight: 940px`, `height: 90vh`, `maxWidth: 1160px`) ca să încapă toate cele 15 canale complet vizibile.
+  - [TvOsdChannelList.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/components/tv/TvOsdChannelList.tsx) + [vodSeekHelpers.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/utils/vodSeekHelpers.ts):
+    - Schimbat `pageSize` din `10` în `15` (`TV_OSD_PAGE_SIZE = 15`) cu paginare reală `15 canale/pagină` în modul overlay OK (`1–15`, `16–30`, etc.) auto-scalată pe toată înălțimea ecranului (2 linii pe 1080p, 1 linie compactă pe 720p).
+    - Săgețile Stânga/Dreapta (inclusiv `keyCode 37/39` și `Left/Right` pentru telecomanda LG webOS) schimbă pagina curat cu `computeTvOsdPageJump` aterizând pe primul canal al paginii noi.
+    - **Cauză rădăcină reparată pentru canalul #1 ascuns sub OSD-ul de sus la retur pe pagina 1:** `listContainerRef` nu avea `position: 'relative'` (în timp ce `osdRootRef` avea), deci `btn.offsetTop` pentru canalul #1 includea înălțimea header-ului (`~67px`), făcând `scrollTop = btnTop - 6` să ascundă prima înregistrare exact sub bara de sus! Adăugat `position: 'relative'` pe toate listele scrollabile + `scrollTop = 0` garantat la pagina 1 / modul overlay.
+  - [vodSeekAndEpisodeNav.test.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/tests/vodSeekAndEpisodeNav.test.ts): test unitar TDD pentru paginarea de 15 canale și săritura Stânga/Dreapta.
+- **De ce:** Cerința utilizatorului pentru TV Online pe LG Smart TV: OSD mai mare și mai sus, 15 canale pe pagină în lista OK cu navigare Stânga/Dreapta între pagini și fix pentru prima intrare de canal ascunsă sub bara OSD de sus.
+- **Fișiere:** `src/components/tv/TvPlayerModal.tsx`, `src/components/tv/TvOsdChannelList.tsx`, `src/utils/vodSeekHelpers.ts`, `tests/vodSeekAndEpisodeNav.test.ts`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-15 11:03 — **Eliminat definitiv ecranul promo „CINERAMA.UZ/TV (30 kun - 900 UZS)” apărut după 1–2 ore de Live TV + reconectare curată pe fluxul plătit iEdem** (`TvPlayerModal.tsx`, `tvApi.ts`, `tv-proxy.mjs`, `public/msx/tv.json`, `tvProxyAccelerator.test.ts`)
+- **Autor:** Antigravity
+- **Ce:**
+  - **Cauză rădăcină dovedită live (`curl -I https://stream3.cinerama.uz/1214/mono.m3u8` → `HTTP 302 → https://stream8.cinerama.uz/blocked/index.m3u8`):** după 1–2 ore de Live TV pe `Первый канал HD orig` (flux plătit iEdem `rossteleccom.net`), la o scurtă rotație de sesiune IPTV (`frozenCycles >= 6`), `TvPlayerModal.tsx` abandona imediat stream-ul plătit iEdem și sărea pe backup-ul gratuit `cinerama.uz`, care servește o buclă video infinită de reclamă „CINERAMA.UZ/TV” (din care `hls.js` nu mai ieșea niciodată fără restart).
+  - [TvPlayerModal.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/components/tv/TvPlayerModal.tsx): eliminate toate URL-urile `cinerama.uz`; canalele plătite iEdem (`rossteleccom.net`) nu mai primesc backup-uri terțe gratuite din `KNOWN_CHANNEL_BACKUPS`; adăugată resetare automată a contoarelor după ~35s de redare sănătoasă + până la 2 reconectări curate (`loadSource` + `startLoad`) pe fluxul plătit curent înainte de orice failover.
+  - [tvApi.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/services/tvApi.ts) + [public/msx/tv.json](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/public/msx/tv.json): adăugat `cinerama.uz` și `/blocked/index.m3u8` în `DEAD_OR_PLACEHOLDER_PATTERNS` și eliminate toate cele 9 intrări `cinerama.uz` din listele curate.
+  - [tv-proxy.mjs](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/netlify/functions/tv-proxy.mjs): protecție `isBlockedUpstreamSlateUrl` → respinge cu `HTTP 410 Gone` orice redirect upstream care aterizează pe `cinerama.uz/blocked/` / `/blocked/index.m3u8` / `nosignal*.antenaplay.ro`, plus test unitar TDD în [tvProxyAccelerator.test.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/tests/tvProxyAccelerator.test.ts).
+- **De ce:** Raportul utilizatorului cu poză de pe LG TV: după 1–2 ore de Live TV apărea banner-ul „CINERAMA — 30 kun - 900 UZS — CINERAMA.UZ/TV” și nu dispărea decât cu restart.
+- **Fișiere:** `src/components/tv/TvPlayerModal.tsx`, `src/services/tvApi.ts`, `netlify/functions/tv-proxy.mjs`, `public/msx/tv.json`, `tests/tvProxyAccelerator.test.ts`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-15 10:50 — **Protecție multi-user consum Netlify (Varianta B: 0 MB video/EPG pe Netlify prin tunelul QNAP cu fallback automat + anti-hotlink `tv-proxy` + `-99%` răspuns `POST /api/tv-progress`)** (`deviceContinuityService.ts`, `vodStreamClient.ts`, `SmartTvLampaViewCore.tsx`, `smartTvLampaHelpers.ts`, `FilmioRemoteView.tsx`, `MediatecaView.tsx`, `epgService.ts`, `tvApi.ts`, `klubnichkaService.ts`, `iedemVodService.ts`, `tv-proxy.mjs`, `tv-sync.mjs`, `tvProxyAccelerator.test.ts`)
+- **Autor:** Antigravity
+- **Ce:**
+  - [deviceContinuityService.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/services/deviceContinuityService.ts): adăugate `buildPreferredHomeProxyUrl` și `fetchWithPreferredHomeProxy` (încearcă mai întâi tunelul QNAP când bridge-ul e online → `0 MB` Netlify, cu fallback automat o singură dată pe ruta relativă Netlify dacă QNAP e offline — fără bucle).
+  - [vodStreamClient.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/services/vodStreamClient.ts): reparat bug-ul prin care `bridgeOrigin` devenea gol după răspunsul `501` al QNAP pe `/api/vod-stream` — acum `rewriteVodStreamUrlsForBridge` rescrie toate URL-urile video `/api/tv-proxy` din `hlsUrl`/`proxyHlsUrl`/`backupHlsUrls`/`vkQualities` spre tunelul QNAP, păstrând URL-ul relativ în `fallbackHlsUrl` ca rezervă Netlify.
+  - [SmartTvLampaViewCore.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/SmartTvLampaViewCore.tsx), [epgService.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/services/epgService.ts), [tvApi.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/services/tvApi.ts), [klubnichkaService.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/services/klubnichkaService.ts), [iedemVodService.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/services/iedemVodService.ts), [MediatecaView.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/MediatecaView.tsx): rutate automat fluxurile iEdem VIP, EPG/Archive, M3U, Klubnichka și catalog iEdem prin tunelul QNAP când e activ (cu fallback automat Netlify). În `epgService.ts` adăugat și cooldown 60s pe răspunsuri `!res.ok`.
+  - [tv-proxy.mjs](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/netlify/functions/tv-proxy.mjs): adăugat `isAllowedProxyCaller` (anti-hotlink `403` pe `Origin`/`Referer` străine, `Sec-Fetch-Site: cross-site` neautorizat și boți scraper pe host-urile publice Netlify, păstrând 100% compatibilitate cu `Referrer-Policy: no-referrer` pe `filmio.my`, QNAP LAN/Tunnel, LG webOS și Apple AVPlayer).
+  - [tv-sync.mjs](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/netlify/functions/tv-sync.mjs) + [smartTvLampaHelpers.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/smartTvLampaHelpers.ts) + [FilmioRemoteView.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/FilmioRemoteView.tsx) + [SmartTvLampaViewCore.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/SmartTvLampaViewCore.tsx): suport `?ack=1` pe `POST /api/tv-progress` (`{"ok":true}` 11 bytes în loc de 21 KB JSON la fiecare salvare, 100% retro-compatibil fără `ack=1`) și interval cloud playback mărit de la `25–30s` la `75s` (păstrând salvarea instantă la start/pauză/stop/schimbare episod/închidere).
+  - [tvProxyAccelerator.test.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/tests/tvProxyAccelerator.test.ts): 3 suite noi TDD (anti-hotlink, slim `ack=1` + persistență, rescriere VOD bridge + fallback).
+- **De ce:** Auditul Netlify Observability (11–15 dec) a arătat că `tv-proxy` (`55 MB` în 90 cereri) și `tv-progress` (`40.5 MB` în 2.268 apeluri) sunt singurele rute care ar scala costisitor la distribuirea `filmio.my` către mai mulți utilizatori; Varianta B mută traficul greu pe tunelul QNAP (`0 MB` Netlify) păstrând rezerva Netlify intactă.
+- **Fișiere:** `src/services/deviceContinuityService.ts`, `src/services/vodStreamClient.ts`, `src/views/SmartTvLampaViewCore.tsx`, `src/views/smartTvLampaHelpers.ts`, `src/views/FilmioRemoteView.tsx`, `src/views/MediatecaView.tsx`, `src/services/epgService.ts`, `src/services/tvApi.ts`, `src/services/klubnichkaService.ts`, `src/services/iedemVodService.ts`, `netlify/functions/tv-proxy.mjs`, `netlify/functions/tv-sync.mjs`, `tests/tvProxyAccelerator.test.ts`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-15 10:25 — **Eliminat definitiv timeout-ul de 45s pe EPG RU (`epg.one/ru.xml.gz`, 221 MB) pe QNAP: parser XMLTV O(N) fără regex/`Date.parse`, cache persistent pe SSD, pre-warm automat la pornirea QNAP și blocare caching răspuns gol în client** (`_epgUtils.mjs`, `stream-server.ts`, `epgService.ts`, `epgFeeds.test.ts`)
+- **Autor:** Antigravity
+- **Ce:**
+  - [_epgUtils.mjs](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/netlify/functions/_epgUtils.mjs) + [tv-epg.mjs](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/netlify/functions/tv-epg.mjs):
+    - Eliminată scanarea `O(N²)` `buffer.indexOf('<channel ', cursor)` repetată pe fiecare din ~800.000 de `<programme>` (25.6 GB de scanări inutile care făceau QNAP Celeron J3455 să depășească timeout-ul de 45s cu `DOMException [AbortError]`).
+    - Înlocuit `Date.parse()` + regex cu `parseXmltvTimestampFast` pe aritmetică întreagă `charCodeAt` + pre-filtru pe zi `YYYYMMDD` (elimină ~80% din programele din alte zile în nanosecunde; parsare 221.5 MB XML în `796ms` CPU, curățând canalele goale și reducând payload-ul live RU cu **-65%**: de la `1.96 MB` → `~670 KB` raw / `~170 KB` gzip, păstrând 4 programe live și descrierea doar pe Now/Next max 120 caractere).
+    - Adăugat cache atomic pe disc local (`os.tmpdir()/filmio-epg-v1-*.json`, 4h SWR), protecție `.on('error')` pe stream-ul gunzip, helper `warmLiveEpgFeedsForCountries` și `Netlify-CDN-Cache-Control: public, s-maxage=1200, stale-while-revalidate=2400` pe `/api/tv-epg`.
+  - [stream-server.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/server/stream-server.ts): pre-încărcare automată în fundal `RU` + `RO` exclusiv pe QNAP NAS (0 invocări Netlify!) la 2s după pornire și reîmprospătare la 25 min, astfel încât `/api/tv-epg` răspunde în `<5 ms` chiar imediat după restart QNAP.
+  - [epgService.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/services/epgService.ts): cache `sessionStorage` 20 min (zero cereri la refresh / navigare), TTL memorie 20 min și cooldown anti-loop 60s pe eșecuri (nu mai blochează 10 min la gol și nici nu lovește Netlify repetat).
+  - [epgFeeds.test.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/tests/epgFeeds.test.ts): adăugat test unitar TDD pentru `parseXmltvTimestampFast` și curățarea canalelor fără programe.
+- **De ce:** Raportul utilizatorului după deschiderea `/remote`: EPG nu apărea deoarece la restartul QNAP din seara precedentă cache-ul EPG pornise gol, iar parserul vechi O(N²) pe 221 MB XML depășea 45s pe procesorul Celeron J3455 al QNAP-ului.
+- **Fișiere:** `netlify/functions/_epgUtils.mjs`, `server/stream-server.ts`, `src/services/epgService.ts`, `tests/epgFeeds.test.ts`, `.agents/CHANGELOG.md`
+
+---
+
 ### 2026-12-14 21:38 — **Reparat încărcarea lentă și înghețarea la fiecare 10 secunde pe QNAP / LG Smart TV (VA-API VDENC `low_power=1 -bf 0` de la `0.84x` → `1.5x–3.0x` realtime, selecție default 1080p H.264 zero-CPU pe Smart TV și failover automat la rebuffer-storm pe torrente lente)** (`transcodePlanner.ts`, `filelistServer.ts`, `fastTorrentEngine.cjs`, `vodSourceResolver.ts`, `vodSeekHelpers.ts`, `VodNativeHlsPlayer.tsx`)
 - **Autor:** Antigravity
 - **Ce:**

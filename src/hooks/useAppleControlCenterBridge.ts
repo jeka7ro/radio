@@ -3,6 +3,7 @@ import {
   buildAppleMediaSessionSnapshot,
   buildSilentPcmWavBytes,
   readAppleControlCenterAutoPref,
+  shouldForwardAppleMediaSessionPause,
   writeAppleControlCenterAutoPref,
 } from '../utils/appleControlCenterHelpers';
 import type {
@@ -81,6 +82,16 @@ export function useAppleControlCenterBridge({
   const wasInterruptedExternallyRef = useRef<boolean>(false);
   const internalPauseGuardRef = useRef<boolean>(false);
   const lastPositionPushAtRef = useRef<number>(0);
+  const lastAudioPauseAtRef = useRef<number>(0);
+  const lastAudioInterruptionAtRef = useRef<number>(0);
+  const pendingMediaPauseTimerRef = useRef<number | null>(null);
+
+  const cancelPendingMediaPause = useCallback(() => {
+    if (pendingMediaPauseTimerRef.current !== null) {
+      window.clearTimeout(pendingMediaPauseTimerRef.current);
+      pendingMediaPauseTimerRef.current = null;
+    }
+  }, []);
 
   const snapshot = useMemo(
     () =>
@@ -132,6 +143,7 @@ export function useAppleControlCenterBridge({
 
   const stopBridge = useCallback(
     (silent = false) => {
+      cancelPendingMediaPause();
       activationInFlightRef.current = false;
       isActiveRef.current = false;
       const el = audioRef.current;
@@ -153,7 +165,7 @@ export function useAppleControlCenterBridge({
         onToastRef.current?.('Panou Control Apple oprit');
       }
     },
-    [clearMediaSessionHandlers]
+    [cancelPendingMediaPause, clearMediaSessionHandlers]
   );
 
   const registerMediaSessionHandlers = useCallback(() => {
@@ -172,11 +184,21 @@ export function useAppleControlCenterBridge({
     };
 
     safeSet('play', () => {
+      cancelPendingMediaPause();
+      const now = Date.now();
+      const msSinceInterruption =
+        lastAudioInterruptionAtRef.current > 0
+          ? now - lastAudioInterruptionAtRef.current
+          : -1;
       const el = audioRef.current;
       if (el && el.paused) {
         void el.play().catch(() => {});
       }
-      if (!snapshotRef.current.isPlaying) {
+      // Never auto-unpause a manually paused TV simply because an iPhone phone call ended
+      if (
+        !snapshotRef.current.isPlaying &&
+        !(msSinceInterruption >= 0 && msSinceInterruption < 2500)
+      ) {
         void onSendCommandRef.current('play_pause');
       }
       try {
@@ -187,14 +209,40 @@ export function useAppleControlCenterBridge({
     });
 
     safeSet('pause', () => {
-      if (snapshotRef.current.isPlaying) {
+      cancelPendingMediaPause();
+      // Coalesce 280ms so iOS AVAudioSession phone-call / Siri / app interruptions
+      // (which fire mediaSession.pause alongside el.onpause + audioSession.state='interrupted')
+      // are detected and NEVER pause the Living Room TV!
+      pendingMediaPauseTimerRef.current = window.setTimeout(() => {
+        pendingMediaPauseTimerRef.current = null;
+        const now = Date.now();
+        const el = audioRef.current;
+        const navWithAudioSession = navigator as Navigator & {
+          audioSession?: { state?: string };
+        };
+        const allowPause = shouldForwardAppleMediaSessionPause({
+          snapshotIsPlaying: snapshotRef.current.isPlaying,
+          isBridgeActive: isActiveRef.current,
+          audioElementPaused: Boolean(!el || el.paused),
+          wasInterruptedExternally: wasInterruptedExternallyRef.current,
+          audioSessionState: navWithAudioSession.audioSession?.state ?? null,
+          msSinceLastAudioPause:
+            lastAudioPauseAtRef.current > 0 ? now - lastAudioPauseAtRef.current : -1,
+          msSinceAudioInterruption:
+            lastAudioInterruptionAtRef.current > 0
+              ? now - lastAudioInterruptionAtRef.current
+              : -1,
+        });
+        if (!allowPause) {
+          return;
+        }
         void onSendCommandRef.current('play_pause');
-      }
-      try {
-        ms.playbackState = 'paused';
-      } catch {
-        // ignore
-      }
+        try {
+          ms.playbackState = 'paused';
+        } catch {
+          // ignore
+        }
+      }, 280);
     });
 
     safeSet('seekbackward', (details) => {
@@ -236,10 +284,10 @@ export function useAppleControlCenterBridge({
     });
 
     safeSet('stop', () => {
-      void onSendCommandRef.current('close_player');
+      // Never kill TV playback on iOS audio-session stop (fired during call teardown / background eviction)
       stopBridge(true);
     });
-  }, [hasMediaSessionApi, stopBridge]);
+  }, [cancelPendingMediaPause, hasMediaSessionApi, stopBridge]);
 
   const syncMetadataAndPosition = useCallback(
     (forcePosition = false) => {
@@ -372,12 +420,39 @@ export function useAppleControlCenterBridge({
 
     const onPause = () => {
       if (internalPauseGuardRef.current) return;
-      // External interruption (Spotify/YouTube/Call took audio focus on iPad/iPhone)
+      // External interruption (incoming Phone Call / FaceTime / Siri / Spotify / YouTube took iOS audio focus)
+      cancelPendingMediaPause();
+      lastAudioPauseAtRef.current = Date.now();
+      lastAudioInterruptionAtRef.current = Date.now();
       activationInFlightRef.current = false;
       isActiveRef.current = false;
       wasInterruptedExternallyRef.current = true;
       setIsActive(false);
     };
+
+    const navAudioSession = (
+      navigator as Navigator & {
+        audioSession?: EventTarget & { state?: string };
+      }
+    ).audioSession;
+    const onAudioSessionStateChange = () => {
+      const st = navAudioSession?.state;
+      if (st === 'interrupted' || st === 'inactive') {
+        cancelPendingMediaPause();
+        lastAudioInterruptionAtRef.current = Date.now();
+        wasInterruptedExternallyRef.current = true;
+        activationInFlightRef.current = false;
+        isActiveRef.current = false;
+        setIsActive(false);
+      }
+    };
+    if (navAudioSession && typeof navAudioSession.addEventListener === 'function') {
+      try {
+        navAudioSession.addEventListener('statechange', onAudioSessionStateChange);
+      } catch {
+        // ignore
+      }
+    }
 
     el.addEventListener('playing', onPlaying);
     el.addEventListener('loadedmetadata', onLoadedMetadata);
@@ -388,6 +463,14 @@ export function useAppleControlCenterBridge({
     audioRef.current = el;
 
     return () => {
+      cancelPendingMediaPause();
+      if (navAudioSession && typeof navAudioSession.removeEventListener === 'function') {
+        try {
+          navAudioSession.removeEventListener('statechange', onAudioSessionStateChange);
+        } catch {
+          // ignore
+        }
+      }
       el.removeEventListener('playing', onPlaying);
       el.removeEventListener('loadedmetadata', onLoadedMetadata);
       el.removeEventListener('timeupdate', onTimeUpdate);
@@ -412,6 +495,7 @@ export function useAppleControlCenterBridge({
     };
   }, [
     isSupported,
+    cancelPendingMediaPause,
     registerMediaSessionHandlers,
     syncMetadataAndPosition,
     clearMediaSessionHandlers,

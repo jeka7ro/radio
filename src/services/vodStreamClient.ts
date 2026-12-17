@@ -1,8 +1,10 @@
-import { buildFileListApiUrl } from '../views/smartTvLampaHelpers';
 import {
+  getFileListServerBase,
   hasLocalLoopbackBridge,
   isDirectLocalHost,
 } from './deviceContinuityService';
+import { rewriteVodStreamUrlsForBridge } from '../utils/vodSeekHelpers';
+export { rewriteVodStreamUrlsForBridge };
 
 export interface ResolvedDirectVodStream {
   ok: boolean;
@@ -81,40 +83,20 @@ export async function resolveDirectVodStreamClient(params: {
     qs.set('ru', ru);
   }
   const relativePath = `/api/vod-stream?${qs.toString()}`;
-  const urlsToTry =
-    !isLocalLan && hasLocalLoopbackBridge()
-      ? [buildFileListApiUrl(relativePath), relativePath]
-      : [relativePath];
+  // On cloud (`filmio.my`), QNAP intentionally returns 501 for `/api/vod-stream` so Netlify resolves
+  // the tiny metadata JSON, then we rewrite all heavy `/api/tv-proxy` video segment URLs to the live
+  // QNAP home bridge (0 MB Netlify video egress, with automatic Netlify fallback if QNAP goes offline).
+  const preferredBridgeOrigin =
+    !isLocalLan && hasLocalLoopbackBridge() ? getFileListServerBase() : '';
+  const urlsToTry = [relativePath];
 
   for (const url of urlsToTry) {
     try {
       const res = await fetch(url);
       if (res.ok || res.status === 404) {
         const rawData = (await res.json()) as ResolvedDirectVodStream;
-        const isAbsoluteBridge = /^https?:\/\//i.test(url);
-        const bridgeOrigin = isAbsoluteBridge ? new URL(url).origin : '';
-        const toBridgeOrigin = (u?: string) =>
-          u && bridgeOrigin && u.startsWith('/') ? `${bridgeOrigin}${u}` : u;
-        const data: ResolvedDirectVodStream = bridgeOrigin
-          ? {
-              ...rawData,
-              hlsUrl: toBridgeOrigin(rawData.hlsUrl),
-              proxyHlsUrl: toBridgeOrigin(rawData.proxyHlsUrl),
-              fallbackHlsUrl: toBridgeOrigin(rawData.fallbackHlsUrl),
-              dashUrl: toBridgeOrigin(rawData.dashUrl),
-              dashaUrl: toBridgeOrigin(rawData.dashaUrl),
-              backupHlsUrls: Array.isArray(rawData.backupHlsUrls)
-                ? rawData.backupHlsUrls
-                    .map((u) => toBridgeOrigin(u) || u)
-                    .filter(Boolean)
-                : rawData.backupHlsUrls,
-              vkQualities: Array.isArray(rawData.vkQualities)
-                ? rawData.vkQualities.map((q) => ({
-                    ...q,
-                    url: toBridgeOrigin(q.url) || q.url,
-                  }))
-                : rawData.vkQualities,
-            }
+        const data: ResolvedDirectVodStream = preferredBridgeOrigin
+          ? rewriteVodStreamUrlsForBridge(rawData, preferredBridgeOrigin)
           : rawData;
         const safeData: ResolvedDirectVodStream = {
           ...data,
@@ -131,9 +113,9 @@ export async function resolveDirectVodStreamClient(params: {
           const rawCandidate = String(safeData.rawHlsUrl || safeData.hlsUrl || '');
           const mustUseProxy =
             isLocalLan ||
-            Boolean(bridgeOrigin) ||
+            Boolean(preferredBridgeOrigin) ||
             /interkh\.com|bl\.rutube\.ru|jmeekos\.com|vidmoly|vmget\.online|vmpx\.online|vmnow\.online|vmeas\.cloud/i.test(rawCandidate) ||
-            String(safeData.hlsUrl || '').startsWith('/api/tv-proxy');
+            String(safeData.hlsUrl || '').includes('/api/tv-proxy');
           const effectiveHls =
             safeData.proxyHlsUrl && mustUseProxy
               ? safeData.proxyHlsUrl

@@ -4,6 +4,8 @@ import type { AudioZoneInfo } from '../src/server/audioZonesProtocol.ts';
 import {
   resolveRemoteActivePlaybackOwner,
   resolveRemoteAudioTransferAction,
+  isSonosHomeTheaterSoundbar,
+  resolveRemoteCardVolumeTargetZone,
 } from '../src/utils/remoteAudioZoneRouting.ts';
 
 const PHANTOM_ZONE: AudioZoneInfo = {
@@ -202,4 +204,91 @@ test('Switching back to local device stops hardware speaker and hands Radio back
     assert.equal(action.prevZoneId, PHANTOM_ZONE.id);
     assert.equal(action.station.name, 'RMC Hits');
   }
+});
+
+test('Remote card volume buttons target Sonos Arc when controlling LG TV, active Phantom/Sonos when playing audio, and null outside Home LAN or on local Mac', () => {
+  const sonosArc: AudioZoneInfo = {
+    ...PHANTOM_ZONE,
+    id: 'sonos:RINCON_48A6B808238301400',
+    uuid: 'RINCON_48A6B808238301400',
+    kind: 'sonos',
+    name: 'Living Room',
+    model: 'Sonos Arc',
+    subtitle: 'Sonos Arc + Sub + 2× Five',
+    satellites: ['Sonos Sub', 'Sonos Five', 'Sonos Five'],
+    volume: 54,
+    muted: false,
+    transportState: 'PLAYING',
+    currentTrack: undefined,
+  };
+  const sonosKitchen: AudioZoneInfo = {
+    ...sonosArc,
+    id: 'sonos:RINCON_542A1BFD37FA01400',
+    name: 'Sonos Kitchen',
+    model: 'Sonos One',
+    subtitle: 'Sonos One',
+    satellites: [],
+    volume: 12,
+    transportState: 'STOPPED',
+  };
+  const zones = [PHANTOM_ZONE, sonosArc, sonosKitchen];
+
+  assert.equal(isSonosHomeTheaterSoundbar(sonosArc), true);
+  assert.equal(isSonosHomeTheaterSoundbar(sonosKitchen), false);
+  assert.equal(isSonosHomeTheaterSoundbar(PHANTOM_ZONE), false);
+
+  // 1. Watching movie / Live TV on LG Smart TV -> routes volume directly to Sonos Arc (0–100% hardware!)
+  const tvTarget = resolveRemoteCardVolumeTargetZone({
+    isHomeAudioLan: true,
+    zones,
+    activeHardwareVolumeZone: null,
+    selectedAudioZoneId: 'local',
+    targetDeviceType: 'tv',
+    hasActiveVodOrLiveTv: true,
+  });
+  assert.equal(tvTarget?.id, sonosArc.id);
+
+  // 2. Playing Music/Radio on Devialet Phantom -> routes directly to Phantom
+  const phantomTarget = resolveRemoteCardVolumeTargetZone({
+    isHomeAudioLan: true,
+    zones,
+    activeHardwareVolumeZone: PHANTOM_ZONE,
+    selectedAudioZoneId: PHANTOM_ZONE.id,
+    targetDeviceType: 'desktop',
+    hasActiveVodOrLiveTv: false,
+  });
+  assert.equal(phantomTarget?.id, PHANTOM_ZONE.id);
+
+  // 3. Explicitly selected Sonos Kitchen in audio picker -> routes to Sonos Kitchen
+  const kitchenTarget = resolveRemoteCardVolumeTargetZone({
+    isHomeAudioLan: true,
+    zones,
+    activeHardwareVolumeZone: null,
+    selectedAudioZoneId: sonosKitchen.id,
+    targetDeviceType: 'tv',
+    hasActiveVodOrLiveTv: false,
+  });
+  assert.equal(kitchenTarget?.id, sonosKitchen.id);
+
+  // 4. Local Mac/Laptop with no speaker selected -> returns null (uses device volume)
+  const macLocal = resolveRemoteCardVolumeTargetZone({
+    isHomeAudioLan: true,
+    zones,
+    activeHardwareVolumeZone: null,
+    selectedAudioZoneId: 'local',
+    targetDeviceType: 'desktop',
+    hasActiveVodOrLiveTv: false,
+  });
+  assert.equal(macLocal, null);
+
+  // 5. Away from Home LAN (Office / 4G) -> NEVER touches home Sonos!
+  const remoteNet = resolveRemoteCardVolumeTargetZone({
+    isHomeAudioLan: false,
+    zones,
+    activeHardwareVolumeZone: null,
+    selectedAudioZoneId: 'local',
+    targetDeviceType: 'tv',
+    hasActiveVodOrLiveTv: true,
+  });
+  assert.equal(remoteNet, null);
 });

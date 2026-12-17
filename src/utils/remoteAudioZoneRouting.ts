@@ -272,3 +272,81 @@ export function resolveRemoteAudioTransferAction(params: {
 
   return { kind: 'arm_zone', targetZoneId: pickedZone.id };
 }
+
+const SONOS_SOUNDBAR_MODEL_RE = /\b(arc|beam|ray|playbar|playbase|amp)\b/i;
+
+/**
+ * Returns true when an audio zone is a Sonos home-theater soundbar / TV audio setup
+ * (e.g. Sonos Arc / Beam / Ray / Playbar / Playbase, or a Sonos room paired with home-theater satellites).
+ */
+export function isSonosHomeTheaterSoundbar(zone: AudioZoneInfo): boolean {
+  if (zone.kind !== 'sonos') return false;
+  const modelText = `${zone.model || ''} ${zone.subtitle || ''}`;
+  if (SONOS_SOUNDBAR_MODEL_RE.test(modelText)) return true;
+  if (Array.isArray(zone.satellites) && zone.satellites.length > 0) return true;
+  return false;
+}
+
+/**
+ * Resolves which physical hardware speaker (Sonos / Devialet) the `/remote` player card
+ * volume buttons (`-`, `mute`, `+`) and Full Player volume slider should control.
+ *
+ * Key guarantees:
+ * 1. Never touches home speakers when outside Home LAN (`!isHomeAudioLan`).
+ * 2. When playing/controlling a hardware zone (e.g. Devialet Phantom / Sonos), controls it directly (0–100%).
+ * 3. When controlling a Smart TV (`targetDeviceType === 'tv'` or active VOD / Live TV on TV),
+ *    automatically targets the connected Sonos TV soundbar (e.g. Living Room Sonos Arc) so
+ *    volume is NOT capped at 100% of the browser `<video>` element!
+ * 4. Returns `null` for local laptop/phone playback with no speaker selected so it falls back
+ *    to device volume.
+ */
+export function resolveRemoteCardVolumeTargetZone(input: {
+  isHomeAudioLan: boolean;
+  zones: readonly AudioZoneInfo[];
+  activeHardwareVolumeZone: AudioZoneInfo | null;
+  selectedAudioZoneId?: string | null;
+  localZoneId?: string;
+  targetDeviceType?: 'tv' | 'tablet' | 'phone' | 'desktop' | null;
+  hasActiveVodOrLiveTv: boolean;
+}): AudioZoneInfo | null {
+  if (!input.isHomeAudioLan) return null;
+  const onlineZones = input.zones.filter((z) => z.online);
+  if (onlineZones.length === 0) return null;
+
+  // 1. Explicit hardware playback owner (e.g. Radio/Music playing on Phantom or Sonos)
+  if (input.activeHardwareVolumeZone && input.activeHardwareVolumeZone.online) {
+    return (
+      onlineZones.find((z) => z.id === input.activeHardwareVolumeZone!.id) ||
+      input.activeHardwareVolumeZone
+    );
+  }
+
+  // 2. Explicitly selected hardware speaker in the Hi-Fi speaker picker
+  const localId = input.localZoneId || 'local';
+  if (input.selectedAudioZoneId && input.selectedAudioZoneId !== localId) {
+    const picked = onlineZones.find((z) => z.id === input.selectedAudioZoneId);
+    if (picked) return picked;
+  }
+
+  // 3. Smart TV playback (LG TV -> Sonos Arc/Beam via HDMI eARC):
+  // control the physical Sonos soundbar directly instead of capping at <video>.volume <= 1.0!
+  const isTargetingTv =
+    input.targetDeviceType === 'tv' ||
+    (input.hasActiveVodOrLiveTv && !input.targetDeviceType);
+  if (isTargetingTv) {
+    const playingSoundbar = onlineZones.find(
+      (z) => isSonosHomeTheaterSoundbar(z) && z.transportState === 'PLAYING'
+    );
+    if (playingSoundbar) return playingSoundbar;
+
+    const playingExternalInputZone = onlineZones.find(
+      (z) => z.isCoordinator && z.transportState === 'PLAYING' && !z.currentTrack
+    );
+    if (playingExternalInputZone) return playingExternalInputZone;
+
+    const anySoundbar = onlineZones.find((z) => isSonosHomeTheaterSoundbar(z));
+    if (anySoundbar) return anySoundbar;
+  }
+
+  return null;
+}

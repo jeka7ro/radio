@@ -12,6 +12,7 @@ import {
 } from '../services/remoteControlClient';
 import {
   computeRemoteDeviceStateSignature,
+  formatLiveVideoQualityBadge,
   inferRemoteDeviceKind,
   resolveFriendlyRemoteDeviceName,
   shouldAcceptRemoteCommand,
@@ -61,6 +62,8 @@ export interface FilmioRemoteReceiverInput {
     kpId?: string;
     iedemFid?: number;
     name: string;
+    nameOriginal?: string;
+    country?: string;
     type: 'movie' | 'series';
     poster?: string;
     backdrop?: string;
@@ -165,9 +168,17 @@ export function useFilmioRemoteReceiver(input: FilmioRemoteReceiverInput): void 
     const deviceName = resolveFriendlyRemoteDeviceName(detectCurrentDeviceName(), ua);
     const deviceType = inferRemoteDeviceKind(deviceName, ua);
     const liveVod = liveVodSnapRef.current;
+    const activeVideoEl =
+      typeof document !== 'undefined'
+        ? document.querySelector<HTMLVideoElement>('video')
+        : null;
+    const liveVideoBadge = activeVideoEl
+      ? formatLiveVideoQualityBadge(activeVideoEl.videoWidth, activeVideoEl.videoHeight)
+      : undefined;
 
     let mode: RemotePlaybackMode = 'idle';
     let vod: RemoteVodState | null = null;
+    let liveTv: RemoteLiveTvState | null = cur.liveTv;
     if (cur.isPlayingVod && cur.vodMeta) {
       mode = 'vod';
       vod = {
@@ -176,6 +187,8 @@ export function useFilmioRemoteReceiver(input: FilmioRemoteReceiverInput): void 
         kpId: cur.vodMeta.kpId,
         iedemFid: cur.vodMeta.iedemFid,
         name: cur.vodMeta.name,
+        nameOriginal: cur.vodMeta.nameOriginal,
+        country: cur.vodMeta.country,
         type: cur.vodMeta.type,
         poster: cur.vodMeta.poster,
         backdrop: cur.vodMeta.backdrop,
@@ -196,7 +209,7 @@ export function useFilmioRemoteReceiver(input: FilmioRemoteReceiverInput): void 
         muted: liveVod?.active ? liveVod.muted : false,
         volume: liveVod?.active ? liveVod.volume : 1,
         isLoading: Boolean(cur.vodMeta.isLoading || (liveVod?.active && liveVod.isLoading)),
-        qualityBadge: cur.vodMeta.qualityBadge,
+        qualityBadge: cur.vodMeta.qualityBadge || liveVideoBadge,
         activeServer: cur.vodMeta.activeServer,
         serverOptions: cur.vodMeta.serverOptions,
         torrents: cur.vodMeta.torrents,
@@ -215,6 +228,10 @@ export function useFilmioRemoteReceiver(input: FilmioRemoteReceiverInput): void 
       };
     } else if (cur.liveTv) {
       mode = 'live_tv';
+      liveTv = {
+        ...cur.liveTv,
+        qualityBadge: liveVideoBadge || cur.liveTv.qualityBadge,
+      };
     } else if (cur.music) {
       mode = 'music';
     } else if (cur.radio) {
@@ -232,7 +249,7 @@ export function useFilmioRemoteReceiver(input: FilmioRemoteReceiverInput): void 
       mode,
       section: cur.section,
       vod,
-      liveTv: cur.liveTv,
+      liveTv,
       radio: cur.radio,
       music: cur.music,
     };
@@ -294,6 +311,7 @@ export function useFilmioRemoteReceiver(input: FilmioRemoteReceiverInput): void 
       case 'volume_delta':
       case 'mute_toggle':
       case 'skip_intro':
+      case 'what_did_they_say':
       case 'select_subtitle':
       case 'sub_font_delta':
       case 'sub_offset_delta':
@@ -383,7 +401,7 @@ export function useFilmioRemoteReceiver(input: FilmioRemoteReceiverInput): void 
 
       case 'select_torrent': {
         const torrentId = Number(p.torrentId);
-        if (Number.isFinite(torrentId) && torrentId > 0) {
+        if (Number.isFinite(torrentId) && torrentId !== 0) {
           h.onSelectTorrent(torrentId);
           toast('Calitate / Torrent schimbat');
         }

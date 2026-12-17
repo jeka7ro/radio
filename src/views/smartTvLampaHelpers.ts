@@ -5,6 +5,7 @@ import { scoreSmartSearchMatch } from "../utils/smartSearch";
 import {
   MOVIE_WATCHED_PROGRESS_THRESHOLD,
   EPISODE_WATCHED_PROGRESS_THRESHOLD,
+  hasReachedWatchedPercent,
   isMovieProgressWatched,
   isSeriesEpisodeFinished,
   resolveSeriesContinueTarget,
@@ -20,6 +21,7 @@ import {
 export {
   MOVIE_WATCHED_PROGRESS_THRESHOLD,
   EPISODE_WATCHED_PROGRESS_THRESHOLD,
+  hasReachedWatchedPercent,
   isMovieProgressWatched,
   isSeriesEpisodeFinished,
   resolveSeriesContinueTarget,
@@ -1261,9 +1263,73 @@ export async function fetchRussianOriginalMetadata(params: {
   return out;
 }
 
+const externalVodPosterFallbackCache = new Map<string, Promise<string | null>>();
+
+async function resolveExternalVodPosterFallback(
+  imdbId: string,
+  mediaType?: string
+): Promise<string | null> {
+  const cleanImdb = imdbId.split(':')[0].trim();
+  if (!/^tt\d+$/.test(cleanImdb)) return null;
+  const cacheKey = `${mediaType === 'series' ? 'series' : 'movie'}:${cleanImdb}`;
+  const cached = externalVodPosterFallbackCache.get(cacheKey);
+  if (cached) return cached;
+
+  const task = (async (): Promise<string | null> => {
+    try {
+      const tmdbRes = await fetch(
+        `https://api.themoviedb.org/3/find/${encodeURIComponent(cleanImdb)}?api_key=${TMDB_RU_API_KEY}&external_source=imdb_id`
+      );
+      if (tmdbRes.ok) {
+        const td = await tmdbRes.json();
+        const primaryList =
+          mediaType === 'series'
+            ? [...(td?.tv_results || []), ...(td?.movie_results || [])]
+            : [...(td?.movie_results || []), ...(td?.tv_results || [])];
+        const hit = primaryList[0];
+        if (hit?.poster_path) {
+          return `https://image.tmdb.org/t/p/w342${hit.poster_path}`;
+        }
+        if (hit?.backdrop_path) {
+          return `https://image.tmdb.org/t/p/w500${hit.backdrop_path}`;
+        }
+      }
+    } catch {
+      // ignore TMDB network errors
+    }
+
+    if (mediaType === 'series') {
+      try {
+        const tvmRes = await fetch(
+          `https://api.tvmaze.com/lookup/shows?imdb=${encodeURIComponent(cleanImdb)}`
+        );
+        if (tvmRes.ok) {
+          const show = await tvmRes.json();
+          const img = show?.image?.medium || show?.image?.original;
+          if (typeof img === 'string' && /^https?:\/\//i.test(img)) {
+            return img.replace(/^http:\/\//i, 'https://');
+          }
+        }
+      } catch {
+        // ignore TVmaze network errors
+      }
+    }
+
+    return null;
+  })();
+
+  if (externalVodPosterFallbackCache.size > 400) {
+    const firstKey = externalVodPosterFallbackCache.keys().next().value;
+    if (firstKey) externalVodPosterFallbackCache.delete(firstKey);
+  }
+  externalVodPosterFallbackCache.set(cacheKey, task);
+  return task;
+}
+
 export function handleVodPosterImgError(
   e: { currentTarget: HTMLImageElement },
-  item?: Partial<CinemetaItem> | null
+  item?: Partial<CinemetaItem> | null,
+  onNoRealPoster?: (itemId: string) => void
 ): void {
   const target = e.currentTarget;
   if (target.dataset.vodFallbackDone === '1') return;
@@ -1322,8 +1388,34 @@ export function handleVodPosterImgError(
     return;
   }
 
+  const rawImdb = String(
+    item?.imdbId || (item?.id && String(item.id).startsWith('tt') ? item.id : '')
+  )
+    .split(':')[0]
+    .trim();
+  const cleanImdb = /^tt\d+$/.test(rawImdb) ? rawImdb : '';
+
+  if (cleanImdb && !target.dataset.triedExternalPoster) {
+    target.dataset.triedExternalPoster = '1';
+    target.src = buildFallbackVodPosterDataUri(item?.name);
+    void resolveExternalVodPosterFallback(cleanImdb, item?.type).then((rescuedUrl) => {
+      if (!target.isConnected) return;
+      target.dataset.vodFallbackDone = '1';
+      if (rescuedUrl) {
+        target.src = rescuedUrl;
+      } else if (onNoRealPoster) {
+        onNoRealPoster(String(item?.id || cleanImdb));
+      }
+    });
+    return;
+  }
+
   target.dataset.vodFallbackDone = '1';
   target.src = buildFallbackVodPosterDataUri(item?.name);
+  if (onNoRealPoster) {
+    const missingKey = String(item?.id || cleanImdb || '').trim();
+    if (missingKey) onNoRealPoster(missingKey);
+  }
 }
 
 export function formatSeriesCardSubtitleText(
@@ -1541,6 +1633,7 @@ export interface VodWatchProgressEntry {
 
 export function isEpisodeProgressWatched(epProg?: EpisodeProgress | null): boolean {
   if (!epProg) return false;
+  if (hasReachedWatchedPercent(epProg.currentTime, epProg.duration, 95)) return true;
   if (typeof epProg.isWatched === 'boolean') return epProg.isWatched;
   const d = epProg.duration && epProg.duration > 60 ? epProg.duration : 2700;
   return (epProg.currentTime || 0) >= d * 0.85;
@@ -2237,7 +2330,7 @@ export function loadWatchProgressMap(
   }
 }
 
-const CLOUD_PROGRESS_MIN_INTERVAL_MS = 25_000;
+const CLOUD_PROGRESS_MIN_INTERVAL_MS = 75_000;
 const KEEPALIVE_SAFE_BYTE_LIMIT = 56_000;
 const lastCloudProgressPayloadByProf = new Map<string, string>();
 const lastCloudProgressSentAtByProf = new Map<string, number>();
@@ -2287,7 +2380,7 @@ function dispatchCloudProgressPost(
   lastCloudProgressSentAtByProf.set(cleanProf, Date.now());
   pendingCloudProgressDeltaByProf.delete(cleanProf);
 
-  const primaryUrl = `/api/tv-progress?profileId=${cleanProf}`;
+  const primaryUrl = `/api/tv-progress?profileId=${cleanProf}&ack=1`;
   const payloadBytes = getUtf8ByteLength(payload);
   // Only use sendBeacon / keepalive during actual page unload / backgrounding (Chromium 68 / WebOS can drop normal keepalive fetches)
   const allowKeepalive = isUnloading && payloadBytes <= KEEPALIVE_SAFE_BYTE_LIMIT;
@@ -2343,7 +2436,7 @@ function dispatchCloudProgressPost(
         window.location.hostname
       ));
   if (isLocalHomeServer() && !servedByLocalNode) {
-    const cloudUrl = `https://filmio.my/api/tv-progress?profileId=${cleanProf}`;
+    const cloudUrl = `https://filmio.my/api/tv-progress?profileId=${cleanProf}&ack=1`;
     if (
       isUnloading &&
       payloadBytes <= KEEPALIVE_SAFE_BYTE_LIMIT &&

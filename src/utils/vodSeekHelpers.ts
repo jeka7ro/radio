@@ -429,8 +429,26 @@ export function resolveRemoteSeriesSortDesc(input: {
 }
 
 /**
+ * Canonical completion percentage check matching UI card rounding (`Math.round((cur / dur) * 100)`).
+ * Guarantees a card displaying "95%" (e.g. 3036s / 3204s = 94.76%) is ALWAYS treated as >= 95% finished
+ * instead of getting stuck at 95% in Continue Watching due to a 0.24% float gap.
+ */
+export function hasReachedWatchedPercent(
+  currentTime?: number | null,
+  duration?: number | null,
+  thresholdPct = 95
+): boolean {
+  const dur = Number(duration || 0);
+  const cur = Number(currentTime || 0);
+  if (!Number.isFinite(dur) || dur <= 60 || !Number.isFinite(cur) || cur <= 0) {
+    return false;
+  }
+  return Math.round((cur / dur) * 100) >= thresholdPct;
+}
+
+/**
  * Movie completion threshold: once a movie reaches end credits (flagged `isWatched: true`)
- * or >= 95% of its duration, it is considered watched and excluded from Continue Watching.
+ * or >= 95% of its duration (matching displayed rounded %), it is considered watched and excluded from Continue Watching.
  */
 export const MOVIE_WATCHED_PROGRESS_THRESHOLD = 0.95;
 
@@ -440,9 +458,7 @@ export function isMovieProgressWatched(
   isWatched?: boolean | null
 ): boolean {
   if (isWatched === true) return true;
-  const dur = Number(duration || 0);
-  const cur = Number(currentTime || 0);
-  if (dur > 60 && cur >= dur * MOVIE_WATCHED_PROGRESS_THRESHOLD) {
+  if (hasReachedWatchedPercent(currentTime, duration, 95)) {
     return true;
   }
   return false;
@@ -495,7 +511,7 @@ export function isSeriesEpisodeFinished(
       ? Math.max(0, epProg.currentTime)
       : Math.max(0, Number(fallbackCurrentTime || 0));
 
-  if (dur > 60 && cur >= dur * EPISODE_WATCHED_PROGRESS_THRESHOLD) {
+  if (hasReachedWatchedPercent(cur, dur, 95)) {
     return true;
   }
   if (epProg?.isWatched === true) {
@@ -1010,6 +1026,51 @@ export function resolveVodOutroStartSec(input: VodOutroResolutionInput): number 
   return null;
 }
 
+export interface CreditsAutoNextInput {
+  mediaType: 'movie' | 'series';
+  hasNextEpisode: boolean;
+  isPlaying: boolean;
+  autoNextDismissed: boolean;
+  hasTriggeredAutoNext: boolean;
+  isMenuOpen: boolean;
+  resolvedOutroStartSec: number | null;
+  displayTimeSec: number;
+  remainingTimeSec: number;
+  hasKnownDuration: boolean;
+  hasExactCreditsMarker: boolean;
+  watchedTicks: number;
+}
+
+/**
+ * Decides when the 5-second automatic Next Episode countdown should arm during end credits:
+ * - If we have an exact credits marker (IntroDB / TheIntroDB / IntroHater / MKV Chapter / Subtitle end),
+ *   arm IMMEDIATELY as soon as credits start (`displayTimeSec >= resolvedOutroStartSec`).
+ * - If we only have a duration-based tail estimate (`knownDur - 60/90s`), arm in the final 30s
+ *   (`remainingTimeSec <= 30`) so we never cut off a dramatic final scene before real credits roll.
+ * - Never arms when paused, dismissed (`×`), menu is open, or on movies.
+ */
+export function shouldArmCreditsAutoNext(input: CreditsAutoNextInput): boolean {
+  if (
+    input.mediaType !== 'series' ||
+    !input.hasNextEpisode ||
+    !input.isPlaying ||
+    input.autoNextDismissed ||
+    input.hasTriggeredAutoNext ||
+    input.isMenuOpen ||
+    input.resolvedOutroStartSec === null ||
+    input.watchedTicks < 3
+  ) {
+    return false;
+  }
+  if (input.displayTimeSec < input.resolvedOutroStartSec) {
+    return false;
+  }
+  if (input.hasExactCreditsMarker) {
+    return true;
+  }
+  return input.hasKnownDuration && input.remainingTimeSec <= 30;
+}
+
 export interface ParsedMkvChaptersSkip {
   skipSegments: VodSkipSegment[];
   outroStartSec: number | null;
@@ -1479,4 +1540,550 @@ export function evaluateMidPlaybackRebufferStorm(
     recentCount: next.length,
     nextTimestampsMs: next,
   };
+}
+
+export interface BridgeRewritableVodStream {
+  hlsUrl?: string;
+  proxyHlsUrl?: string;
+  fallbackHlsUrl?: string;
+  dashUrl?: string;
+  dashaUrl?: string;
+  backupHlsUrls?: string[];
+  vkQualities?: Array<{
+    id: string;
+    height: number;
+    label: string;
+    url: string;
+  }>;
+}
+
+/**
+ * Rewrites relative `/api/tv-proxy...` URLs in a `/api/vod-stream` payload to the
+ * live QNAP home bridge origin (0 MB Netlify video egress), while keeping the
+ * original relative `/api/tv-proxy...` URL in `fallbackHlsUrl` so playback still
+ * falls back seamlessly to Netlify if the home bridge goes offline.
+ */
+export function rewriteVodStreamUrlsForBridge<T extends BridgeRewritableVodStream>(
+  rawData: T,
+  bridgeOrigin: string
+): T {
+  const cleanOrigin = (bridgeOrigin || '').replace(/\/+$/, '');
+  if (!cleanOrigin) return rawData;
+
+  const toBridge = (u?: string) =>
+    u && u.startsWith('/api/tv-proxy') ? `${cleanOrigin}${u}` : u;
+
+  const origRelativeProxy =
+    rawData.fallbackHlsUrl ||
+    (rawData.proxyHlsUrl?.startsWith('/api/tv-proxy') ? rawData.proxyHlsUrl : undefined) ||
+    (rawData.hlsUrl?.startsWith('/api/tv-proxy') ? rawData.hlsUrl : undefined);
+
+  const rewrittenHls = toBridge(rawData.hlsUrl);
+  const rewrittenProxy = toBridge(rawData.proxyHlsUrl);
+  const effectivePrimary = rewrittenProxy || rewrittenHls;
+
+  return {
+    ...rawData,
+    hlsUrl: rewrittenHls,
+    proxyHlsUrl: rewrittenProxy,
+    fallbackHlsUrl:
+      origRelativeProxy && origRelativeProxy !== effectivePrimary
+        ? origRelativeProxy
+        : toBridge(rawData.fallbackHlsUrl),
+    dashUrl: toBridge(rawData.dashUrl),
+    dashaUrl: toBridge(rawData.dashaUrl),
+    backupHlsUrls: Array.isArray(rawData.backupHlsUrls)
+      ? rawData.backupHlsUrls
+          .map((u) => toBridge(u) || u)
+          .filter(Boolean)
+      : rawData.backupHlsUrls,
+    vkQualities: Array.isArray(rawData.vkQualities)
+      ? rawData.vkQualities.map((q) => ({
+          ...q,
+          url: toBridge(q.url) || q.url,
+        }))
+      : rawData.vkQualities,
+  };
+}
+
+export const TV_OSD_PAGE_SIZE = 15;
+
+/**
+ * Computes the next focused channel index when pressing Left (-1) or Right (+1)
+ * in the Smart TV OK channel list overlay. Always lands cleanly on the first
+ * channel of the target page (wrapping from last page -> 0 and from 0 -> last page).
+ */
+export function computeTvOsdPageJump(
+  currentIdx: number,
+  totalItems: number,
+  dir: -1 | 1,
+  pageSize = TV_OSD_PAGE_SIZE
+): number {
+  if (totalItems <= 0) return 0;
+  const safeSize = Math.max(1, pageSize);
+  const totalPages = Math.max(1, Math.ceil(totalItems / safeSize));
+  if (totalPages <= 1) return 0;
+  const clampedCurrent = Math.max(0, Math.min(totalItems - 1, currentIdx));
+  const currentPage = Math.floor(clampedCurrent / safeSize);
+  const nextPage = (currentPage + dir + totalPages) % totalPages;
+  return Math.min(totalItems - 1, nextPage * safeSize);
+}
+
+/**
+ * Computes the exact [start, end) slice for the active page of `pageSize` channels.
+ */
+export function getTvOsdPageSliceBounds(
+  focusedIdx: number,
+  totalItems: number,
+  pageSize = TV_OSD_PAGE_SIZE
+): { start: number; end: number; page: number; totalPages: number } {
+  if (totalItems <= 0) {
+    return { start: 0, end: 0, page: 1, totalPages: 1 };
+  }
+  const safeSize = Math.max(1, pageSize);
+  const totalPages = Math.max(1, Math.ceil(totalItems / safeSize));
+  const clamped = Math.max(0, Math.min(totalItems - 1, focusedIdx));
+  const pageZero = Math.floor(clamped / safeSize);
+  const start = pageZero * safeSize;
+  const end = Math.min(totalItems, start + safeSize);
+  return { start, end, page: pageZero + 1, totalPages };
+}
+
+export interface TripleBackDecision {
+  triggered: boolean;
+  isDuplicateBounce: boolean;
+  nextTimestamps: number[];
+}
+
+/**
+ * Evaluates rapid triple-Back shortcut ("3x Back -> Go Directly Home"):
+ * - Ignores duplicate hardware/browser events from the same physical Back press
+ *   (e.g. LG webOS firing both `keydown(461)` and `popstate` within `minGapMs`).
+ * - Triggers direct Home navigation when `requiredPresses` (default 3) genuine
+ *   Back presses arrive within `windowMs` (default 1800ms) and resets the buffer.
+ */
+export function evaluateTripleBackToHome(
+  timestampsMs: readonly number[],
+  nowMs: number,
+  opts?: { minGapMs?: number; windowMs?: number; requiredPresses?: number }
+): TripleBackDecision {
+  const minGapMs = opts?.minGapMs ?? 110;
+  const windowMs = opts?.windowMs ?? 1800;
+  const requiredPresses = opts?.requiredPresses ?? 3;
+
+  const valid = timestampsMs.filter(
+    (t) => Number.isFinite(t) && t <= nowMs && nowMs - t <= windowMs
+  );
+  if (valid.length > 0 && nowMs - valid[valid.length - 1] < minGapMs) {
+    return {
+      triggered: false,
+      isDuplicateBounce: true,
+      nextTimestamps: valid,
+    };
+  }
+
+  const next = [...valid, nowMs];
+  if (next.length >= requiredPresses) {
+    return {
+      triggered: true,
+      isDuplicateBounce: false,
+      nextTimestamps: [],
+    };
+  }
+
+  return {
+    triggered: false,
+    isDuplicateBounce: false,
+    nextTimestamps: next,
+  };
+}
+
+/**
+ * Safely removes or updates query parameters on a relative or absolute URL
+ * without ever stripping the leading `?` when the first parameter is removed.
+ */
+export function replaceUrlQueryParams(
+  rawUrl: string,
+  updates: Record<string, string | number | null | undefined>
+): string {
+  const input = String(rawUrl || '');
+  if (!input) return '';
+  const hashIdx = input.indexOf('#');
+  const hash = hashIdx >= 0 ? input.slice(hashIdx) : '';
+  const withoutHash = hashIdx >= 0 ? input.slice(0, hashIdx) : input;
+  const qIdx = withoutHash.indexOf('?');
+  const base = qIdx >= 0 ? withoutHash.slice(0, qIdx) : withoutHash;
+  const query = qIdx >= 0 ? withoutHash.slice(qIdx + 1) : '';
+  const params = new URLSearchParams(query);
+  for (const [key, val] of Object.entries(updates)) {
+    if (val === null || val === undefined || val === '') {
+      params.delete(key);
+    } else {
+      params.set(key, String(val));
+    }
+  }
+  const qs = params.toString();
+  return `${base}${qs ? `?${qs}` : ''}${hash}`;
+}
+
+/**
+ * Validates that a Cinemeta search candidate genuinely matches the requested title (and year when present)
+ * before allowing its IMDb ID / metadata to overwrite a card.
+ */
+export function isCinemetaTitleMatch(
+  queryTitle: string,
+  candidateTitle: string,
+  queryYear?: string | number,
+  candidateYear?: string | number
+): boolean {
+  const norm = (s: string) =>
+    String(s || '')
+      .toLowerCase()
+      .replace(/ё/g, 'е')
+      .replace(/\(\d{4}\)/g, ' ')
+      .replace(/[^\p{L}\p{N}]+/gu, ' ')
+      .trim();
+
+  const qNorm = norm(queryTitle);
+  const cNorm = norm(candidateTitle);
+  if (!qNorm || !cNorm) return false;
+
+  const parseYear = (y?: string | number): number => {
+    const m = String(y || '').match(/\b(19\d{2}|20\d{2})\b/);
+    return m ? Number(m[1]) : 0;
+  };
+  const qY = parseYear(queryYear);
+  const cY = parseYear(candidateYear);
+  if (qY > 0 && cY > 0 && Math.abs(qY - cY) > 2) {
+    return false;
+  }
+
+  const qCompact = qNorm.replace(/\s+/g, '');
+  const cCompact = cNorm.replace(/\s+/g, '');
+  if (qCompact === cCompact) return true;
+
+  const qTokens = qNorm.split(/\s+/).filter(Boolean);
+  const cTokens = cNorm.split(/\s+/).filter(Boolean);
+  if (qTokens.length === 0 || cTokens.length === 0) return false;
+
+  const cSet = new Set(cTokens);
+  const overlap = qTokens.filter((t) => cSet.has(t)).length;
+  const ratio = overlap / Math.max(qTokens.length, cTokens.length);
+  if (ratio >= 0.75) return true;
+
+  // Short exact prefix/subset only when all tokens of the query appear and lengths are close
+  if (
+    qTokens.length >= 2 &&
+    overlap === qTokens.length &&
+    cTokens.length <= qTokens.length + 1
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+/**
+ * Extracts a safe playback resume position (seconds) from `lastPlaybackTimeRef`,
+ * strictly verifying that the snapshot belongs to the SAME VOD item AND (for series)
+ * the SAME season & episode so Ep 1's timestamp never leaks into Ep 2 during failover.
+ */
+export function resolveSameEpisodePlaybackCurSec(
+  snap:
+    | { vodId?: string; season?: number; episode?: number; cur: number }
+    | null
+    | undefined,
+  current: {
+    vodId: string;
+    type: 'movie' | 'series' | string;
+    season: number;
+    episode: number;
+    fallbackStartSec?: number;
+  }
+): number {
+  const matchesVod = Boolean(
+    snap &&
+      snap.cur > 0 &&
+      (!snap.vodId || snap.vodId === current.vodId) &&
+      (current.type !== 'series' ||
+        (snap.season === current.season && snap.episode === current.episode))
+  );
+  if (matchesVod && snap) {
+    return Math.max(0, Math.floor(snap.cur));
+  }
+  return Math.max(0, Math.floor(current.fallbackStartSec || 0));
+}
+
+/**
+ * Resolves live TV EPG for `/remote`, automatically ignoring stale `activeLiveTv.epgTitle/epgEnd`
+ * pushed by the TV once `epgEnd <= nowMs` so the progress bar and show title advance seamlessly.
+ */
+export function resolveEffectiveLiveTvEpg(
+  liveTv: {
+    epgTitle?: string;
+    epgStart?: number;
+    epgEnd?: number;
+    epgNext?: string;
+    epgNextStart?: number;
+  },
+  localEpg:
+    | {
+        now?: { title: string; start: number; stop: number };
+        next?: { title: string; start: number; stop: number };
+      }
+    | null
+    | undefined,
+  nowMs: number
+): {
+  title: string;
+  start: number;
+  stop: number;
+  nextTitle: string;
+  nextStart: number;
+  hasWindow: boolean;
+  progressPct: number;
+  remainingMin: number;
+} {
+  const remoteEnd = Number(liveTv.epgEnd || 0);
+  const remoteStart = Number(liveTv.epgStart || 0);
+  const remoteIsExpired = remoteEnd > 0 && remoteEnd <= nowMs;
+  const remoteValid = Boolean(liveTv.epgTitle) && !remoteIsExpired;
+
+  const title = (remoteValid ? liveTv.epgTitle : '') || localEpg?.now?.title || '';
+  const start = (remoteValid && remoteStart > 0 ? remoteStart : 0) || localEpg?.now?.start || 0;
+  const stop = (remoteValid && remoteEnd > nowMs ? remoteEnd : 0) || localEpg?.now?.stop || 0;
+
+  const remoteNextStart = Number(liveTv.epgNextStart || 0);
+  const remoteNextValid =
+    Boolean(liveTv.epgNext) &&
+    !remoteIsExpired &&
+    (remoteNextStart <= 0 || remoteNextStart > nowMs - 60_000);
+  const nextTitle = (remoteNextValid ? liveTv.epgNext : '') || localEpg?.next?.title || '';
+  const nextStart =
+    (remoteNextValid && remoteNextStart > 0 ? remoteNextStart : 0) ||
+    localEpg?.next?.start ||
+    0;
+
+  const hasWindow = start > 0 && stop > start && stop > nowMs;
+  const progressPct = hasWindow
+    ? Math.min(100, Math.max(0, Math.round(((nowMs - start) / (stop - start)) * 100)))
+    : 0;
+  const remainingMin = hasWindow ? Math.max(1, Math.ceil((stop - nowMs) / 60_000)) : 0;
+
+  return {
+    title,
+    start,
+    stop,
+    nextTitle,
+    nextStart,
+    hasWindow,
+    progressPct,
+    remainingMin,
+  };
+}
+
+/**
+ * Extracts the 6-hex-character AVC profile/compatibility/level code (e.g. `640028`)
+ * from an fMP4 `ftyp+moov` init segment containing an `avcC` box.
+ * Returns `null` if `avcC` is not present yet in the buffer.
+ */
+export function extractAvcCodecHexFromMp4Init(buf: Uint8Array): string | null {
+  if (!buf || buf.length < 12) return null;
+  for (let i = 0; i < buf.length - 8; i++) {
+    if (
+      buf[i] === 0x61 &&
+      buf[i + 1] === 0x76 &&
+      buf[i + 2] === 0x63 &&
+      buf[i + 3] === 0x43
+    ) {
+      const p = buf[i + 5].toString(16).padStart(2, '0');
+      const c = buf[i + 6].toString(16).padStart(2, '0');
+      const l = buf[i + 7].toString(16).padStart(2, '0');
+      return `${p}${c}${l}`;
+    }
+  }
+  return null;
+}
+
+export const SERIES_PREFERRED_SOURCE_STORAGE_KEY = 'filmio_series_preferred_source_v1';
+
+export interface SeriesPreferredSourcePref {
+  server: 'filelist_torrent' | 'kinogram_hls';
+  preferQuality?: '4k' | '1080' | '720';
+  torrentId?: number;
+  season?: number;
+  isSeasonPack?: boolean;
+  releaseTitle?: string;
+  updatedAt: number;
+}
+
+/**
+ * Infers the normalized resolution tier (`4k` | `1080` | `720`) from a quality badge and/or release title.
+ */
+export function inferVodQualityTier(
+  quality?: string,
+  releaseTitle?: string
+): '4k' | '1080' | '720' | undefined {
+  const combined = `${String(quality || '')} ${String(releaseTitle || '')}`.toLowerCase();
+  if (!combined.trim()) return undefined;
+  if (/\b(2160p?|4k|uhd)\b/.test(combined)) return '4k';
+  if (/\b(1080p?|full\s*hd|fhd)\b/.test(combined)) return '1080';
+  if (/\b720p?\b/.test(combined)) return '720';
+  return undefined;
+}
+
+/**
+ * Returns true when a series torrent release title represents a multi-episode season pack
+ * (e.g. `MobLand.S01.2160p...`, `Полярный (4 сезон: 1-17 серии из 17)`) rather than a single episode
+ * (`S01E01`, `1x02`, `[4x07]`).
+ */
+export function isSeriesSeasonPackRelease(
+  releaseTitle?: string,
+  targetSeason?: number
+): boolean {
+  const rel = String(releaseTitle || '').trim();
+  if (!rel) return false;
+  if (/\bS\d{1,2}[.\s_-]*E\d{1,3}\b/i.test(rel)) return false;
+  if (/\b\d{1,2}x\d{1,3}\b(?!\s*[-–]\s*\d)/i.test(rel)) return false;
+  if (/\[\s*S?\d{1,2}[xх]\d{1,3}(?:\s*из\s*\d+)?\s*\]/i.test(rel) && !/[-–]/.test(rel)) {
+    return false;
+  }
+  const s = Number(targetSeason || 0);
+  if (s > 0) {
+    const sPad = String(s).padStart(2, '0');
+    const matchesSeason =
+      new RegExp(`\\bS0?${s}\\b(?!\\s*E\\d)`, 'i').test(rel) ||
+      new RegExp(`\\bS${sPad}\\b(?!\\s*E\\d)`, 'i').test(rel) ||
+      new RegExp(`\\bSeason[.\\s_-]*0?${s}\\b`, 'i').test(rel) ||
+      new RegExp(`\\b0?${s}\\s*сезон`, 'i').test(rel) ||
+      new RegExp(`сезон\\s*0?${s}\\b`, 'i').test(rel) ||
+      new RegExp(`\\[\\s*0?${s}[xх]\\s*\\d+\\s*[-–]\\s*\\d+`, 'i').test(rel) ||
+      /все\s*сезоны|complete\s*series/i.test(rel);
+    if (matchesSeason) return true;
+  }
+  return /\b(?:S\d{1,2}|Season\s*\d+|сезон|\d+\s*[-–]\s*\d+\s*сери)/i.test(rel);
+}
+
+/**
+ * Resolves how a series' remembered user source/quality preference (e.g. user picked a 4K source
+ * on Episode 1) should be applied when advancing to Episode 2, 3, ... or another season.
+ */
+export function resolveSeriesSavedSourceForEpisode(
+  pref: SeriesPreferredSourcePref | null | undefined,
+  season: number
+): {
+  preferredServer?: 'filelist_torrent' | 'kinogram_hls';
+  preferredMaxQ?: '4k' | '1080';
+  reusePackTorrentId?: number;
+} {
+  if (!pref || !pref.server) return {};
+  const preferredServer = pref.server;
+  const preferredMaxQ: '4k' | '1080' | undefined =
+    pref.preferQuality === '4k'
+      ? '4k'
+      : pref.preferQuality === '1080'
+        ? '1080'
+        : undefined;
+  const reusePackTorrentId =
+    pref.server === 'filelist_torrent' &&
+    pref.isSeasonPack &&
+    typeof pref.torrentId === 'number' &&
+    pref.torrentId !== 0 &&
+    pref.season === season
+      ? pref.torrentId
+      : undefined;
+  return { preferredServer, preferredMaxQ, reusePackTorrentId };
+}
+
+export function loadSeriesPreferredSource(
+  item:
+    | {
+        id?: string;
+        imdbId?: string;
+        kpId?: string | number;
+        iedemFid?: number;
+        name?: string;
+      }
+    | null
+    | undefined,
+  meta?: {
+    id?: string;
+    imdbId?: string;
+    kpId?: string | number;
+    iedemFid?: number;
+    name?: string;
+  } | null
+): SeriesPreferredSourcePref | null {
+  if (!item || typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(SERIES_PREFERRED_SOURCE_STORAGE_KEY);
+    if (!raw) return null;
+    const map = JSON.parse(raw) as Record<string, SeriesPreferredSourcePref>;
+    if (!map || typeof map !== 'object') return null;
+    const keys = collectVodTitleSubtitleKeys(item, meta);
+    let best: SeriesPreferredSourcePref | null = null;
+    for (const k of keys) {
+      const entry = map[k];
+      if (
+        entry &&
+        entry.server &&
+        (!best || (entry.updatedAt || 0) > (best.updatedAt || 0))
+      ) {
+        best = entry;
+      }
+    }
+    return best;
+  } catch {
+    return null;
+  }
+}
+
+export function saveSeriesPreferredSource(
+  item:
+    | {
+        id?: string;
+        imdbId?: string;
+        kpId?: string | number;
+        iedemFid?: number;
+        name?: string;
+        type?: string;
+      }
+    | null
+    | undefined,
+  pref: SeriesPreferredSourcePref,
+  meta?: {
+    id?: string;
+    imdbId?: string;
+    kpId?: string | number;
+    iedemFid?: number;
+    name?: string;
+  } | null
+): void {
+  if (!item || item.type !== 'series' || typeof window === 'undefined') return;
+  try {
+    const raw = window.localStorage.getItem(SERIES_PREFERRED_SOURCE_STORAGE_KEY);
+    const map: Record<string, SeriesPreferredSourcePref> = raw
+      ? (JSON.parse(raw) as Record<string, SeriesPreferredSourcePref>) || {}
+      : {};
+    const keys = collectVodTitleSubtitleKeys(item, meta);
+    if (keys.length === 0) return;
+    for (const k of keys) {
+      map[k] = pref;
+    }
+    const entries = Object.entries(map);
+    if (entries.length > 90) {
+      entries.sort((a, b) => (b[1]?.updatedAt || 0) - (a[1]?.updatedAt || 0));
+      window.localStorage.setItem(
+        SERIES_PREFERRED_SOURCE_STORAGE_KEY,
+        JSON.stringify(Object.fromEntries(entries.slice(0, 80)))
+      );
+    } else {
+      window.localStorage.setItem(
+        SERIES_PREFERRED_SOURCE_STORAGE_KEY,
+        JSON.stringify(map)
+      );
+    }
+  } catch {
+    // ignore storage quota errors
+  }
 }

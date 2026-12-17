@@ -1,5 +1,6 @@
 import { TvChannel, Station } from '../types/radio';
 import { getCachedData, setCachedData, DEFAULT_TTL_MS } from './cacheService';
+import { fetchWithPreferredHomeProxy } from './deviceContinuityService';
 
 const IPTV_BASE_URL = 'https://iptv-org.github.io/iptv';
 const NGRCH_RU_M3U = 'https://raw.githubusercontent.com/ngrch/iptv/main/ru.m3u';
@@ -65,7 +66,7 @@ export async function fetchPaidIedemPlaylistText(
         }
       }
       const proxyUrl = `/api/tv-proxy?url=${encodeURIComponent(PAID_IEDEM_M3U_URL)}&raw=1`;
-      const liveRes = await fetch(proxyUrl);
+      const liveRes = await fetchWithPreferredHomeProxy(proxyUrl);
       if (liveRes.ok) {
         const text = await liveRes.text();
         if (text.includes('#EXTM3U') && text.length > 1000) {
@@ -174,11 +175,11 @@ function extractCountryFromTvgId(
 
 // Dead or geo-blocked streams that redirect to block screens outside Russia
 const DEAD_OR_PLACEHOLDER_PATTERNS =
-  /nosignal\d*\.antenaplay\.ro|live4dai\.antenaplay\.ro|[a-z0-9-]+\.cfd\/|freeott\.top|rpprod\.hbbtv\.cdn\.cra\.cz|ucom\.am|strm\.yandex\.ru|15plusmg\.ru|31\.148\.48\.15|45\.153\.24\.78|89\.33\.29\.115|cdn\.ngenix\.net|serv30\.vintera\.tv\/restream\/1_old|vgtrkregion-reg\.cdnvideo\.ru\/vgtrk\/0\/russia24|t\.me\//i;
+  /nosignal\d*\.antenaplay\.ro|live4dai\.antenaplay\.ro|cinerama\.uz|\/blocked\/index\.m3u8|[a-z0-9-]+\.cfd\/|freeott\.top|rpprod\.hbbtv\.cdn\.cra\.cz|ucom\.am|strm\.yandex\.ru|15plusmg\.ru|31\.148\.48\.15|45\.153\.24\.78|89\.33\.29\.115|cdn\.ngenix\.net|serv30\.vintera\.tv\/restream\/1_old|vgtrkregion-reg\.cdnvideo\.ru\/vgtrk\/0\/russia24|t\.me\//i;
 
 // Verified high-speed HD CDNs that sort to the top in Quality mode
 const PREMIUM_STREAM_HOSTS =
-  /rossteleccom\.net|iedem\.com|cinerama\.uz|stream\.mcquack\.net|mkpnet\.ru|linkintel\.ru|cdn\.ntv\.ru|cdn-dvr\.ntv\.ru|live\.smotrim\.ru|stream\.smotrim\.ru|thestream\.cyou|kinowalk\.hopto\.org|lbgo\.bozztv\.com|tvchannelstream1\.tvzvezda\.ru|176\.118\.197\.101|streaming102\.interskytech\.com|hls\.mirtv\.cdnvideo\.ru|edge-ar\.rcs-rds\.ro|lg\.mncdn\.com|antenaplay\.ro/i;
+  /rossteleccom\.net|iedem\.com|stream\.mcquack\.net|mkpnet\.ru|linkintel\.ru|cdn\.ntv\.ru|cdn-dvr\.ntv\.ru|live\.smotrim\.ru|stream\.smotrim\.ru|thestream\.cyou|kinowalk\.hopto\.org|lbgo\.bozztv\.com|tvchannelstream1\.tvzvezda\.ru|176\.118\.197\.101|streaming102\.interskytech\.com|hls\.mirtv\.cdnvideo\.ru|edge-ar\.rcs-rds\.ro|lg\.mncdn\.com|antenaplay\.ro/i;
 
 // Top verified Romanian & Moldovan HD channels placed at the very top of RO / MD & Global lists
 const CURATED_ROMANIAN_TOP_HD_M3U = `
@@ -225,20 +226,8 @@ https://hls01ns.antenaplay.ro/hls/tralala-hd/index.m3u8
 https://hls01ns.antenaplay.ro/hls/tralala-desene-animate-hd/index.m3u8
 #EXTINF:-1 tvg-id="Travel.Mix.ro" tvg-logo="https://static.cinemagia.ro/img/tv_station/travel-mix.jpg" group-title="Documentary",Travel Mix HD (1080p)
 https://hls02ns.antenaplay.ro/hls/travel-mix-hd/index.m3u8
-#EXTINF:-1 tvg-id="ViasatHistory.ro" tvg-logo="https://ngrch.github.io/iptv/logos/viju_history.png" group-title="Documentary",Viasat History HD
-https://stream8.cinerama.uz/1046/index.m3u8
 #EXTINF:-1 tvg-id="ViasatExplore.ro" tvg-logo="https://ngrch.github.io/iptv/logos/viju_explore.png" group-title="Documentary",Viasat Explore HD
 https://flussonic.mkpnet.ru/tv-7c57a4c3f9a896ea/video.m3u8
-#EXTINF:-1 tvg-id="ViasatNature.ro" tvg-logo="https://ngrch.github.io/iptv/logos/viju_nature.png" group-title="Documentary",Viasat Nature HD
-https://stream3.cinerama.uz/1228/mono.m3u8
-#EXTINF:-1 tvg-id="NationalGeographic.ro" tvg-logo="https://ngrch.github.io/iptv/logos/discovery.png" group-title="Documentary",National Geographic HD (1080p)
-https://stream8.cinerama.uz/1041/index.m3u8
-#EXTINF:-1 tvg-id="NatGeoWild.ro" tvg-logo="https://ngrch.github.io/iptv/logos/viju_nature.png" group-title="Documentary",National Geographic Wild HD (1080p)
-https://stream8.cinerama.uz/1042/index.m3u8
-#EXTINF:-1 tvg-id="DiscoveryChannel.ro" tvg-logo="https://ngrch.github.io/iptv/logos/discovery.png" group-title="Documentary",Discovery Channel HD (1080p)
-https://stream8.cinerama.uz/1039/index.m3u8
-#EXTINF:-1 tvg-id="AnimalPlanet.ro" tvg-logo="https://ngrch.github.io/iptv/logos/viju_nature.png" group-title="Documentary",Animal Planet HD (1080p)
-https://stream8.cinerama.uz/1043/index.m3u8
 #EXTINF:-1 tvg-id="Aleph.News.ro" tvg-logo="https://static.cinemagia.ro/img/tv_station/aleph-news.jpg" group-title="News",Aleph News HD (720p)
 https://stream-aleph.m.ro/Aleph/ngrp:Alephnewsmain.stream_all/playlist.m3u8
 #EXTINF:-1 tvg-id="Aleph.Business.ro" tvg-logo="https://static.cinemagia.ro/img/tv_station/aleph-news.jpg" group-title="Business",Aleph Business HD (1080p)
@@ -254,16 +243,12 @@ https://tvr-moldova.lg.mncdn.com/tvrmoldova/smil:tvrmoldova.smil/chunklist.m3u8
 // Top verified Russian Full HD federal channels placed at the very top of RU & Global lists
 const CURATED_RUSSIAN_TOP_HD_M3U = `
 #EXTM3U
-#EXTINF:-1 tvg-id="pervy" tvg-logo="https://ngrch.github.io/iptv/logos/perviy.png" group-title="Основные",Первый канал HD / Channel One HD (1080p)
-https://stream3.cinerama.uz/1214/mono.m3u8
 #EXTINF:-1 tvg-id="pervy" tvg-logo="https://ngrch.github.io/iptv/logos/perviy.png" group-title="Основные",Первый канал / Channel One (Russia) (1080p)
 https://flussonic.mkpnet.ru/tv-4f9598ab5f91dca4/video.m3u8
 #EXTINF:-1 tvg-id="pervy" tvg-logo="https://ngrch.github.io/iptv/logos/perviy.png" group-title="Основные",Первый канал Европа / Channel One Europe (HD)
 https://streaming.thestream.cyou/live/210-req_offset_28000000-req_window_0-3k_v5.m3u8
 #EXTINF:-1 tvg-id="rossia1" tvg-logo="https://ngrch.github.io/iptv/logos/rossiya_1.png" group-title="Основные",Россия 1 HD / Russia 1 HD (1080p)
 https://live.smotrim.ru/vgtrk/0/russia1-hd/index.m3u8
-#EXTINF:-1 tvg-id="rossia1" tvg-logo="https://ngrch.github.io/iptv/logos/rossiya_1.png" group-title="Основные",Россия 1 (2) / Russia 1 (1080p)
-https://stream8.cinerama.uz/1020/index.m3u8
 #EXTINF:-1 tvg-id="ntv" tvg-logo="https://ngrch.github.io/iptv/logos/ntv.png" group-title="Основные",НТВ HD / NTV HD (1080p)
 https://cdn.ntv.ru/ntv-msk_hd/index.m3u8
 #EXTINF:-1 tvg-id="ntv" tvg-logo="https://ngrch.github.io/iptv/logos/ntv.png" group-title="Основные",НТВ (2) / NTV (HD)
@@ -423,7 +408,6 @@ const FALLBACK_LOGO_RULES: Array<[RegExp, string]> = [
   [/^Pro\s*Cinema/i, 'https://static.cinemagia.ro/img/tv_station/pro-cinema.jpg'],
   [/^AMC\b/i, 'https://static.cinemagia.ro/img/tv_station/amc.jpg'],
   [/^AXN/i, 'https://static.cinemagia.ro/img/tv_station/axn-hd.jpg'],
-  [/^Prima\s*Sport/i, 'https://static.cinemagia.ro/img/tv_station/look-sport-plus.jpg'],
   [/^DIGI\s*World/i, 'https://static.cinemagia.ro/img/tv_station/digi-world-hd.jpg'],
   [/^DIGI\s*Life/i, 'https://static.cinemagia.ro/img/tv_station/digi-life-hd.jpg'],
   [/^DIGI\s*Animal/i, 'https://static.cinemagia.ro/img/tv_station/digi-animal-world-hd.jpg'],
@@ -433,9 +417,19 @@ const FALLBACK_LOGO_RULES: Array<[RegExp, string]> = [
   [/^Viasat\s*Nature/i, 'https://ngrch.github.io/iptv/logos/viju_nature.png'],
   [/^Viasat\s*Kino/i, 'https://ngrch.github.io/iptv/logos/viju_tv1000.png'],
   [/^Viasat\s*Epic/i, 'https://ngrch.github.io/iptv/logos/viju_tv1000.png'],
-  [/^Euronews/i, 'https://upload.wikimedia.org/wikipedia/commons/thumb/d/d7/Euronews._2016_alternative_logo.png/240px-Euronews._2016_alternative_logo.png'],
-  [/^Известия/i, 'https://ngrch.github.io/iptv/logos/izvestia.png'],
-  [/^РБК/i, 'https://ngrch.github.io/iptv/logos/rbk.png'],
+  [/^Viju\+?\s*Megahit/i, 'https://epg.one/img/1012.png'],
+  [/^Viju\+?\s*Premiere/i, 'https://epg.one/img/1013.png'],
+  [/^Viju\+?\s*Serial/i, 'https://epg.one/img/2838.png'],
+  [/^Amedia\s*Premium/i, 'https://epg.one/img/1372.png'],
+  [/^Amedia\s*Hit/i, 'https://epg.one/img/2007.png'],
+  [/^Остросюжетное/i, 'https://epg.one/img/1588.png'],
+  [/^Кухня/i, 'https://epg.one/img/614.png'],
+  [/^VF\s*Ор[её]л\s*и\s*решка/i, 'https://epg.one/img/9328.png'],
+  [/^VF\s*Netflix/i, 'https://assets.nflxext.com/us/ffe/siteui/common/icons/nficon2023.ico'],
+  [/^VF\s*Кино\s*4K/i, 'https://epg.one/img/2804.png'],
+  [/^Euronews/i, 'https://epg.one/img/2266.png'],
+  [/^Известия/i, 'https://epg.one/img/2271.png'],
+  [/^РБК/i, 'https://epg.one/img/743.png'],
   [/^National\s*Geographic/i, 'https://ngrch.github.io/iptv/logos/discovery.png'],
 ];
 
@@ -503,7 +497,7 @@ export const DEFAULT_SMART_FAVORITE_TV_CHANNELS: TvChannel[] = [
   {
     id: 'Euronews Россия orig_http://f88e89c9.rossteleccom.net/iptv/5FSQ7FGUKA3FRZ/9215/index.m3u8',
     name: 'Euronews Россия orig',
-    logo: 'https://upload.wikimedia.org/wikipedia/commons/thumb/d/d7/Euronews._2016_alternative_logo.png/240px-Euronews._2016_alternative_logo.png',
+    logo: 'https://epg.one/img/2266.png',
     url: 'http://f88e89c9.rossteleccom.net/iptv/5FSQ7FGUKA3FRZ/9215/index.m3u8',
     group: 'HD Orig',
     countryCode: 'RU',
@@ -514,7 +508,7 @@ export const DEFAULT_SMART_FAVORITE_TV_CHANNELS: TvChannel[] = [
   {
     id: 'Известия orig_http://f88e89c9.rossteleccom.net/iptv/5FSQ7FGUKA3FRZ/9216/index.m3u8',
     name: 'Известия orig',
-    logo: 'https://ngrch.github.io/iptv/logos/izvestia.png',
+    logo: 'https://epg.one/img/2271.png',
     url: 'http://f88e89c9.rossteleccom.net/iptv/5FSQ7FGUKA3FRZ/18039/index.m3u8',
     group: 'HD Orig',
     countryCode: 'RU',
@@ -525,7 +519,7 @@ export const DEFAULT_SMART_FAVORITE_TV_CHANNELS: TvChannel[] = [
   {
     id: 'РБК FHD_http://f88e89c9.rossteleccom.net/iptv/5FSQ7FGUKA3FRZ/2404/index.m3u8',
     name: 'РБК FHD',
-    logo: 'https://ngrch.github.io/iptv/logos/rbk.png',
+    logo: 'https://epg.one/img/743.png',
     url: 'http://f88e89c9.rossteleccom.net/iptv/5FSQ7FGUKA3FRZ/2404/index.m3u8',
     group: 'HD Orig',
     countryCode: 'RU',
@@ -547,7 +541,7 @@ export const DEFAULT_SMART_FAVORITE_TV_CHANNELS: TvChannel[] = [
   {
     id: 'Известия HD_http://f88e89c9.rossteleccom.net/iptv/5FSQ7FGUKA3FRZ/18039/index.m3u8',
     name: 'Известия HD',
-    logo: 'https://ngrch.github.io/iptv/logos/izvestia.png',
+    logo: 'https://epg.one/img/2271.png',
     url: 'http://f88e89c9.rossteleccom.net/iptv/5FSQ7FGUKA3FRZ/18039/index.m3u8',
     group: 'новости',
     countryCode: 'RU',
@@ -580,7 +574,7 @@ export const DEFAULT_SMART_FAVORITE_TV_CHANNELS: TvChannel[] = [
   {
     id: 'VF Орел и решка_http://f88e89c9.rossteleccom.net/iptv/5FSQ7FGUKA3FRZ/31476/index.m3u8',
     name: 'VF Орел и решка',
-    logo: '',
+    logo: 'https://epg.one/img/9328.png',
     url: 'http://f88e89c9.rossteleccom.net/iptv/5FSQ7FGUKA3FRZ/31476/index.m3u8',
     group: 'развлекательные',
     countryCode: 'RU',
@@ -591,7 +585,7 @@ export const DEFAULT_SMART_FAVORITE_TV_CHANNELS: TvChannel[] = [
   {
     id: 'Кухня HD_http://f88e89c9.rossteleccom.net/iptv/5FSQ7FGUKA3FRZ/15132/index.m3u8',
     name: 'Кухня HD',
-    logo: '',
+    logo: 'https://epg.one/img/614.png',
     url: 'http://f88e89c9.rossteleccom.net/iptv/5FSQ7FGUKA3FRZ/15132/index.m3u8',
     group: 'развлекательные',
     countryCode: 'RU',
@@ -679,7 +673,7 @@ export const DEFAULT_SMART_FAVORITE_TV_CHANNELS: TvChannel[] = [
   {
     id: 'Viju+ Megahit HD orig_http://f88e89c9.rossteleccom.net/iptv/5FSQ7FGUKA3FRZ/5081/index.m3u8',
     name: 'Viju+ Megahit HD orig',
-    logo: 'https://ngrch.github.io/iptv/logos/viju_megahit.png',
+    logo: 'https://epg.one/img/1012.png',
     url: 'http://f88e89c9.rossteleccom.net/iptv/5FSQ7FGUKA3FRZ/201/index.m3u8',
     group: 'HD Orig',
     countryCode: 'RU',
@@ -690,7 +684,7 @@ export const DEFAULT_SMART_FAVORITE_TV_CHANNELS: TvChannel[] = [
   {
     id: 'Viju+ Premiere HD orig_http://f88e89c9.rossteleccom.net/iptv/5FSQ7FGUKA3FRZ/5079/index.m3u8',
     name: 'Viju+ Premiere HD orig',
-    logo: 'https://ngrch.github.io/iptv/logos/viju_premiere.png',
+    logo: 'https://epg.one/img/1013.png',
     url: 'http://f88e89c9.rossteleccom.net/iptv/5FSQ7FGUKA3FRZ/202/index.m3u8',
     group: 'HD Orig',
     countryCode: 'RU',
@@ -701,7 +695,7 @@ export const DEFAULT_SMART_FAVORITE_TV_CHANNELS: TvChannel[] = [
   {
     id: 'Viju+ Serial HD orig_http://f88e89c9.rossteleccom.net/iptv/5FSQ7FGUKA3FRZ/9245/index.m3u8',
     name: 'Viju+ Serial HD orig',
-    logo: 'https://ngrch.github.io/iptv/logos/viju_serial.png',
+    logo: 'https://epg.one/img/2838.png',
     url: 'http://f88e89c9.rossteleccom.net/iptv/5FSQ7FGUKA3FRZ/2443/index.m3u8',
     group: 'HD Orig',
     countryCode: 'RU',
@@ -712,7 +706,7 @@ export const DEFAULT_SMART_FAVORITE_TV_CHANNELS: TvChannel[] = [
   {
     id: 'Amedia Premium FHD orig_http://f88e89c9.rossteleccom.net/iptv/5FSQ7FGUKA3FRZ/9233/index.m3u8',
     name: 'Amedia Premium FHD orig',
-    logo: 'https://ngrch.github.io/iptv/logos/amedia_premium.png',
+    logo: 'https://epg.one/img/1372.png',
     url: 'http://f88e89c9.rossteleccom.net/iptv/5FSQ7FGUKA3FRZ/229/index.m3u8',
     group: 'HD Orig',
     countryCode: 'RU',
@@ -723,7 +717,7 @@ export const DEFAULT_SMART_FAVORITE_TV_CHANNELS: TvChannel[] = [
   {
     id: 'Amedia Hit HD orig_http://f88e89c9.rossteleccom.net/iptv/5FSQ7FGUKA3FRZ/9070/index.m3u8',
     name: 'Amedia Hit HD orig',
-    logo: 'https://ngrch.github.io/iptv/logos/amedia_hit.png',
+    logo: 'https://epg.one/img/2007.png',
     url: 'http://f88e89c9.rossteleccom.net/iptv/5FSQ7FGUKA3FRZ/6010/index.m3u8',
     group: 'HD Orig',
     countryCode: 'RU',
@@ -745,7 +739,7 @@ export const DEFAULT_SMART_FAVORITE_TV_CHANNELS: TvChannel[] = [
   {
     id: 'Остросюжетное HD orig_http://f88e89c9.rossteleccom.net/iptv/5FSQ7FGUKA3FRZ/9044/index.m3u8',
     name: 'Остросюжетное HD orig',
-    logo: 'https://ngrch.github.io/iptv/logos/ostrosyuzhetnoe.png',
+    logo: 'https://epg.one/img/1588.png',
     url: 'http://f88e89c9.rossteleccom.net/iptv/5FSQ7FGUKA3FRZ/904/index.m3u8',
     group: 'HD Orig',
     countryCode: 'RU',
@@ -756,7 +750,7 @@ export const DEFAULT_SMART_FAVORITE_TV_CHANNELS: TvChannel[] = [
   {
     id: 'VF Netflix_http://f88e89c9.rossteleccom.net/iptv/5FSQ7FGUKA3FRZ/19427/index.m3u8',
     name: 'VF Netflix',
-    logo: '',
+    logo: 'https://assets.nflxext.com/us/ffe/siteui/common/icons/nficon2023.ico',
     url: 'http://f88e89c9.rossteleccom.net/iptv/5FSQ7FGUKA3FRZ/19427/index.m3u8',
     group: 'кино',
     countryCode: 'RU',
@@ -767,7 +761,7 @@ export const DEFAULT_SMART_FAVORITE_TV_CHANNELS: TvChannel[] = [
   {
     id: 'VF Кино 4K_http://f88e89c9.rossteleccom.net/iptv/5FSQ7FGUKA3FRZ/11114/index.m3u8',
     name: 'VF Кино 4K',
-    logo: '',
+    logo: 'https://epg.one/img/2804.png',
     url: 'http://f88e89c9.rossteleccom.net/iptv/5FSQ7FGUKA3FRZ/11114/index.m3u8',
     group: '4K',
     countryCode: 'RU',
@@ -826,18 +820,47 @@ function classifyMoldoveneascaGroup(rawTitle: string): string {
   return 'General';
 }
 
-function resolveFallbackLogo(channelName: string, existingLogo: string): string {
+const KNOWN_BROKEN_TV_LOGO_RE =
+  /iptvx\.one|imgur\.com|wikia\.nocookie\.net|upload\.wikimedia\.org\/wikipedia\/commons\/thumb\/.*\/240px-|ngrch\.github\.io\/iptv\/logos\/(?:izvestia|rbk|viju_megahit|viju_premiere|viju_serial|amedia_premium|amedia_hit|ostrosyuzhetnoe)\.png|static\.cinemagia\.ro\/img\/tv_station\/look-sport-plus\.jpg/i;
+
+function normalizeTvLogoUrl(url?: string | null): string {
+  const clean = String(url || '').trim();
+  if (!clean) return '';
+  if (clean.startsWith('http://epg.one/')) {
+    return `https://${clean.slice('http://'.length)}`;
+  }
+  return clean;
+}
+
+/**
+ * Heals missing or dead/404 TV channel logo URLs (including already-saved favorites on QNAP)
+ * using verified HTTPS rules and live EPG `<icon>` metadata so browsers NEVER show broken `[?]` boxes.
+ */
+export function resolveSafeTvChannelLogo(
+  channelName: string,
+  existingLogo?: string | null,
+  epgIcon?: string | null
+): string {
+  const cleanExisting = normalizeTvLogoUrl(existingLogo);
+  const isBroken = !cleanExisting || KNOWN_BROKEN_TV_LOGO_RE.test(cleanExisting);
+  if (!isBroken) {
+    return cleanExisting;
+  }
+  const cleanName = String(channelName || '').trim();
   for (const [pattern, logoUrl] of FALLBACK_LOGO_RULES) {
-    if (pattern.test(channelName)) {
-      if (
-        !existingLogo ||
-        /iptvx\.one|imgur\.com|wikia\.nocookie\.net/i.test(existingLogo)
-      ) {
-        return logoUrl;
-      }
+    if (pattern.test(cleanName)) {
+      return logoUrl;
     }
   }
-  return existingLogo || '';
+  const cleanEpg = normalizeTvLogoUrl(epgIcon);
+  if (cleanEpg && !KNOWN_BROKEN_TV_LOGO_RE.test(cleanEpg)) {
+    return cleanEpg;
+  }
+  return '';
+}
+
+function resolveFallbackLogo(channelName: string, existingLogo: string): string {
+  return resolveSafeTvChannelLogo(channelName, existingLogo);
 }
 
 export function parseM3uPlaylist(
@@ -923,7 +946,7 @@ export function parseM3uPlaylist(
 
       // Upgrade dead Channel One IP in global index.m3u to working Full HD stream
       if (/31\.148\.48\.15\/Pervii_kanal_HD/i.test(streamUrl)) {
-        streamUrl = 'https://stream3.cinerama.uz/1214/mono.m3u8';
+        streamUrl = 'https://flussonic.mkpnet.ru/tv-4f9598ab5f91dca4/video.m3u8';
       }
 
       if (!isCustomImport) {
