@@ -59,6 +59,7 @@ import {
   Minus,
   Download,
   Airplay,
+  Youtube,
 } from 'lucide-react';
 import { usePwaInstallPrompt } from '../hooks/usePwaInstallPrompt';
 import { useAppleControlCenterBridge } from '../hooks/useAppleControlCenterBridge';
@@ -80,6 +81,7 @@ import {
   saveSeriesEpisodeSortDesc,
   type CinemetaItem,
   type EpisodeProgress,
+  type YouTubeVideoCardItem,
 } from './smartTvLampaHelpers';
 import {
   formatRemoteVodEpisodeLabel,
@@ -254,6 +256,11 @@ interface RemoteCatalogItem {
   imdbId?: string;
   kpId?: string;
   iedemFid?: number;
+  ytVideoId?: string;
+  ytChannel?: string;
+  ytDuration?: string;
+  ytDurationSec?: number;
+  ytViews?: string;
   name: string;
   nameOriginal?: string;
   country?: string;
@@ -963,7 +970,7 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
   } | null>(null);
   const [startingRadioStationId, setStartingRadioStationId] = useState<string | null>(null);
   const onlineAudioZonesCount = useMemo(
-    () => audioZonesState.zones.filter((z) => z.online).length,
+    () => audioZonesState.zones.filter((z) => z.online && !z.hidden).length,
     [audioZonesState.zones]
   );
   const activeHardwareAudioZone = useMemo(
@@ -1731,7 +1738,7 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
     const timer = window.setTimeout(async () => {
       setIsSearching(true);
       try {
-        const [kpRes, movRes, serRes, ruRes, flRes] = await Promise.allSettled([
+        const [kpRes, movRes, serRes, ruRes, flRes, ytRes] = await Promise.allSettled([
           fetch(
             `https://kinopoiskapiunofficial.tech/api/v2.2/films?keyword=${encodeURIComponent(q)}&page=1`,
             { headers: { 'X-API-KEY': '8c8e1a50-6322-4135-8875-5d40a5420d86' } }
@@ -1748,6 +1755,13 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
                 .then((r) => (r.ok ? r.json() : { items: [] }))
                 .catch(() => ({ items: [] }))
             : Promise.resolve({ items: [] }),
+          fetch(
+            isLocalHomeServer()
+              ? buildFileListApiUrl(`/api/youtube/search?q=${encodeURIComponent(q)}`)
+              : `/api/youtube/search?q=${encodeURIComponent(q)}`
+          )
+            .then((r) => (r.ok ? r.json() : { items: [] }))
+            .catch(() => ({ items: [] })),
         ]);
 
         if (cancelled) return;
@@ -1848,6 +1862,27 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
               releaseInfo: f.year ? String(f.year) : undefined,
               rating: f.ratingKinopoisk ? String(f.ratingKinopoisk) : undefined,
               genres: kpGenres,
+              sourceOrder: idx,
+            });
+          });
+        }
+
+        if (ytRes.status === 'fulfilled' && Array.isArray(ytRes.value?.items)) {
+          ytRes.value.items.slice(0, 18).forEach((v: YouTubeVideoCardItem, idx: number) => {
+            if (!v?.videoId || !v?.title) return;
+            const yearInTitle = String(v.title).match(/\b(19\d{2}|20\d{2})\b/)?.[1];
+            out.push({
+              id: `yt_${v.videoId}`,
+              ytVideoId: v.videoId,
+              ytChannel: v.channel || 'YouTube',
+              ytDuration: v.duration || undefined,
+              ytDurationSec: Number(v.durationSec || 0) || undefined,
+              ytViews: v.views || undefined,
+              type: 'movie',
+              name: v.title,
+              poster:
+                v.thumb || `https://i.ytimg.com/vi/${encodeURIComponent(v.videoId)}/hqdefault.jpg`,
+              releaseInfo: yearInTitle,
               sourceOrder: idx,
             });
           });
@@ -4093,6 +4128,19 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
         ? 'QNAP Live'
         : 'Cloud';
 
+  const handlePlayYouTubeOnTarget = useCallback(
+    (video: YouTubeVideoCardItem) => {
+      if (!video?.videoId) return;
+      triggerSoftHaptic(10);
+      void sendCmd(
+        'play_youtube',
+        { video },
+        `YouTube pe ${targetDevice?.deviceName || 'TV'}: ${video.title}`
+      );
+    },
+    [sendCmd, targetDevice?.deviceName]
+  );
+
   const openActiveVodDetail = useCallback(() => {
     if (!activeVod) return;
     triggerSoftHaptic(8);
@@ -6086,6 +6134,9 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
                     ...(processedSearch.countsByCategory.show > 0
                       ? [{ id: 'show' as const, label: 'Emisiuni', count: processedSearch.countsByCategory.show }]
                       : []),
+                    ...(processedSearch.countsByCategory.youtube > 0
+                      ? [{ id: 'youtube' as const, label: 'YouTube', count: processedSearch.countsByCategory.youtube }]
+                      : []),
                   ] as const
                 ).map((cat) => {
                   const isActive = searchCatFilter === cat.id;
@@ -6210,8 +6261,83 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
                 </div>
               ) : (() => {
                 const renderSearchCard = (item: RemoteCatalogItem) => {
-                  const safePoster = resolveSafeVodPosterUrl(item) || item.poster;
                   const bucket = classifyRemoteSearchBucket(item);
+                  if (bucket === 'youtube' && item.ytVideoId) {
+                    const ytThumb =
+                      item.poster ||
+                      `https://i.ytimg.com/vi/${encodeURIComponent(item.ytVideoId)}/hqdefault.jpg`;
+                    const ytPayload: YouTubeVideoCardItem = {
+                      videoId: item.ytVideoId,
+                      title: item.name,
+                      channel: item.ytChannel || 'YouTube',
+                      duration: item.ytDuration || '',
+                      durationSec: item.ytDurationSec || 0,
+                      views: item.ytViews || '',
+                      published: '',
+                      thumb: ytThumb,
+                    };
+                    return (
+                      <div
+                        key={`yt_${item.ytVideoId}`}
+                        role="button"
+                        tabIndex={0}
+                        data-remote-search-card="true"
+                        data-remote-yt-card="true"
+                        onClick={() => handlePlayYouTubeOnTarget(ytPayload)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            handlePlayYouTubeOnTarget(ytPayload);
+                          }
+                        }}
+                        className="group rounded-2xl bg-[#121318] hover:bg-[#191B23] border border-white/[0.08] p-3 flex items-center gap-3 min-w-0 cursor-pointer transition"
+                      >
+                        <div className="relative w-24 h-[54px] rounded-xl overflow-hidden shrink-0 bg-zinc-900 border border-white/10">
+                          <img
+                            src={ytThumb}
+                            alt={item.name}
+                            referrerPolicy="no-referrer"
+                            className="w-full h-full object-cover"
+                          />
+                          {item.ytDuration && (
+                            <span className="absolute bottom-1 right-1 px-1 py-0.5 rounded bg-black/85 text-white text-[10px] font-semibold tabular-nums leading-none">
+                              {item.ytDuration}
+                            </span>
+                          )}
+                        </div>
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="text-sm font-semibold text-white line-clamp-2 leading-snug group-hover:text-[#E2BE74] transition-colors">
+                            {item.name}
+                          </div>
+                          <div className="flex items-center gap-1.5 text-xs text-white/60 flex-wrap">
+                            <span className="px-2 py-0.5 rounded-md text-[11px] font-semibold border bg-red-500/15 text-red-400 border-red-500/30">
+                              YouTube
+                            </span>
+                            {item.ytChannel && (
+                              <span className="text-white/75 truncate max-w-[160px]">
+                                {item.ytChannel}
+                              </span>
+                            )}
+                            {item.ytViews && (
+                              <span className="text-white/45 truncate">· {item.ytViews}</span>
+                            )}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handlePlayYouTubeOnTarget(ytPayload);
+                          }}
+                          className="min-h-[42px] px-3.5 rounded-xl bg-[#E2BE74] hover:bg-[#ecd091] text-black text-xs font-bold inline-flex items-center gap-1.5 shrink-0 active:scale-95 transition cursor-pointer"
+                        >
+                          <Play className="w-3.5 h-3.5 fill-current" />
+                          <span>Redă</span>
+                        </button>
+                      </div>
+                    );
+                  }
+                  const safePoster = resolveSafeVodPosterUrl(item) || item.poster;
                   const yearNum = extractRemoteItemYear(item.releaseInfo);
                   const typeLabel =
                     bucket === 'show' ? 'Emisiune' : bucket === 'series' ? 'Serial' : 'Film';
@@ -6310,6 +6436,8 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
                                 <Film className="w-3.5 h-3.5 text-[#E2BE74]" />
                               ) : sec.bucket === 'series' ? (
                                 <Tv className="w-3.5 h-3.5 text-sky-400" />
+                              ) : sec.bucket === 'youtube' ? (
+                                <Youtube className="w-3.5 h-3.5 text-red-500" />
                               ) : (
                                 <Clapperboard className="w-3.5 h-3.5 text-purple-400" />
                               )}
@@ -6342,6 +6470,7 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
             <RemoteCatalogBrowser
               section={selectedCatalogSection}
               onSelectItem={(item) => setDetailModalItem(item)}
+              onPlayYouTube={handlePlayYouTubeOnTarget}
             />
           )}
         </div>
@@ -6354,6 +6483,7 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
           <RemoteCatalogBrowser
             section={selectedCatalogSection}
             onSelectItem={(item) => setDetailModalItem(item)}
+            onPlayYouTube={handlePlayYouTubeOnTarget}
           />
         </div>
       );
@@ -7878,6 +8008,7 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
               { id: 'uhd_4k', label: '4K UHD' },
               { id: 'iedem_vod', label: 'Kinozal RU' },
               { id: 'ru_shows', label: 'Emisiuni RU' },
+              { id: 'youtube', label: 'YouTube' },
             ] as const
           ).map((sec) => {
             const isSel = activeTab === 'catalog' && selectedCatalogSection === sec.id;
@@ -7885,10 +8016,16 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
               <button
                 key={sec.id}
                 type="button"
+                data-remote-sidebar-cat={sec.id}
                 onClick={() => pickBrowseCatalog(sec.id)}
                 className={itemCls(isSel)}
               >
-                <span className="truncate">{sec.label}</span>
+                <span className="inline-flex items-center gap-2 truncate">
+                  {sec.id === 'youtube' && (
+                    <Youtube className={`w-3.5 h-3.5 shrink-0 ${isSel ? 'text-black' : 'text-red-500'}`} />
+                  )}
+                  <span className="truncate">{sec.label}</span>
+                </span>
                 <ChevronRight className={`w-3.5 h-3.5 shrink-0 ${isSel ? 'opacity-80' : 'opacity-45'}`} />
               </button>
             );

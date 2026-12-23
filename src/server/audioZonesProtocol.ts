@@ -91,6 +91,7 @@ export interface AudioZoneInfo {
   port: number;
   online: boolean;
   isManual?: boolean;
+  hidden?: boolean;
   groupId: string;
   coordinatorId: string;
   isCoordinator: boolean;
@@ -1024,4 +1025,90 @@ export function computeAirPlaySyncSkewSummary(
   const totalReanchors = members.reduce((sum, m) => sum + Math.max(0, m.reanchors || 0), 0);
   const needsResync = maxSkewMs > 20 || totalReanchors > 0 || timingMode === 'mixed';
   return { maxSkewMs, timingMode, totalReanchors, needsResync };
+}
+
+/**
+ * When a Sonos group coordinator leaves its own multi-room group via `BecomeCoordinatorOfStandaloneGroup`,
+ * Sonos S2 delegates active playback to one of the remaining group members and returns its RINCON ID in
+ * `<DelegatedGroupCoordinatorID>`. Resolves that new coordinator zone cleanly (with member-list fallback).
+ */
+export function resolveDelegatedSonosCoordinator(params: {
+  ungroupedMember: Pick<AudioZoneInfo, 'id' | 'kind' | 'isCoordinator' | 'coordinatorId' | 'groupMemberIds'>;
+  soapResponseXml?: string | null;
+  zones: readonly AudioZoneInfo[];
+}): AudioZoneInfo | null {
+  const { ungroupedMember, soapResponseXml, zones } = params;
+  if (
+    ungroupedMember.kind !== 'sonos' ||
+    !ungroupedMember.isCoordinator ||
+    ungroupedMember.groupMemberIds.length <= 1
+  ) {
+    return null;
+  }
+
+  const remaining = zones.filter(
+    (z) =>
+      z.kind === 'sonos' &&
+      z.online &&
+      z.id !== ungroupedMember.id &&
+      (z.coordinatorId === ungroupedMember.coordinatorId ||
+        ungroupedMember.groupMemberIds.includes(z.id))
+  );
+  if (remaining.length === 0) return null;
+
+  const delegatedRaw = soapResponseXml
+    ? extractSoapTagValue(soapResponseXml, 'DelegatedGroupCoordinatorID').trim()
+    : '';
+  if (delegatedRaw) {
+    const cleanUuid = delegatedRaw.replace(/^sonos:/i, '').trim();
+    const matched = remaining.find(
+      (z) => z.uuid === cleanUuid || z.id === `sonos:${cleanUuid}`
+    );
+    if (matched) return matched;
+  }
+
+  return remaining[0] || null;
+}
+
+/**
+ * Splits discovered hardware zones into visible rows and user-hidden rows.
+ */
+export function filterVisibleAudioZones(
+  zones: readonly AudioZoneInfo[],
+  hiddenZoneIds?: ReadonlySet<string> | readonly string[] | null
+): { visible: AudioZoneInfo[]; hidden: AudioZoneInfo[] } {
+  const hiddenSet =
+    hiddenZoneIds instanceof Set
+      ? hiddenZoneIds
+      : Array.isArray(hiddenZoneIds)
+        ? new Set(hiddenZoneIds)
+        : null;
+  const visible: AudioZoneInfo[] = [];
+  const hidden: AudioZoneInfo[] = [];
+  for (const z of zones) {
+    const isHidden = hiddenSet ? hiddenSet.has(z.id) : Boolean(z.hidden);
+    if (isHidden) hidden.push(z);
+    else visible.push(z);
+  }
+  return { visible, hidden };
+}
+
+/**
+ * Reconciles reported AirPlay 2 multi-room members against actual live worker state.
+ * Guarantees we NEVER display Phantom/Sonos as "connected / AirPlay 2 Sync" when no live
+ * AirPlay 2 session is running or a speaker's worker disconnected.
+ */
+export function resolveLiveAirPlaySyncMemberIds(params: {
+  configuredMemberIds: readonly string[];
+  validOnlineIds: readonly string[];
+  sessionActive: boolean;
+  liveWorkerMemberIds: readonly string[];
+}): string[] {
+  if (!params.sessionActive) return [];
+  const validSet = new Set(params.validOnlineIds.filter(Boolean));
+  const liveSet = new Set(params.liveWorkerMemberIds.filter(Boolean));
+  const clean = Array.from(
+    new Set(params.configuredMemberIds.filter((id) => validSet.has(id) && liveSet.has(id)))
+  );
+  return clean.length >= 2 ? clean : [];
 }

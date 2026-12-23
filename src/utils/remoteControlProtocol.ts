@@ -180,6 +180,7 @@ export type RemoteCommandType =
   | 'select_torrent'
   | 'cycle_fit'
   | 'open_vod'
+  | 'play_youtube'
   | 'play_tv_channel'
   | 'tv_channel_step'
   | 'play_radio_station'

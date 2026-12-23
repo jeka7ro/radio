@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   Film,
   Loader2,
+  Play,
   Star,
 } from 'lucide-react';
 import {
@@ -18,9 +19,11 @@ import {
 } from '../../services/deviceContinuityService';
 import type { RemoteDetailItem } from './RemoteVodDetailModal';
 import {
+  YOUTUBE_CATEGORIES,
   handleVodPosterImgError,
   resolveSafeVodPosterUrl,
   type CinemetaItem,
+  type YouTubeVideoCardItem,
 } from '../../views/smartTvLampaHelpers';
 
 export type RemoteBrowseSectionId =
@@ -30,11 +33,13 @@ export type RemoteBrowseSectionId =
   | 'series'
   | 'uhd_4k'
   | 'iedem_vod'
-  | 'ru_shows';
+  | 'ru_shows'
+  | 'youtube';
 
 interface RemoteCatalogBrowserProps {
   section: RemoteBrowseSectionId;
   onSelectItem: (item: RemoteDetailItem) => void;
+  onPlayYouTube?: (video: YouTubeVideoCardItem) => void;
 }
 
 const MOVIE_GENRES = [
@@ -126,10 +131,13 @@ function dedupeItems(list: RemoteDetailItem[]): RemoteDetailItem[] {
 export const RemoteCatalogBrowser: React.FC<RemoteCatalogBrowserProps> = ({
   section,
   onSelectItem,
+  onPlayYouTube,
 }) => {
   const [subFilter, setSubFilter] = useState<string>('all');
   const [kinozalFid, setKinozalFid] = useState<number>(2);
   const [ruNetwork, setRuNetwork] = useState<IedemTvShowNetworkId>('all');
+  const [ytCategoryId, setYtCategoryId] = useState<string>(YOUTUBE_CATEGORIES[0].id);
+  const [ytItems, setYtItems] = useState<YouTubeVideoCardItem[]>([]);
   const [pageSkip, setPageSkip] = useState<number>(0);
 
   const [catalogItems, setCatalogItems] = useState<RemoteDetailItem[]>([]);
@@ -155,6 +163,22 @@ export const RemoteCatalogBrowser: React.FC<RemoteCatalogBrowserProps> = ({
 
     const loadCatalog = async () => {
       try {
+        if (section === 'youtube') {
+          const catObj =
+            YOUTUBE_CATEGORIES.find((c) => c.id === ytCategoryId) || YOUTUBE_CATEGORIES[0];
+          const url = isLocalHomeServer()
+            ? buildFileListApiUrl(`/api/youtube/search?q=${encodeURIComponent(catObj.query)}`)
+            : `/api/youtube/search?q=${encodeURIComponent(catObj.query)}`;
+          const res = await fetch(url)
+            .then((r) => (r.ok ? r.json() : { items: [] }))
+            .catch(() => ({ items: [] }));
+          if (cancelled) return;
+          const list: YouTubeVideoCardItem[] = Array.isArray(res?.items) ? res.items : [];
+          setYtItems(list);
+          setHasMore(false);
+          return;
+        }
+
         let fetched: RemoteDetailItem[] = [];
         let canLoadMore = false;
 
@@ -306,7 +330,100 @@ export const RemoteCatalogBrowser: React.FC<RemoteCatalogBrowserProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [section, subFilter, kinozalFid, ruNetwork, pageSkip]);
+  }, [section, subFilter, kinozalFid, ruNetwork, ytCategoryId, pageSkip]);
+
+  if (section === 'youtube') {
+    return (
+      <div className="space-y-3.5" data-remote-youtube-browser="true">
+        <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 remote-no-scrollbar">
+          {YOUTUBE_CATEGORIES.map((cat) => (
+            <button
+              key={cat.id}
+              type="button"
+              onClick={() => setYtCategoryId(cat.id)}
+              style={{ touchAction: 'manipulation' }}
+              className={`shrink-0 min-h-[38px] px-3.5 rounded-full text-xs font-semibold border transition cursor-pointer ${
+                ytCategoryId === cat.id
+                  ? 'bg-[#E2BE74] text-black border-[#E2BE74]'
+                  : 'bg-[#121318] hover:bg-[#191B23] text-white/80 border-white/[0.08]'
+              }`}
+            >
+              {cat.label}
+            </button>
+          ))}
+        </div>
+
+        {isLoading ? (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3.5">
+            {Array.from({ length: 8 }).map((_, idx) => (
+              <div
+                key={idx}
+                className="aspect-video rounded-2xl bg-[#121318] border border-white/[0.06] animate-pulse"
+              />
+            ))}
+          </div>
+        ) : ytItems.length === 0 ? (
+          <div className="rounded-2xl bg-[#121318] border border-white/[0.08] p-8 text-center">
+            <p className="text-sm font-medium text-white/75">
+              Nu s-au putut încărca clipurile YouTube.
+            </p>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3.5">
+            {ytItems.map((vid) => {
+              const thumb =
+                vid.thumb || `https://i.ytimg.com/vi/${encodeURIComponent(vid.videoId)}/hqdefault.jpg`;
+              return (
+                <button
+                  key={vid.videoId}
+                  type="button"
+                  data-yt-card="true"
+                  onClick={() => onPlayYouTube?.(vid)}
+                  style={{ touchAction: 'manipulation' }}
+                  className="group text-left rounded-2xl bg-[#121318] hover:bg-[#191B23] border border-white/[0.08] overflow-hidden active:scale-[0.98] transition cursor-pointer flex flex-col min-w-0"
+                >
+                  <div className="relative w-full aspect-video bg-zinc-900 overflow-hidden">
+                    <img
+                      src={thumb}
+                      alt={vid.title}
+                      loading="lazy"
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-300"
+                    />
+                    <div
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/70 via-transparent to-black/20"
+                    />
+                    <span className="absolute top-2 left-2 px-1.5 py-0.5 rounded-md bg-red-600/90 text-white text-[10px] font-bold leading-none">
+                      YouTube
+                    </span>
+                    {vid.duration && (
+                      <span className="absolute bottom-2 right-2 px-1.5 py-0.5 rounded-md bg-black/80 text-white text-[11px] font-semibold tabular-nums leading-none">
+                        {vid.duration}
+                      </span>
+                    )}
+                    <span className="absolute inset-0 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity">
+                      <span className="w-11 h-11 rounded-full bg-[#E2BE74] text-black flex items-center justify-center shadow-lg">
+                        <Play className="w-5 h-5 fill-current ml-0.5" />
+                      </span>
+                    </span>
+                  </div>
+                  <div className="p-3 min-w-0 space-y-1">
+                    <div className="text-xs sm:text-[13px] font-semibold text-white line-clamp-2 leading-snug group-hover:text-[#E2BE74] transition-colors">
+                      {vid.title}
+                    </div>
+                    <div className="text-[11px] text-white/55 truncate">
+                      {[vid.channel, vid.views].filter(Boolean).join(' · ')}
+                    </div>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-3.5">

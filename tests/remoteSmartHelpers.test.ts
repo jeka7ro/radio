@@ -361,4 +361,59 @@ describe('Remote Smart Search Ranking, Filtering & Category Grouping', () => {
     assert.equal(exactSearch.items.some((x) => x.id === 'tt40114973'), true);
     assert.equal(exactSearch.items[0].name, 'Tell Your Friends');
   });
+
+  it('includes YouTube concerts/videos in /remote search (e.g. Жара Новый Год 2026) while keeping exact Film matches #1', () => {
+    const ytConcert = {
+      id: 'yt_iAwdfQlGkSE',
+      ytVideoId: 'iAwdfQlGkSE',
+      ytChannel: 'ЖАРА TV',
+      ytDuration: '3:15:00',
+      ytDurationSec: 11700,
+      type: 'movie' as const,
+      name: 'Концерт Жара Новый Год 2026',
+      poster: 'https://i.ytimg.com/vi/iAwdfQlGkSE/hqdefault.jpg',
+      releaseInfo: '2026',
+      sourceOrder: 0,
+    };
+    const ytBonus = {
+      id: 'yt_6F7D0rh56Xo',
+      ytVideoId: '6F7D0rh56Xo',
+      ytChannel: 'ЖАРА TV',
+      ytDuration: '2:39:58',
+      type: 'movie' as const,
+      name: 'Музыкальная премия ЖАРА 2026',
+      poster: 'https://i.ytimg.com/vi/6F7D0rh56Xo/hqdefault.jpg',
+      releaseInfo: '2026',
+      sourceOrder: 1,
+    };
+
+    const zhara = processRemoteSearchResults([ytConcert, ytBonus], 'Жара Новый Год 2026');
+    assert.equal(zhara.countsByCategory.youtube, 2);
+    assert.equal(zhara.items[0].ytVideoId, 'iAwdfQlGkSE');
+    assert.equal(zhara.groupedSections[0].bucket, 'youtube');
+    assert.equal(zhara.groupedSections[0].label, 'YouTube');
+
+    // Exact Film match MUST still rank #1 above YouTube clips!
+    const kyfFilm = {
+      id: 'tt2474958',
+      imdbId: 'tt2474958',
+      type: 'movie' as const,
+      name: 'Kill Your Friends',
+      releaseInfo: '2015',
+      poster: 'https://p/kyf.jpg',
+      sourceOrder: 0,
+    };
+    const kyfTrailer = {
+      id: 'yt_abc123',
+      ytVideoId: 'abc123',
+      ytChannel: 'StudioCanal',
+      type: 'movie' as const,
+      name: 'Kill Your Friends Official Trailer',
+      poster: 'https://i.ytimg.com/vi/abc123/hqdefault.jpg',
+      sourceOrder: 0,
+    };
+    const mixed = processRemoteSearchResults([kyfTrailer, kyfFilm], 'Kill Your Friends');
+    assert.equal(mixed.items[0].id, 'tt2474958');
+    assert.equal(mixed.countsByCategory.youtube, 1);
+  });
 });

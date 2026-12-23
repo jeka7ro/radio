@@ -101,6 +101,7 @@ export interface FilmioRemoteReceiverInput {
     onSelectServer: (serverId: string) => void;
     onSelectTorrent: (torrentId: number) => void;
     onClosePlayer: () => void;
+    onPlayYouTube?: (video: Record<string, unknown>) => void;
     onPlayTvChannel: (channel: Record<string, unknown>) => void;
     onStepTvChannel: (delta: 1 | -1) => void;
     onCloseTvPlayer: () => void;
@@ -432,6 +433,17 @@ export function useFilmioRemoteReceiver(input: FilmioRemoteReceiverInput): void 
             startSec: typeof p.startSec === 'number' ? p.startSec : undefined,
           });
           toast(`Se deschide: ${String(item.name || 'Video')}`);
+        }
+        break;
+      }
+
+      case 'play_youtube': {
+        const vid = p.video && typeof p.video === 'object' ? (p.video as Record<string, unknown>) : null;
+        if (vid && String(vid.videoId || '').trim()) {
+          if (cur.liveTv) h.onCloseTvPlayer();
+          if (cur.radio) h.onStopRadio();
+          h.onPlayYouTube?.(vid);
+          toast(`YouTube: ${String(vid.title || 'Video')}`);
         }
         break;
       }

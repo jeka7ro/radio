@@ -15,6 +15,7 @@ import {
   computeZoneVolumeUpdate,
   expandAirPlaySyncGroupJoinMembers,
   extractSoapTagValue,
+  filterVisibleAudioZones,
   formatDevialetSourceLabel,
   formatHhMmSs,
   isClientOnHomeAudioLan,
@@ -24,6 +25,8 @@ import {
   parseHhMmSs,
   parseSonosZoneGroupStateXml,
   pickNextQueueTrack,
+  resolveDelegatedSonosCoordinator,
+  resolveLiveAirPlaySyncMemberIds,
   resolveSonosGroupHost,
   shouldAutoAdvanceZone,
   type AudioZoneInfo,
@@ -865,4 +868,114 @@ test('computeAirPlaySyncSkewSummary detects perfect 0ms PTP lock vs mixed clock 
   ]);
   assert.equal(mixedClock.timingMode, 'mixed');
   assert.equal(mixedClock.needsResync, true);
+});
+
+test('resolveDelegatedSonosCoordinator transfers playback to remaining Sonos member when coordinator leaves group', () => {
+  const mk = (id: string, name: string, overrides: Partial<AudioZoneInfo> = {}): AudioZoneInfo => ({
+    id,
+    uuid: id.replace(/^sonos:/, ''),
+    kind: 'sonos',
+    name,
+    model: 'Sonos',
+    subtitle: 'Sonos',
+    ip: '192.168.2.224',
+    port: 1400,
+    online: true,
+    groupId: 'G1',
+    coordinatorId: 'sonos:RINCON_LIVING',
+    isCoordinator: false,
+    groupMemberIds: ['sonos:RINCON_LIVING', 'sonos:RINCON_KITCHEN'],
+    volume: 30,
+    muted: false,
+    transportState: 'PLAYING',
+    elapsedSec: 45,
+    durationSec: 210,
+    avTransportPath: '/MediaRenderer/AVTransport/Control',
+    renderingControlPath: '/MediaRenderer/RenderingControl/Control',
+    ...overrides,
+  });
+
+  const living = mk('sonos:RINCON_LIVING', 'Living Room', { isCoordinator: true });
+  const kitchen = mk('sonos:RINCON_KITCHEN', 'Sonos Kitchen', { ip: '192.168.2.228' });
+  const port = mk('sonos:RINCON_PORT', 'Living Room 2', {
+    ip: '192.168.2.225',
+    coordinatorId: 'sonos:RINCON_PORT',
+    isCoordinator: true,
+    groupMemberIds: ['sonos:RINCON_PORT'],
+    transportState: 'STOPPED',
+  });
+
+  // 1. Uses DelegatedGroupCoordinatorID from Sonos SOAP XML when present
+  const xml =
+    '<u:BecomeCoordinatorOfStandaloneGroupResponse><DelegatedGroupCoordinatorID>RINCON_KITCHEN</DelegatedGroupCoordinatorID></u:BecomeCoordinatorOfStandaloneGroupResponse>';
+  const delegated = resolveDelegatedSonosCoordinator({
+    ungroupedMember: living,
+    soapResponseXml: xml,
+    zones: [living, kitchen, port],
+  });
+  assert.equal(delegated?.id, 'sonos:RINCON_KITCHEN');
+
+  // 2. Falls back to remaining group member when SOAP XML omits tag
+  const fallback = resolveDelegatedSonosCoordinator({
+    ungroupedMember: living,
+    soapResponseXml: '',
+    zones: [living, kitchen, port],
+  });
+  assert.equal(fallback?.id, 'sonos:RINCON_KITCHEN');
+
+  // 3. Returns null when removing a non-coordinator slave (Living Room remains coordinator)
+  const slaveResult = resolveDelegatedSonosCoordinator({
+    ungroupedMember: kitchen,
+    soapResponseXml: '',
+    zones: [living, kitchen, port],
+  });
+  assert.equal(slaveResult, null);
+
+  // 4. filterVisibleAudioZones cleanly splits hidden unwanted speakers from active list
+  const split = filterVisibleAudioZones([living, kitchen, port], new Set(['sonos:RINCON_PORT']));
+  assert.deepEqual(
+    split.visible.map((z) => z.id),
+    ['sonos:RINCON_LIVING', 'sonos:RINCON_KITCHEN']
+  );
+  assert.deepEqual(
+    split.hidden.map((z) => z.id),
+    ['sonos:RINCON_PORT']
+  );
+});
+
+test('resolveLiveAirPlaySyncMemberIds clears ghost Phantom/Sonos sync group when no live session or worker is running', () => {
+  const valid = ['devialet:phantom', 'sonos:living', 'sonos:kitchen'];
+
+  // 1. No active AirPlay 2 session -> NEVER report ghost connected members!
+  assert.deepEqual(
+    resolveLiveAirPlaySyncMemberIds({
+      configuredMemberIds: ['devialet:phantom', 'sonos:living'],
+      validOnlineIds: valid,
+      sessionActive: false,
+      liveWorkerMemberIds: [],
+    }),
+    []
+  );
+
+  // 2. Session active, but Phantom worker disconnected -> dissolves group cleanly
+  assert.deepEqual(
+    resolveLiveAirPlaySyncMemberIds({
+      configuredMemberIds: ['devialet:phantom', 'sonos:living'],
+      validOnlineIds: valid,
+      sessionActive: true,
+      liveWorkerMemberIds: ['sonos:living'],
+    }),
+    []
+  );
+
+  // 3. Session active & both workers live -> keeps both members
+  assert.deepEqual(
+    resolveLiveAirPlaySyncMemberIds({
+      configuredMemberIds: ['devialet:phantom', 'sonos:living'],
+      validOnlineIds: valid,
+      sessionActive: true,
+      liveWorkerMemberIds: ['devialet:phantom', 'sonos:living'],
+    }),
+    ['devialet:phantom', 'sonos:living']
+  );
 });

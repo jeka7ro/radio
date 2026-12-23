@@ -23,11 +23,13 @@ import {
   type SignalPathGrade,
   type SignalPathSummary,
   buildLocalDeviceSignalPath,
+  filterVisibleAudioZones,
   formatDevialetSourceLabel,
   groupAudioZones,
   refreshAudioZones,
   resolveSonosGroupHost,
   saveManualAudioZone,
+  setAudioZoneHidden,
   setAudioZoneMute,
   setAudioZoneSyncOffset,
   setAudioZoneVolume,
@@ -45,7 +47,8 @@ export function getSignalGradeColor(grade?: SignalPathGrade): string {
 function formatCleanZoneSubtitle(
   zone: AudioZoneInfo,
   isGrouped: boolean,
-  coordinatorName?: string
+  coordinatorName?: string,
+  airplaySyncLive = false
 ): string {
   const raw = (zone.subtitle || '').trim();
   const cleanName = (zone.name || '').trim().toLowerCase();
@@ -56,12 +59,17 @@ function formatCleanZoneSubtitle(
   const base =
     parts.join(' · ') ||
     (zone.kind === 'devialet' ? 'Hi-Res 24-bit / 192 kHz' : zone.model || 'Difuzor rețea');
-  if (zone.airplaySyncGrouped) {
+  if (zone.airplaySyncGrouped && airplaySyncLive) {
     const count = zone.airplaySyncMemberIds?.length || 2;
     return `${base} · AirPlay 2 Sync (${count})`;
   }
   if (zone.kind === 'devialet') {
-    const srcLabel = formatDevialetSourceLabel(zone.devialetSourceType);
+    // Only show active input source (AirPlay 2 / Optical / Bluetooth) while Phantom is actually playing;
+    // when PAUSED/STOPPED, DOS2 still returns the stale last input which falsely looks "connected".
+    const srcLabel =
+      zone.transportState === 'PLAYING'
+        ? formatDevialetSourceLabel(zone.devialetSourceType)
+        : '';
     return srcLabel ? `${base} · ${srcLabel}` : base;
   }
   if (!isGrouped) return base;
@@ -187,12 +195,17 @@ export const AudioZonesListPanel: React.FC<AudioZonesListPanelProps> = ({
     }
   };
 
-  const onlineSonosZones = zones.filter((z) => z.kind === 'sonos' && z.online);
-  const onlineAirPlayZones = zones.filter(
+  const { visible: visibleZones, hidden: hiddenZones } = filterVisibleAudioZones(zones);
+  const onlineSonosZones = visibleZones.filter((z) => z.kind === 'sonos' && z.online);
+  const onlineAirPlayZones = visibleZones.filter(
     (z) => z.online && (z.kind === 'devialet' || z.kind === 'sonos')
   );
-  const isAirPlaySyncActive = airplaySyncMemberIds.length >= 2;
-  const sonosGroupHost = resolveSonosGroupHost(zones, activeZoneId);
+  const isAirPlaySyncActive =
+    airplaySyncMemberIds.length >= 2 && Boolean(airplaySyncTelemetry?.active);
+  const hasActiveFilmioTrack = visibleZones.some(
+    (z) => z.online && z.transportState === 'PLAYING' && Boolean(z.currentTrack)
+  );
+  const sonosGroupHost = resolveSonosGroupHost(visibleZones, activeZoneId);
   const activeHardware = zones.find((z) => z.id === activeZoneId) || null;
   const effectiveSignalPath =
     currentSignalPath ||
@@ -264,6 +277,29 @@ export const AudioZonesListPanel: React.FC<AudioZonesListPanelProps> = ({
     }
   };
 
+  const handleToggleZoneHidden = async (zone: AudioZoneInfo, nextHidden: boolean) => {
+    const key = `hide_${zone.id}`;
+    setBusyActionId(key);
+    setActionError(null);
+    try {
+      await setAudioZoneHidden(
+        zone.id,
+        nextHidden,
+        nextHidden && zone.isManual ? zone.ip : undefined
+      );
+    } catch (err) {
+      setActionError(
+        err instanceof Error
+          ? err.message
+          : nextHidden
+            ? 'Nu am putut ascunde boxa din listă.'
+            : 'Nu am putut restaura boxa.'
+      );
+    } finally {
+      setBusyActionId(null);
+    }
+  };
+
   const handleSaveManualIp = async (e: React.FormEvent) => {
     e.preventDefault();
     setManualError(null);
@@ -295,7 +331,12 @@ export const AudioZonesListPanel: React.FC<AudioZonesListPanelProps> = ({
     const coordinatorZone = zones.find((z) => z.id === zone.coordinatorId);
     const isJoinedToHost =
       Boolean(groupHost) && zone.coordinatorId === groupHost?.coordinatorId;
-    const cleanSubtitle = formatCleanZoneSubtitle(zone, isGrouped, coordinatorZone?.name);
+    const cleanSubtitle = formatCleanZoneSubtitle(
+      zone,
+      isGrouped,
+      coordinatorZone?.name,
+      isAirPlaySyncActive
+    );
 
     return (
       <div
@@ -351,12 +392,14 @@ export const AudioZonesListPanel: React.FC<AudioZonesListPanelProps> = ({
 
           {/* Trailing row accessories (Apple HIG: capsule controls + active checkmark) */}
           <div className="shrink-0 flex items-center gap-2">
-            {/* Cross-Brand AirPlay 2 PTP Multi-Room Sync (Devialet Phantom + Sonos simultaneously!) */}
+            {/* Cross-Brand AirPlay 2 PTP Multi-Room Sync (ONLY when actively streaming Filmio Music/Radio — never hijack native Sonos groups!) */}
             {zone.online &&
             airplaySyncAvailable &&
             onlineAirPlayZones.length >= 2 &&
-            (zone.kind === 'devialet' || isAirPlaySyncActive) ? (
-              zone.airplaySyncGrouped ? (
+            ((isAirPlaySyncActive && zone.airplaySyncGrouped) ||
+              (zone.kind === 'devialet' && (isAirPlaySyncActive || hasActiveFilmioTrack)) ||
+              (isAirPlaySyncActive && !isGrouped)) ? (
+              zone.airplaySyncGrouped && isAirPlaySyncActive ? (
                 <button
                   type="button"
                   disabled={busyActionId !== null}
@@ -407,9 +450,10 @@ export const AudioZonesListPanel: React.FC<AudioZonesListPanelProps> = ({
               )
             ) : zone.kind === 'sonos' && zone.online && onlineSonosZones.length >= 2 ? (
               <>
-                {isGrouped && !zone.isCoordinator ? (
+                {isGrouped ? (
                   <button
                     type="button"
+                    data-audio-zone-ungroup={zone.id}
                     disabled={busyActionId !== null}
                     onClick={() =>
                       void handleGroupAction(`ungroup_${zone.id}`, {
@@ -419,7 +463,11 @@ export const AudioZonesListPanel: React.FC<AudioZonesListPanelProps> = ({
                     }
                     className="min-h-[34px] px-3 rounded-full text-[12px] font-medium bg-white/[0.08] hover:bg-white/[0.15] text-white/90 inline-flex items-center gap-1.5 cursor-pointer transition-all active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D4A853]/70"
                     style={{ touchAction: 'manipulation' }}
-                    title="Separă camera din grup"
+                    title={
+                      zone.isCoordinator
+                        ? 'Scoate această boxă din grup (redarea continuă pe celelalte)'
+                        : 'Separă camera din grup'
+                    }
                   >
                     {busyActionId === `ungroup_${zone.id}` ? (
                       <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -461,6 +509,26 @@ export const AudioZonesListPanel: React.FC<AudioZonesListPanelProps> = ({
               >
                 <Check className="w-[18px] h-[18px]" strokeWidth={2.5} />
               </span>
+            )}
+
+            {/* Hide / Remove unwanted speaker from list (1-tap reversible at bottom of sheet) */}
+            {zone.transportState !== 'PLAYING' && !isGrouped && !zone.airplaySyncGrouped && (
+              <button
+                type="button"
+                data-audio-zone-hide={zone.id}
+                disabled={busyActionId !== null}
+                onClick={() => void handleToggleZoneHidden(zone, true)}
+                aria-label={`Ascunde ${zone.name} din listă`}
+                title="Scoate boxa din listă (o poți restaura oricând)"
+                className="w-8 h-8 rounded-full text-white/35 hover:text-rose-400 hover:bg-rose-500/15 inline-flex items-center justify-center shrink-0 cursor-pointer transition-colors active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#D4A853]/70"
+                style={{ touchAction: 'manipulation' }}
+              >
+                {busyActionId === `hide_${zone.id}` ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <X className="w-3.5 h-3.5" />
+                )}
+              </button>
             )}
           </div>
         </div>
@@ -883,7 +951,38 @@ export const AudioZonesListPanel: React.FC<AudioZonesListPanelProps> = ({
           </button>
 
           {/* Discovered Hardware Speakers (Devialet + Sonos) — only on Home LAN */}
-          {!remoteNetwork && zones.map((zone) => renderZoneRow(zone))}
+          {!remoteNetwork && visibleZones.map((zone) => renderZoneRow(zone))}
+
+          {/* Hidden Speakers 1-Tap Restore Strip */}
+          {!remoteNetwork && hiddenZones.length > 0 && (
+            <div
+              data-audio-zones-hidden-bar="true"
+              className="px-4 py-2.5 bg-white/[0.015] flex items-center gap-2 flex-wrap"
+            >
+              <span className="text-[12px] text-white/45 shrink-0">
+                Ascunse ({hiddenZones.length}):
+              </span>
+              {hiddenZones.map((hz) => (
+                <button
+                  key={`restore_${hz.id}`}
+                  type="button"
+                  data-audio-zone-restore={hz.id}
+                  disabled={busyActionId !== null}
+                  onClick={() => void handleToggleZoneHidden(hz, false)}
+                  style={{ touchAction: 'manipulation' }}
+                  className="min-h-[30px] px-2.5 rounded-full bg-white/[0.06] hover:bg-white/[0.14] text-[12px] font-medium text-white/75 hover:text-white inline-flex items-center gap-1 cursor-pointer transition-colors active:scale-95"
+                  title={`Afișează din nou ${hz.name}`}
+                >
+                  {busyActionId === `hide_${hz.id}` ? (
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                  ) : (
+                    <Plus className="w-3 h-3 text-[#D4A853]" />
+                  )}
+                  <span>{hz.name}</span>
+                </button>
+              ))}
+            </div>
+          )}
 
           {/* Progressive Disclosure Row: Add Speaker by IP… (only on Home LAN) */}
           {!remoteNetwork && (!showAddIp ? (

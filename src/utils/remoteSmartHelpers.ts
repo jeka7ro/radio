@@ -345,7 +345,7 @@ export function isRemoteProfileUnlockedForDevice(
   return token === expectedPin || token === REMOTE_MASTER_RECOVERY_PIN;
 }
 
-export type RemoteSearchCategoryFilter = 'all' | 'movie' | 'series' | 'show';
+export type RemoteSearchCategoryFilter = 'all' | 'movie' | 'series' | 'show' | 'youtube';
 export type RemoteSearchYearFilter = 'all' | '2026' | '2025' | '2020s' | '2010s' | 'classic';
 export type RemoteSearchSortMode = 'relevance' | 'year_desc' | 'year_asc' | 'rating_desc';
 
@@ -353,6 +353,11 @@ export interface RemoteSearchableItemLike {
   id: string;
   imdbId?: string;
   kpId?: string;
+  ytVideoId?: string;
+  ytChannel?: string;
+  ytDuration?: string;
+  ytDurationSec?: number;
+  ytViews?: string;
   name: string;
   nameOriginal?: string;
   type: 'movie' | 'series';
@@ -391,8 +396,11 @@ export function extractRemoteItemRating(rating?: string | null): number {
 }
 
 export function classifyRemoteSearchBucket(
-  item: Pick<RemoteSearchableItemLike, 'type' | 'name' | 'networkBadge'>
-): 'movie' | 'series' | 'show' {
+  item: Pick<RemoteSearchableItemLike, 'type' | 'name' | 'networkBadge' | 'ytVideoId'> & { id?: string }
+): 'movie' | 'series' | 'show' | 'youtube' {
+  if (item.ytVideoId || String(item.id || '').startsWith('yt_')) {
+    return 'youtube';
+  }
   const hay = `${item.name || ''} ${item.networkBadge || ''}`.toLowerCase();
   if (
     /(кстати|шоу\s*воли|comedy\s*club|токсики|натальная\s*карта|вопрос\s*ребром|прожарка|зв[её]зды|квн|vk\s*видео|тнт|пятница|стс|стендап|standup|битва\s*экстрасенсов|выжить\s*в|импровизаторы|громкий\s*вопрос|чбд|выпуск)/i.test(
@@ -471,6 +479,25 @@ export function scoreRemoteSearchItem(
   rawQuery: string
 ): number {
   const bestTitleScore = computeRemoteTitleMatchScore(item, rawQuery);
+  const isYouTube = Boolean(item.ytVideoId || String(item.id || '').startsWith('yt_'));
+
+  if (isYouTube) {
+    // YouTube results come pre-ranked by YouTube's search engine; preserve top results even when
+    // Russian/concert wording differs slightly (e.g. "Концерт Жара Новый Год 2026"),
+    // while keeping exact Film/Series title matches (1200+) above YouTube!
+    const order = typeof item.sourceOrder === 'number' && item.sourceOrder >= 0 ? item.sourceOrder : 15;
+    if (bestTitleScore < 120 && order >= 12) return 0;
+    const ytTitleBoost =
+      bestTitleScore >= 800
+        ? 520
+        : bestTitleScore >= 400
+          ? 380
+          : bestTitleScore >= 120
+            ? 240
+            : 150;
+    const ytOrderBonus = Math.max(0, (18 - order) * 8);
+    return ytTitleBoost + ytOrderBonus;
+  }
 
   // Drop completely unrelated noise (e.g. "The Parent Trip" for "Kill Your Friends")
   if (bestTitleScore < 120) return 0;
@@ -536,7 +563,7 @@ export function processRemoteSearchResults<T extends RemoteSearchableItemLike>(
   items: T[];
   countsByCategory: Record<RemoteSearchCategoryFilter, number>;
   groupedSections: Array<{
-    bucket: 'movie' | 'series' | 'show';
+    bucket: 'movie' | 'series' | 'show' | 'youtube';
     label: string;
     items: T[];
   }>;
@@ -547,13 +574,21 @@ export function processRemoteSearchResults<T extends RemoteSearchableItemLike>(
   const limit = options?.limit ?? 48;
   const brokenPosterIds = options?.brokenPosterIds;
 
-  // 1. Merge duplicates by imdbId or normalized (type, title, year) so Kinopoisk rating + Cinemeta poster combine
+  // 1. Merge duplicates by ytVideoId, imdbId, or normalized (type, title, year) so Kinopoisk rating + Cinemeta poster combine
   const merged: T[] = [];
   const byImdb = new Map<string, number>();
+  const byYt = new Map<string, number>();
   const byTitleKey = new Map<string, number>();
 
   for (const item of rawItems) {
     if (!item || !item.name) continue;
+    const ytKey = item.ytVideoId ? item.ytVideoId.trim() : '';
+    if (ytKey) {
+      if (byYt.has(ytKey)) continue;
+      byYt.set(ytKey, merged.length);
+      merged.push(item);
+      continue;
+    }
     const imdbKey = item.imdbId ? `${item.type}::${item.imdbId.toLowerCase()}` : '';
     const normTitle = normalizeSearchStr(item.name);
     const yr = extractRemoteItemYear(item.releaseInfo);
@@ -617,7 +652,7 @@ export function processRemoteSearchResults<T extends RemoteSearchableItemLike>(
   // 2b. When a category bucket has real titles WITH working posters, hide confirmed poster-less unrated partial stubs
   // (e.g. unplayable IMDb stubs like "Your Church Friends" / "Tell Your Friends" when searching "Kill Your Friends").
   // Exact/substring title matches (titleScore >= 700) are NEVER hidden.
-  const bucketsWithRealPosters = new Set<'movie' | 'series' | 'show'>();
+  const bucketsWithRealPosters = new Set<'movie' | 'series' | 'show' | 'youtube'>();
   for (const e of rawScored) {
     if (!e.hasBrokenPoster && e.item.poster) {
       bucketsWithRealPosters.add(e.bucket);
@@ -625,7 +660,7 @@ export function processRemoteSearchResults<T extends RemoteSearchableItemLike>(
   }
   const scored = rawScored.filter((e) => {
     if (!e.hasBrokenPoster) return true;
-    if (e.titleScore >= 700 || e.rating > 0) return true;
+    if (e.bucket === 'youtube' || e.titleScore >= 700 || e.rating > 0) return true;
     return !bucketsWithRealPosters.has(e.bucket);
   });
 
@@ -637,6 +672,7 @@ export function processRemoteSearchResults<T extends RemoteSearchableItemLike>(
     movie: 0,
     series: 0,
     show: 0,
+    youtube: 0,
   };
   for (const e of yearFiltered) {
     countsByCategory[e.bucket] += 1;
@@ -669,12 +705,13 @@ export function processRemoteSearchResults<T extends RemoteSearchableItemLike>(
   const finalItems = finalEntries.map((e) => e.item);
 
   // 6. Group cleanly by category (ordered by highest-scoring match per category!)
-  const bucketLabels: Record<'movie' | 'series' | 'show', string> = {
+  const bucketLabels: Record<'movie' | 'series' | 'show' | 'youtube', string> = {
     movie: 'Filme',
     series: 'Seriale',
     show: 'Emisiuni',
+    youtube: 'YouTube',
   };
-  const bucketMap = new Map<'movie' | 'series' | 'show', { topScore: number; items: T[] }>();
+  const bucketMap = new Map<'movie' | 'series' | 'show' | 'youtube', { topScore: number; items: T[] }>();
   for (const e of finalEntries) {
     const cur = bucketMap.get(e.bucket);
     if (!cur) {

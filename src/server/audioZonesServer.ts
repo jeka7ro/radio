@@ -32,6 +32,8 @@ import {
   parseHhMmSs,
   parseSonosZoneGroupStateXml,
   pickNextQueueTrack,
+  resolveDelegatedSonosCoordinator,
+  resolveLiveAirPlaySyncMemberIds,
   shouldAutoAdvanceZone,
 } from './audioZonesProtocol.ts';
 import {
@@ -115,9 +117,47 @@ const MANUAL_ZONES_PATH = fs.existsSync('/share/CACHEDEV6_DATA/filmio-native')
 const SYNC_OFFSETS_PATH = fs.existsSync('/share/CACHEDEV6_DATA/filmio-native')
   ? '/share/CACHEDEV6_DATA/filmio-native/audio-zones-sync-offsets.json'
   : path.join(os.tmpdir(), 'filmio-audio-zones-sync-offsets.json');
+const HIDDEN_ZONES_PATH = fs.existsSync('/share/CACHEDEV6_DATA/filmio-native')
+  ? '/share/CACHEDEV6_DATA/filmio-native/audio-zones-hidden.json'
+  : path.join(os.tmpdir(), 'filmio-audio-zones-hidden.json');
 
 let cachedSyncOffsets: Record<string, number> | null = null;
+let cachedHiddenZoneIds: Set<string> | null = null;
 let lastAutoResyncAtMs = 0;
+
+function readHiddenZoneIds(): Set<string> {
+  if (cachedHiddenZoneIds) return cachedHiddenZoneIds;
+  const result = new Set<string>();
+  try {
+    if (fs.existsSync(HIDDEN_ZONES_PATH)) {
+      const raw = JSON.parse(fs.readFileSync(HIDDEN_ZONES_PATH, 'utf8'));
+      if (Array.isArray(raw)) {
+        for (const item of raw) {
+          if (typeof item === 'string' && item.trim()) {
+            result.add(item.trim());
+          }
+        }
+      }
+    }
+  } catch {
+    // ignore corrupt/missing hidden file
+  }
+  cachedHiddenZoneIds = result;
+  return result;
+}
+
+function saveHiddenZoneIds(nextSet: Set<string>): Set<string> {
+  const clean = new Set(Array.from(nextSet).map((id) => id.trim()).filter(Boolean));
+  cachedHiddenZoneIds = clean;
+  try {
+    const tmp = `${HIDDEN_ZONES_PATH}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(Array.from(clean), null, 2), 'utf8');
+    fs.renameSync(tmp, HIDDEN_ZONES_PATH);
+  } catch (err) {
+    console.warn('[AudioZones] Failed to persist hidden zones:', err);
+  }
+  return clean;
+}
 
 function readSyncOffsets(): Record<string, number> {
   if (cachedSyncOffsets) return cachedSyncOffsets;
@@ -229,19 +269,27 @@ function annotateAirPlaySyncMetadata(zones: AudioZoneInfo[]): AudioZoneInfo[] {
   const validOnlineIds = zones
     .filter((z) => z.online && (z.kind === 'devialet' || z.kind === 'sonos'))
     .map((z) => z.id);
-  const validSet = new Set(validOnlineIds);
-  airplaySyncMemberIds = Array.from(new Set(airplaySyncMemberIds.filter((id) => validSet.has(id))));
-  if (airplaySyncMemberIds.length < 2) {
-    airplaySyncMemberIds = [];
-  }
-
   const syncState = getAirPlaySyncPlaybackState();
+  // Never keep a ghost "AirPlay 2 PTP Pregătit" group when no live AirPlay 2 stream is running
+  // or a speaker worker dropped (prevents falsely marking Phantom as connected!).
+  airplaySyncMemberIds = resolveLiveAirPlaySyncMemberIds({
+    configuredMemberIds: airplaySyncMemberIds,
+    validOnlineIds,
+    sessionActive: syncState.active,
+    liveWorkerMemberIds: syncState.memberIds,
+  });
   const syncElapsed = syncState.active ? getAirPlaySyncElapsedSec() : 0;
   const syncOffsets = readSyncOffsets();
+  const hiddenSet = readHiddenZoneIds();
 
   for (const z of zones) {
+    z.hidden = hiddenSet.has(z.id);
     z.supportsAirPlaySync = syncAvail && z.online && (z.kind === 'devialet' || z.kind === 'sonos');
-    const inGroup = syncAvail && airplaySyncMemberIds.length >= 2 && airplaySyncMemberIds.includes(z.id);
+    const inGroup =
+      syncAvail &&
+      syncState.active &&
+      airplaySyncMemberIds.length >= 2 &&
+      airplaySyncMemberIds.includes(z.id);
     z.airplaySyncGrouped = inGroup;
     z.airplaySyncMemberIds = inGroup ? [...airplaySyncMemberIds] : [];
     z.syncOffsetMs = syncOffsets[z.id] ?? 0;
@@ -2889,8 +2937,14 @@ export async function handleAudioZonesRequest(
           });
           return true;
         }
+        const hiddenSet = readHiddenZoneIds();
         const validAirPlayIds = cachedZones
-          .filter((z) => z.online && (z.kind === 'devialet' || z.kind === 'sonos'))
+          .filter(
+            (z) =>
+              z.online &&
+              !hiddenSet.has(z.id) &&
+              (z.kind === 'devialet' || z.kind === 'sonos')
+          )
           .map((z) => z.id);
         const prevSyncPlayback = getAirPlaySyncPlaybackState();
 
@@ -2940,6 +2994,7 @@ export async function handleAudioZonesRequest(
           cachedZones.find((z) => z.online && z.kind === 'sonos' && z.id !== memberId)?.id ||
           '';
 
+        const prevMemberIds = [...airplaySyncMemberIds];
         const nextMemberIds =
           mappedAction === 'join'
             ? expandAirPlaySyncGroupJoinMembers(cachedZones, airplaySyncMemberIds, {
@@ -2951,10 +3006,24 @@ export async function handleAudioZonesRequest(
                 memberId,
                 validIds: validAirPlayIds,
               });
+
+        // NEVER create a ghost "AirPlay 2 PTP Pregătit" group when no Filmio Music/Radio track is playing!
+        if ((mappedAction === 'join' || mappedAction === 'group_all') && nextMemberIds.length >= 2 && !prevSingleTrack) {
+          annotateAirPlaySyncMetadata(cachedZones);
+          sendJson(res, 400, {
+            ok: false,
+            error:
+              'Pornește mai întâi o piesă sau un post radio din Filmio pentru a sincroniza Devialet Phantom cu Sonos (AirPlay 2 nu preia sunetul extern de pe TV).',
+            zones: cachedZones,
+          });
+          return true;
+        }
+
         airplaySyncMemberIds = nextMemberIds;
 
         if (mappedAction === 'clear' || nextMemberIds.length < 2) {
           stopAirPlaySyncPlayback(true);
+          airplaySyncMemberIds = [];
         } else if (mappedAction === 'ungroup' && memberId) {
           removeAirPlaySyncMember(memberId);
         } else if (prevSingleTrack) {
@@ -2965,8 +3034,27 @@ export async function handleAudioZonesRequest(
               track: prevSingleTrack,
               startSec: prevSingleTrack.isRadio ? 0 : prevElapsed,
             });
+            const afterStart = getAirPlaySyncPlaybackState();
+            if (!afterStart.active || afterStart.memberIds.length < 2) {
+              throw new Error('Sincronizarea AirPlay 2 nu a confirmat conexiunea pe toate boxele.');
+            }
           } catch (syncErr) {
-            console.warn('[AirPlaySync] Auto-start on group change warning:', syncErr);
+            // Rollback cleanly — NEVER leave Phantom falsely displayed as connected!
+            airplaySyncMemberIds = prevMemberIds;
+            if (prevMemberIds.length < 2) {
+              stopAirPlaySyncPlayback(true);
+              airplaySyncMemberIds = [];
+            }
+            annotateAirPlaySyncMetadata(cachedZones);
+            sendJson(res, 502, {
+              ok: false,
+              error:
+                syncErr instanceof Error
+                  ? syncErr.message
+                  : 'Nu am putut conecta boxa în grupul AirPlay 2 Sync.',
+              zones: cachedZones,
+            });
+            return true;
           }
         }
 
@@ -2983,6 +3071,7 @@ export async function handleAudioZonesRequest(
 
       let expectedMemberId = '';
       let expectedCoordinatorId = '';
+      let nextActiveZoneId: string | undefined;
 
       if (action === 'ungroup') {
         const memberId = String(body.memberId || '').trim();
@@ -2991,7 +3080,9 @@ export async function handleAudioZonesRequest(
           sendJson(res, 400, { ok: false, error: 'Degruparea este suportată pe zonele Sonos.' });
           return true;
         }
-        await sendSoapAction({
+        const wasCoordinatorWithMembers =
+          member.isCoordinator && member.groupMemberIds.length > 1;
+        const soapResponseXml = await sendSoapAction({
           ip: member.ip,
           port: member.port,
           controlPath: member.avTransportPath,
@@ -3001,6 +3092,33 @@ export async function handleAudioZonesRequest(
         });
         expectedMemberId = member.id;
         expectedCoordinatorId = member.id;
+
+        if (wasCoordinatorWithMembers) {
+          const delegatedCoord = resolveDelegatedSonosCoordinator({
+            ungroupedMember: member,
+            soapResponseXml,
+            zones: cachedZones,
+          });
+          if (delegatedCoord) {
+            nextActiveZoneId = delegatedCoord.id;
+            // Migrate QNAP auto-advance / queue session seamlessly to the new coordinator
+            const prevSess = activeTrackByCoordinatorId.get(member.id);
+            if (prevSess) {
+              activeTrackByCoordinatorId.set(delegatedCoord.id, prevSess);
+              activeTrackByCoordinatorId.delete(member.id);
+            }
+            const prevQueue = activeQueueByCoordinatorId.get(member.id);
+            if (prevQueue) {
+              activeQueueByCoordinatorId.set(delegatedCoord.id, prevQueue);
+              activeQueueByCoordinatorId.delete(member.id);
+            }
+            const prevMode = activeQueueModeByCoordinatorId.get(member.id);
+            if (prevMode) {
+              activeQueueModeByCoordinatorId.set(delegatedCoord.id, prevMode);
+              activeQueueModeByCoordinatorId.delete(member.id);
+            }
+          }
+        }
       } else if (action === 'join') {
         const coordinatorId = String(body.coordinatorId || '').trim();
         const memberId = String(body.memberId || '').trim();
@@ -3029,8 +3147,14 @@ export async function handleAudioZonesRequest(
       } else if (action === 'group_all') {
         const coordinatorId = String(body.coordinatorId || '').trim();
         const coord = await resolveZoneOrCoordinator(coordinatorId, true);
+        const hiddenSet = readHiddenZoneIds();
         const otherSonos = cachedZones.filter(
-          (z) => z.kind === 'sonos' && z.online && z.id !== coord.id && z.coordinatorId !== coord.id
+          (z) =>
+            z.kind === 'sonos' &&
+            z.online &&
+            !hiddenSet.has(z.id) &&
+            z.id !== coord.id &&
+            z.coordinatorId !== coord.id
         );
         await Promise.all(
           otherSonos.map((member) =>
@@ -3065,12 +3189,20 @@ export async function handleAudioZonesRequest(
       let zones = await discoverAudioZones(true);
       if (expectedMemberId && expectedCoordinatorId) {
         const updated = zones.find((z) => z.id === expectedMemberId);
-        if (updated && updated.coordinatorId !== expectedCoordinatorId) {
+        if (
+          updated &&
+          (updated.coordinatorId !== expectedCoordinatorId ||
+            (action === 'ungroup' && updated.groupMemberIds.length > 1))
+        ) {
           await new Promise((r) => setTimeout(r, 650));
           zones = await discoverAudioZones(true);
         }
       }
-      sendJson(res, 200, { ok: true, zones });
+      sendJson(res, 200, {
+        ok: true,
+        zones,
+        ...(nextActiveZoneId ? { nextActiveZoneId } : {}),
+      });
       return true;
     }
 
@@ -3230,6 +3362,50 @@ export async function handleAudioZonesRequest(
       saveManualZones(existing);
       const zones = await discoverAudioZones(true);
       sendJson(res, 200, { ok: true, zones });
+      return true;
+    }
+
+    // 10. Hide / Restore an unwanted speaker from the Audio Zones drawer (persisted on QNAP across all devices)
+    if (pathname === '/api/audio-zones/hidden' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const zoneId = String(body.zoneId || '').trim();
+      const hidden = Boolean(body.hidden);
+      const removeManualIp = String(body.removeManualIp || '').trim();
+      if (!zoneId) {
+        sendJson(res, 400, { ok: false, error: 'Missing zoneId' });
+        return true;
+      }
+      const nextHidden = new Set(readHiddenZoneIds());
+      if (hidden) {
+        nextHidden.add(zoneId);
+        if (removeManualIp && isValidPrivateLanIpv4(removeManualIp)) {
+          const remainingManual = readManualZones().filter((r) => r.ip !== removeManualIp);
+          saveManualZones(remainingManual);
+        }
+        if (airplaySyncMemberIds.includes(zoneId)) {
+          airplaySyncMemberIds = airplaySyncMemberIds.filter((id) => id !== zoneId);
+          if (airplaySyncMemberIds.length < 2) airplaySyncMemberIds = [];
+          try {
+            removeAirPlaySyncMember(zoneId);
+          } catch {
+            // ignore
+          }
+        }
+      } else {
+        nextHidden.delete(zoneId);
+      }
+      saveHiddenZoneIds(nextHidden);
+      if (cachedZones.length === 0) {
+        await discoverAudioZones(false);
+      }
+      annotateAirPlaySyncMetadata(cachedZones);
+      sendJson(res, 200, {
+        ok: true,
+        zoneId,
+        hidden,
+        hiddenZoneIds: Array.from(nextHidden),
+        zones: cachedZones,
+      });
       return true;
     }
 

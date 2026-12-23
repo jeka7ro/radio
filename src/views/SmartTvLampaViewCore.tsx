@@ -14165,6 +14165,30 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
       onClosePlayer: () => {
         handleCloseVodPlayerBack();
       },
+      onPlayYouTube: (rawVid) => {
+        const videoId = String(rawVid.videoId || '').trim();
+        if (!videoId) return;
+        if (playerStatus === 'playing' || playerStatus === 'loading') {
+          stopRadio();
+        }
+        const ytCard: YouTubeVideoCardItem = {
+          videoId,
+          title: String(rawVid.title || 'YouTube Video'),
+          channel: String(rawVid.channel || 'YouTube'),
+          duration: String(rawVid.duration || ''),
+          durationSec: Math.max(0, Number(rawVid.durationSec || 0) || 0),
+          views: String(rawVid.views || ''),
+          published: String(rawVid.published || ''),
+          thumb:
+            String(rawVid.thumb || '').trim() ||
+            `https://i.ytimg.com/vi/${encodeURIComponent(videoId)}/hqdefault.jpg`,
+          isLive: Boolean(rawVid.isLive),
+        };
+        setYtItems((prev) =>
+          prev.some((x) => x.videoId === videoId) ? prev : [ytCard, ...prev]
+        );
+        handlePlayYouTubeVideo(ytCard);
+      },
       onPlayTvChannel: (ch) => {
         if (playerStatus === 'playing' || playerStatus === 'loading') {
           stopRadio();

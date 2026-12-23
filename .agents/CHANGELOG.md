@@ -6,6 +6,45 @@ Acest fișier ține evidența tuturor modificărilor făcute în proiect, indife
 
 ---
 
+### 2026-12-23 11:12 — **YouTube complet în `/remote`: secțiune dedicată în sidebar, căutare unificată (ex. „Жара Новый Год 2026”) și redare 1-tap direct pe TV (`play_youtube`)** (`remoteControlProtocol.ts`, `useFilmioRemoteReceiver.ts`, `SmartTvLampaViewCore.tsx`, `remoteSmartHelpers.ts`, `RemoteCatalogBrowser.tsx`, `FilmioRemoteView.tsx`, `remoteSmartHelpers.test.ts`)
+- **Autor:** Antigravity
+- **Ce:**
+  - [remoteControlProtocol.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/utils/remoteControlProtocol.ts), [useFilmioRemoteReceiver.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/hooks/useFilmioRemoteReceiver.ts) & [SmartTvLampaViewCore.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/SmartTvLampaViewCore.tsx): adăugată comanda `play_youtube` care pornește instant orice clip YouTube în player-ul nativ 1080p fără reclame de pe LG Smart TV (cu oprire automată TV/Radio și sincronizare Now Playing / Seek / Play-Pause înapoi în `/remote`).
+  - [remoteSmartHelpers.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/utils/remoteSmartHelpers.ts) & [remoteSmartHelpers.test.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/tests/remoteSmartHelpers.test.ts): extins motorul de căutare cu categoria `YouTube` (păstrează rezultatele YouTube la concerte/emisiuni precum `Жара Новый Год 2026` fără a detrona filmele/serialele exacte).
+  - [RemoteCatalogBrowser.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/components/remote/RemoteCatalogBrowser.tsx) & [FilmioRemoteView.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/FilmioRemoteView.tsx): adăugată secțiunea **YouTube** în sidebar (`Catalog & Categorii`, cu categorii + carduri 16:9 și redare 1-tap pe TV), integrat `/api/youtube/search` (via QNAP local pe LAN, 0 trafic Netlify) în bara unică de căutare din header și adăugat filtrul `YouTube (N)` cu carduri 16:9 și buton direct `Redă`.
+- **De ce:** Raportul utilizatorului cu screenshot: căutarea `Жара Новый Год 2026` în `/remote` întorcea 0 rezultate deoarece lipsea complet integrarea YouTube din `/remote`.
+- **Fișiere:** `src/utils/remoteControlProtocol.ts`, `src/hooks/useFilmioRemoteReceiver.ts`, `src/views/SmartTvLampaViewCore.tsx`, `src/utils/remoteSmartHelpers.ts`, `src/components/remote/RemoteCatalogBrowser.tsx`, `src/views/FilmioRemoteView.tsx`, `tests/remoteSmartHelpers.test.ts`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-22 16:36 — **Eliminare status fals „Phantom conectat / AirPlay 2 Sync” când Phantom nu redă nimic + protejare grup nativ Sonos (`Sonos Kitchen`)** (`audioZonesProtocol.ts`, `audioZonesServer.ts`, `AudioZonesDrawer.tsx`, `audioZonesProtocol.test.ts`)
+- **Autor:** Antigravity
+- **Ce:**
+  - **Cauză rădăcină:** (1) `annotateAirPlaySyncMetadata` și `/api/audio-zones/group` păstrau în memorie un grup fantomă `airplaySyncMemberIds = [Living Room, Phantom]` („AirPlay 2 PTP Pregătit (2)”) chiar și când nu rula niciun stream Filmio (TV/surse externe Sonos) sau conexiunea AirPlay 2 eșua — afișând fals Phantom ca fiind conectat/grupat și furând butonul `Separă` de pe `Sonos Kitchen`. (2) `formatCleanZoneSubtitle` afișa `· AirPlay 2` pe Phantom chiar și în `PAUSED`/`STOPPED`, din ultima sursă veche raportată de DOS2.
+  - [audioZonesProtocol.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/server/audioZonesProtocol.ts) & [audioZonesProtocol.test.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/tests/audioZonesProtocol.test.ts): adăugat `resolveLiveAirPlaySyncMemberIds` care reconciliază grupul strict cu worker-ii AirPlay 2 activi în timp real.
+  - [audioZonesServer.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/server/audioZonesServer.ts): eliminat grupul fantomă când `syncState.active === false`; blocată crearea unui grup AirPlay 2 fals fără piesă/radio activ din Filmio (cu rollback automat dacă conexiunea pe Phantom eșuează).
+  - [AudioZonesDrawer.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/components/hifi/AudioZonesDrawer.tsx): ascuns `· AirPlay 2` / `· Bluetooth` / `· Optical` în subtitlul Phantom când boxa nu redă (`transportState !== 'PLAYING'`), ascuns butonul `Grupează` pe Phantom când nu există redare activă Filmio Music/Radio și păstrat mereu butonul nativ `Separă` pe boxele Sonos grupate.
+- **De ce:** Raportul utilizatorului cu screenshot: Phantom apărea fals conectat/grupat prin AirPlay 2 când era oprit/pauză, iar `Sonos Kitchen` (grupat cu `Living Room`) avea `Grupează` în loc de `Separă`.
+- **Fișiere:** `src/server/audioZonesProtocol.ts`, `src/server/audioZonesServer.ts`, `src/components/hifi/AudioZonesDrawer.tsx`, `tests/audioZonesProtocol.test.ts`, `.agents/CHANGELOG.md`
+
+---
+
+### 2026-12-22 16:26 — **Scoatere din grup pentru ORICE boxă Sonos (inclusiv coordonatorul `Living Room`) + ascundere/restaurare 1-tap boxe nedorite în „Ieșire audio”** (`audioZonesProtocol.ts`, `audioZonesServer.ts`, `audioZonesClient.ts`, `AudioZonesDrawer.tsx`, `FilmioRemoteView.tsx`, `audioZonesProtocol.test.ts`)
+- **Autor:** Antigravity
+- **Ce:**
+  - **Cauză rădăcină:** (1) În `AudioZonesDrawer.tsx`, condiția `isGrouped && !zone.isCoordinator` ascundea butonul `Separă` de pe coordonatorul grupului Sonos (`Living Room`), făcând imposibilă scoaterea lui `Living Room` dintr-un grup activ (`Living Room` + `Sonos Kitchen`). (2) Nu exista niciun buton de ascundere/scoatere din listă a unei boxe nedorite (ex. `Living Room 2 · Sonos Port`).
+  - [audioZonesProtocol.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/server/audioZonesProtocol.ts) & [audioZonesProtocol.test.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/tests/audioZonesProtocol.test.ts): adăugate `resolveDelegatedSonosCoordinator`, `filterVisibleAudioZones` și `hidden?: boolean` pe `AudioZoneInfo`.
+  - [audioZonesServer.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/server/audioZonesServer.ts):
+    - La `action === 'ungroup'` pe un coordonator Sonos (`Living Room`), Sonos S2 delegă nativ redarea către boxa rămasă (`Sonos Kitchen`, `DelegatedGroupCoordinatorID`), serverul migrează sesiunea/coada QNAP și returnează `nextActiveZoneId` pentru preluarea automată a controlului.
+    - Adăugat endpoint `POST /api/audio-zones/hidden` (persistență pe QNAP în `audio-zones-hidden.json`, sincronizat pe toate dispozitivele, exclus automat din `Grupează toate`).
+  - [audioZonesClient.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/services/audioZonesClient.ts), [AudioZonesDrawer.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/components/hifi/AudioZonesDrawer.tsx) & [FilmioRemoteView.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/FilmioRemoteView.tsx):
+    - Butonul `Separă` apare acum pe TOATE boxele din grup (inclusiv coordonatorul `Living Room`) și mută automat selecția `✓` pe boxa care continuă redarea.
+    - Adăugat buton discret `×` pe boxele oprite/negrupate pentru scoaterea/ascunderea din listă, plus bară `Ascunse (N)` jos cu restaurare 1-tap.
+- **De ce:** Raportul utilizatorului cu screenshot „Ieșire audio”: nu putea scoate boxa nedorită din grup (`Living Room` nu avea `Separă`) sau din lista de difuzoare.
+- **Fișiere:** `src/server/audioZonesProtocol.ts`, `src/server/audioZonesServer.ts`, `src/services/audioZonesClient.ts`, `src/components/hifi/AudioZonesDrawer.tsx`, `src/views/FilmioRemoteView.tsx`, `tests/audioZonesProtocol.test.ts`, `.agents/CHANGELOG.md`
+
+---
+
 ### 2026-12-17 15:58 — **Eliminare duplicate UI în `/remote` (a doua bară de căutare, butoanele de categorii duplicate din sidebar, titlul redundant + butonul „Deschide pe TV” și textul „Atinge un titlu pentru detalii”)** (`RemoteCatalogBrowser.tsx`, `FilmioRemoteView.tsx`)
 - **Autor:** Antigravity
 - **Ce:**

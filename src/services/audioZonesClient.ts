@@ -14,7 +14,9 @@ import {
   type SignalPathGrade,
   type SignalPathSummary,
   computeZoneVolumeUpdate,
+  filterVisibleAudioZones,
   formatDevialetSourceLabel,
+  resolveDelegatedSonosCoordinator,
   resolveSonosGroupHost,
 } from '../server/audioZonesProtocol';
 
@@ -25,7 +27,7 @@ export type {
   SignalPathGrade,
   SignalPathSummary,
 };
-export { formatDevialetSourceLabel, resolveSonosGroupHost };
+export { filterVisibleAudioZones, formatDevialetSourceLabel, resolveSonosGroupHost };
 
 export const LOCAL_AUDIO_ZONE_ID = 'local';
 const ACTIVE_ZONE_STORAGE_KEY = 'filmio_active_audio_zone_v2';
@@ -626,8 +628,21 @@ export async function groupAudioZones(payload: {
   coordinatorId?: string;
   memberId?: string;
 }): Promise<AudioZoneInfo[]> {
+  const prevTargetZone =
+    payload.action === 'ungroup' && payload.memberId
+      ? state.zones.find((z) => z.id === payload.memberId) || null
+      : null;
+  const fallbackNextCoord =
+    prevTargetZone && prevTargetZone.isCoordinator && prevTargetZone.groupMemberIds.length > 1
+      ? resolveDelegatedSonosCoordinator({
+          ungroupedMember: prevTargetZone,
+          zones: state.zones,
+        })
+      : null;
+
   const res = await postAudioZoneApi<{
     zones?: AudioZoneInfo[];
+    nextActiveZoneId?: string;
     airplaySyncMemberIds?: string[];
     airplaySyncTelemetry?: AirPlaySyncTelemetry | null;
   }>('/api/audio-zones/group', payload, 22_000);
@@ -635,9 +650,18 @@ export async function groupAudioZones(payload: {
     const syncMembers = Array.isArray(res.airplaySyncMemberIds)
       ? res.airplaySyncMemberIds
       : res.zones.filter((z) => z.airplaySyncGrouped).map((z) => z.id);
+    const delegatedActiveId = res.nextActiveZoneId || fallbackNextCoord?.id;
+    const shouldFollowDelegated =
+      payload.action === 'ungroup' &&
+      Boolean(delegatedActiveId) &&
+      state.activeZoneId === payload.memberId &&
+      res.zones.some((z) => z.id === delegatedActiveId && z.online);
     setState({
       zones: res.zones,
       airplaySyncMemberIds: syncMembers,
+      ...(shouldFollowDelegated && delegatedActiveId
+        ? { activeZoneId: delegatedActiveId }
+        : {}),
       ...(res.airplaySyncTelemetry !== undefined
         ? { airplaySyncTelemetry: res.airplaySyncTelemetry }
         : {}),
@@ -646,6 +670,48 @@ export async function groupAudioZones(payload: {
     return res.zones;
   }
   return refreshAudioZones(true);
+}
+
+export async function setAudioZoneHidden(
+  zoneId: string,
+  hidden: boolean,
+  removeManualIp?: string
+): Promise<AudioZoneInfo[]> {
+  const prevZones = state.zones;
+  const prevActiveId = state.activeZoneId;
+  const optimisticZones = state.zones.map((z) =>
+    z.id === zoneId ? { ...z, hidden } : z
+  );
+  let nextActiveId = state.activeZoneId;
+  if (hidden && state.activeZoneId === zoneId) {
+    const fallbackPlaying = optimisticZones.find(
+      (z) => !z.hidden && z.online && z.transportState === 'PLAYING'
+    );
+    nextActiveId = fallbackPlaying?.id || LOCAL_AUDIO_ZONE_ID;
+  }
+  setState({
+    zones: optimisticZones,
+    activeZoneId: nextActiveId,
+  });
+  try {
+    const res = await postAudioZoneApi<{ zones?: AudioZoneInfo[] }>(
+      '/api/audio-zones/hidden',
+      { zoneId, hidden, ...(removeManualIp ? { removeManualIp } : {}) },
+      8000
+    );
+    if (Array.isArray(res.zones)) {
+      setState({
+        zones: res.zones,
+        activeZoneId: nextActiveId,
+        lastUpdatedAt: Date.now(),
+      });
+      return res.zones;
+    }
+    return optimisticZones;
+  } catch (err) {
+    setState({ zones: prevZones, activeZoneId: prevActiveId });
+    throw err;
+  }
 }
 
 export async function setAudioZoneSyncOffset(
