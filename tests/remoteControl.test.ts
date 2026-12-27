@@ -427,7 +427,7 @@ describe('RemoteControlHub (Multi-Profile Isolation & Command Queue)', () => {
     assert.equal(idleSnap.mediaKind, 'idle');
   });
 
-  it('defaults Apple Control Center auto-activation to ON and respects explicit OFF persistence', () => {
+  it('defaults Apple Control Center opt-in to OFF so /remote never silently hijacks PC/iPad/iPhone MediaSession', () => {
     const bag = new Map<string, string>();
     const fakeStorage = {
       getItem: (k: string) => (bag.has(k) ? bag.get(k)! : null),
@@ -436,18 +436,18 @@ describe('RemoteControlHub (Multi-Profile Isolation & Command Queue)', () => {
       },
     };
 
-    // Default when unset is auto-enabled
-    assert.equal(readAppleControlCenterAutoPref(fakeStorage), true);
-
-    // Explicit OFF persists across reloads
-    writeAppleControlCenterAutoPref(false, fakeStorage);
-    assert.equal(bag.get(APPLE_CONTROL_CENTER_AUTO_STORAGE_KEY), '0');
+    // Default when unset MUST be OFF (no silent audio / MediaSession hijack)
     assert.equal(readAppleControlCenterAutoPref(fakeStorage), false);
 
-    // Turning back ON re-enables automatic activation
+    // Explicit ON persists cleanly
     writeAppleControlCenterAutoPref(true, fakeStorage);
     assert.equal(bag.get(APPLE_CONTROL_CENTER_AUTO_STORAGE_KEY), '1');
     assert.equal(readAppleControlCenterAutoPref(fakeStorage), true);
+
+    // Turning back OFF persists across reloads
+    writeAppleControlCenterAutoPref(false, fakeStorage);
+    assert.equal(bag.get(APPLE_CONTROL_CENTER_AUTO_STORAGE_KEY), '0');
+    assert.equal(readAppleControlCenterAutoPref(fakeStorage), false);
   });
 
   it('resolves live song artwork, title & artist for Radio and Music in /remote & Apple Control Center', () => {
@@ -768,22 +768,22 @@ describe('RemoteControlHub (Multi-Profile Isolation & Command Queue)', () => {
     assert.equal(inferLiveTvQualityBadge(undefined, 0, 'Россия 1 FHD'), '1080p FHD');
   });
 
-  it('blocks iOS phone-call / AVAudioSession interruption from pausing the TV while allowing explicit Lock Screen pause', () => {
-    // 1. Genuine user tap on Lock Screen Pause: keepalive <audio> still running, session active -> ALLOWED
+  it('NEVER forwards OS mediaSession pause from /remote to TV (blocks calls, Continuity calls, tab close, lid close, AirPods)', () => {
+    // Even when keepalive <audio> is active and audioSession is null (Mac/PC Chrome/Safari Continuity call, tab close, lid close) -> MUST NOT pause TV!
     assert.equal(
       shouldForwardAppleMediaSessionPause({
         snapshotIsPlaying: true,
         isBridgeActive: true,
         audioElementPaused: false,
         wasInterruptedExternally: false,
-        audioSessionState: 'active',
+        audioSessionState: null,
         msSinceLastAudioPause: -1,
         msSinceAudioInterruption: -1,
       }),
-      true
+      false
     );
 
-    // 2. Incoming phone call interrupts AVAudioSession -> MUST NOT pause TV!
+    // Incoming phone call interrupts AVAudioSession -> MUST NOT pause TV!
     assert.equal(
       shouldForwardAppleMediaSessionPause({
         snapshotIsPlaying: true,
@@ -797,7 +797,7 @@ describe('RemoteControlHub (Multi-Profile Isolation & Command Queue)', () => {
       false
     );
 
-    // 3. iOS paused silent <audio> element during call / Siri / WhatsApp -> MUST NOT pause TV!
+    // iOS paused silent <audio> element during call / Siri / WhatsApp -> MUST NOT pause TV!
     assert.equal(
       shouldForwardAppleMediaSessionPause({
         snapshotIsPlaying: true,
@@ -811,7 +811,7 @@ describe('RemoteControlHub (Multi-Profile Isolation & Command Queue)', () => {
       false
     );
 
-    // 4. Recent OS audio interruption within 2s -> MUST NOT pause TV!
+    // Active bridge -> still MUST NOT forward OS mediaSession pause to TV!
     assert.equal(
       shouldForwardAppleMediaSessionPause({
         snapshotIsPlaying: true,
@@ -820,9 +820,64 @@ describe('RemoteControlHub (Multi-Profile Isolation & Command Queue)', () => {
         wasInterruptedExternally: false,
         audioSessionState: 'active',
         msSinceLastAudioPause: -1,
-        msSinceAudioInterruption: 800,
+        msSinceAudioInterruption: -1,
       }),
       false
     );
+  });
+
+  it('stores Watch Sync anchor ticks on RemoteControlHub and preserves sub-second mediaTimeSec', () => {
+    const hub = new RemoteControlHub();
+    const now = 1_798_200_000_000;
+    hub.upsertDeviceState(
+      {
+        deviceId: 'dev_lg_tv',
+        deviceName: 'LG Smart TV',
+        deviceType: 'tv',
+        profileId: 'p1',
+        profileName: 'JEKA',
+        mode: 'vod',
+        vod: {
+          id: 'tt13795610',
+          name: 'Полярный',
+          type: 'series',
+          season: 5,
+          episode: 2,
+          currentTime: 410,
+          duration: 1500,
+          paused: false,
+          muted: false,
+          volume: 1,
+        },
+      },
+      now
+    );
+
+    const res = hub.updateDeviceSyncTick(
+      {
+        profileId: 'p1',
+        deviceId: 'dev_lg_tv',
+        mode: 'vod',
+        syncAnchor: {
+          mediaTimeSec: 412.635,
+          serverAtMs: now + 50,
+          paused: false,
+          buffering: false,
+          playbackRate: 1,
+          activeServer: 'filelist_torrent',
+          activeTorrentId: 895404,
+          seq: 12,
+        },
+      },
+      now + 55
+    );
+
+    assert.equal(res.ok, true);
+    const devices = hub.getDevicesForProfile('p1', now + 100);
+    assert.equal(devices.length, 1);
+    assert.equal(devices[0].syncAnchor?.mediaTimeSec, 412.635);
+    assert.equal(devices[0].syncAnchor?.activeTorrentId, 895404);
+    assert.equal(devices[0].syncAnchor?.seq, 12);
+    assert.equal(devices[0].vod?.currentTime, 412);
   });
 });

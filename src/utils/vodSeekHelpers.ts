@@ -275,6 +275,7 @@ export function shouldShowVodTopBar(input: {
   isFileListStreamLoading: boolean;
   hasDirectStreamReady: boolean;
   hasFileListStreamReady: boolean;
+  hasOfflineItemReady?: boolean;
 }): boolean {
   if (
     input.isVodOsdVisible ||
@@ -282,6 +283,9 @@ export function shouldShowVodTopBar(input: {
     input.isInfoSheetOpen
   ) {
     return true;
+  }
+  if (input.hasOfflineItemReady) {
+    return false;
   }
   if (input.isYouTubeItem) {
     return input.ytUseEmbedFallback;
@@ -299,6 +303,43 @@ export function shouldShowVodTopBar(input: {
     return !input.hasFileListStreamReady || input.isFileListStreamLoading;
   }
   return false;
+}
+
+/**
+ * Determines whether the legacy iframe-fallback bottom OSD dock in SmartTvLampaViewCore
+ * should render. MUST NEVER render when native <VodNativeHlsPlayer> is active (including
+ * Offline / Airplane Mode downloads, FileList streams, Direct HLS/DASH streams, or native YT),
+ * otherwise TWO stacked bottom OSDs overlap on screen!
+ */
+export function shouldShowVodIframeFallbackBottomBar(input: {
+  hasOfflineItemReady: boolean;
+  isYouTubeItem: boolean;
+  ytUseEmbedFallback: boolean;
+  activeServer: string;
+  hasFileListStreamReady: boolean;
+  hasDirectStreamReady: boolean;
+  isFileListStreamLoading: boolean;
+  isDirectStreamLoading: boolean;
+}): boolean {
+  if (input.hasOfflineItemReady) return false;
+  if (input.isFileListStreamLoading || input.isDirectStreamLoading) return false;
+  if (input.isYouTubeItem) return input.ytUseEmbedFallback;
+  if (input.activeServer === 'filelist_torrent' && input.hasFileListStreamReady) {
+    return false;
+  }
+  if (
+    (input.activeServer === 'kinogram_hls' ||
+      input.activeServer === 'filelist_torrent') &&
+    input.hasDirectStreamReady
+  ) {
+    return false;
+  }
+  // Only render the iframe fallback bar when an actual iframe player (non-native server) is active;
+  // never render it over error/retry screens when kinogram_hls/filelist_torrent simply failed to load.
+  return (
+    input.activeServer !== 'kinogram_hls' &&
+    input.activeServer !== 'filelist_torrent'
+  );
 }
 
 /**
@@ -578,32 +619,6 @@ export function resolveSeriesContinueTarget(input: {
     };
   }
 
-  const hasAnyOtherWatched = Object.entries(epMap).some(
-    ([k, v]) => k !== curEpKey && isSeriesEpisodeFinished(v)
-  );
-
-  const curFinished = isSeriesEpisodeFinished(
-    {
-      currentTime: curSec,
-      duration: baseDur,
-      isWatched: curEpProg?.isWatched,
-    },
-    curSec,
-    baseDur
-  );
-
-  if (!curFinished) {
-    return {
-      season: s,
-      episode: e,
-      currentTime: curSec,
-      duration: baseDur,
-      advancedToNext: false,
-      isNextUp: curSec <= 5 && hasAnyOtherWatched,
-      allCompleted: false,
-    };
-  }
-
   const episodesBySeason = input.episodesBySeason || null;
   const getSeasonCap = (seasonNum: number): number => {
     const fromStats = episodesBySeason?.[seasonNum];
@@ -619,22 +634,78 @@ export function resolveSeriesContinueTarget(input: {
         .map((k) => Number(k))
         .filter((n) => Number.isFinite(n) && n > 0)
     : [];
-  const maxKnownSeason = Math.max(
-    s,
-    Number(input.totalSeasons || 0),
+  const authoritativeStatsMaxSeason = Math.max(
     Number(input.seasonsCount || 0),
     ...statsSeasonNums
   );
+  // Authoritative metadata (e.g. Cinemeta 2 seasons for The Gentlemen) ALWAYS supersedes stale persisted totalSeasons (e.g. 3)
+  const maxKnownSeason =
+    authoritativeStatsMaxSeason > 0
+      ? authoritativeStatsMaxSeason
+      : Math.max(s, Number(input.totalSeasons || 0));
   const hasExplicitSeasonTotal =
-    Number(input.totalSeasons || 0) > 0 ||
-    Number(input.seasonsCount || 0) > 0 ||
-    statsSeasonNums.length > 0;
+    authoritativeStatsMaxSeason > 0 || Number(input.totalSeasons || 0) > 0;
 
   const isCandDone = (sn: number, en: number): boolean => {
     const p = epMap[`S${sn}E${en}`];
     if (!p) return false;
     return isSeriesEpisodeFinished(p);
   };
+
+  const hasAnyOtherWatched = Object.entries(epMap).some(
+    ([k, v]) => k !== curEpKey && isSeriesEpisodeFinished(v)
+  );
+
+  const curFinished = isSeriesEpisodeFinished(
+    {
+      currentTime: curSec,
+      duration: baseDur,
+      isWatched: curEpProg?.isWatched,
+    },
+    curSec,
+    baseDur
+  );
+
+  if (!curFinished) {
+    // If user is NOT actively watching curEp (curSec <= 5) AND no episode is mid-progress (> 5s & unfinished),
+    // AND the finale of the final authoritative season is already watched (e.g. S2E8 of a 2-season show where
+    // an older bug reset top-level pointer to S1:E1 @ 0s), treat the series as completed instead of trapping S1:E1 Urm.!
+    if (curSec <= 5 && hasExplicitSeasonTotal && maxKnownSeason > 0) {
+      const finalSeasonCap = getSeasonCap(maxKnownSeason);
+      const hasMidProgressEpisode = Object.values(epMap).some(
+        (v) => v && Number(v.currentTime || 0) > 5 && !isSeriesEpisodeFinished(v)
+      );
+      if (
+        !hasMidProgressEpisode &&
+        finalSeasonCap > 0 &&
+        isCandDone(maxKnownSeason, finalSeasonCap)
+      ) {
+        const finaleProg = epMap[`S${maxKnownSeason}E${finalSeasonCap}`];
+        const finaleDur =
+          finaleProg?.duration && finaleProg.duration > 60
+            ? Math.floor(finaleProg.duration)
+            : baseDur;
+        return {
+          season: maxKnownSeason,
+          episode: finalSeasonCap,
+          currentTime: finaleDur,
+          duration: finaleDur,
+          advancedToNext: false,
+          isNextUp: false,
+          allCompleted: true,
+        };
+      }
+    }
+    return {
+      season: s,
+      episode: e,
+      currentTime: curSec,
+      duration: baseDur,
+      advancedToNext: false,
+      isNextUp: curSec <= 5 && hasAnyOtherWatched,
+      allCompleted: false,
+    };
+  }
 
   const buildNextResult = (nextS: number, nextE: number): SeriesContinueTarget => {
     const nextProg = epMap[`S${nextS}E${nextE}`];
@@ -697,6 +768,69 @@ export function resolveSeriesContinueTarget(input: {
   }
 
   return buildNextResult(s, e + 1);
+}
+
+export interface EpisodePageChunk<T extends { episode: number }> {
+  index: number;
+  label: string;
+  startEpisode: number;
+  endEpisode: number;
+  episodes: T[];
+}
+
+/**
+ * Splits large episode lists (> 30 episodes, e.g. Кстати 126+ episodes, Comedy Club)
+ * into lightweight 24-card range chunks so LG webOS Smart TVs and iPad/iPhone never choke
+ * mounting 120+ simultaneous HD thumbnails and hundreds of focusable DOM nodes at once.
+ * Normal series seasons (<= 30 episodes) return a single chunk with zero extra pagination UI.
+ */
+export function buildEpisodePageChunks<T extends { episode: number }>(
+  episodes: T[],
+  pageSize = 24,
+  threshold = 30
+): EpisodePageChunk<T>[] {
+  if (!Array.isArray(episodes) || episodes.length === 0) return [];
+  if (episodes.length <= threshold) {
+    return [
+      {
+        index: 0,
+        label: `${episodes[0].episode}–${episodes[episodes.length - 1].episode}`,
+        startEpisode: episodes[0].episode,
+        endEpisode: episodes[episodes.length - 1].episode,
+        episodes,
+      },
+    ];
+  }
+  const safeSize = Math.max(12, Math.floor(pageSize));
+  const chunks: EpisodePageChunk<T>[] = [];
+  for (let i = 0; i < episodes.length; i += safeSize) {
+    const slice = episodes.slice(i, i + safeSize);
+    if (slice.length === 0) continue;
+    const firstEp = slice[0].episode;
+    const lastEp = slice[slice.length - 1].episode;
+    chunks.push({
+      index: chunks.length,
+      label: firstEp === lastEp ? `${firstEp}` : `${firstEp}–${lastEp}`,
+      startEpisode: firstEp,
+      endEpisode: lastEp,
+      episodes: slice,
+    });
+  }
+  return chunks;
+}
+
+export function findEpisodeChunkIndex<T extends { episode: number }>(
+  chunks: EpisodePageChunk<T>[],
+  targetEpisode?: number | null
+): number {
+  if (!chunks.length) return 0;
+  if (typeof targetEpisode === 'number' && targetEpisode > 0) {
+    const idx = chunks.findIndex((c) =>
+      c.episodes.some((ep) => ep.episode === targetEpisode)
+    );
+    if (idx >= 0) return idx;
+  }
+  return 0;
 }
 
 /**
@@ -1403,27 +1537,93 @@ export interface SeriesEpisodeMetaLike {
 }
 
 /**
+ * Returns true if a watch-progress entry has real playback progress (> 5s on the entry
+ * or any episode, or explicitly marked watched). Keeps accidental 0-5s click ghosts out
+ * of "Continuă vizionarea" while ensuring every visible card has a matching progress bar.
+ */
+export function hasMeaningfulWatchProgress(entry?: {
+  currentTime?: number;
+  duration?: number;
+  isWatched?: boolean;
+  watched?: boolean;
+  episodeProgressMap?: Record<
+    string,
+    { currentTime?: number; duration?: number; watched?: boolean } | undefined
+  >;
+} | null): boolean {
+  if (!entry) return false;
+  if (entry.isWatched === true || entry.watched === true) return true;
+  if (Number(entry.currentTime || 0) > 5) return true;
+  if (entry.episodeProgressMap && typeof entry.episodeProgressMap === 'object') {
+    for (const ep of Object.values(entry.episodeProgressMap)) {
+      if (!ep) continue;
+      if (ep.watched === true) return true;
+      if (Number(ep.currentTime || 0) > 5) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Detects phantom/unannounced Kinopoisk placeholder seasons (e.g. "The Gentlemen" KP S3
+ * where 7/8 episodes have `releaseDate: null` and generic `Episode #3.N` titles with no Russian title).
+ */
+export function isPhantomKinopoiskSeason(
+  episodes: ReadonlyArray<{
+    nameRu?: string | null;
+    nameEn?: string | null;
+    releaseDate?: string | null;
+  }>
+): boolean {
+  if (!Array.isArray(episodes) || episodes.length === 0) return true;
+  let undatedCount = 0;
+  let placeholderTitleCount = 0;
+  for (const ep of episodes) {
+    const rel = String(ep?.releaseDate || '').trim();
+    if (!rel) undatedCount += 1;
+    const ru = String(ep?.nameRu || '').trim();
+    const en = String(ep?.nameEn || '').trim();
+    const isGenericEn =
+      !en || /^episode\s*#?\s*\d+(?:\.\d+)?$/i.test(en) || /^tba$/i.test(en);
+    if (!ru && isGenericEn) {
+      placeholderTitleCount += 1;
+    }
+  }
+  const total = episodes.length;
+  return undatedCount / total >= 0.75 && placeholderTitleCount / total >= 0.75;
+}
+
+/**
  * Merges base episode metadata (e.g. Cinemeta) with Russian episode metadata (Kinopoisk / TMDB ru-RU).
  * When `preferRussianText` is true (Russian series/TV shows), Russian titles and synopses ALWAYS
  * replace English Cinemeta text while preserving thumbnails and release dates.
+ * When `allowNewSeasons` is false and `existingEpisodes` already contains valid seasons (e.g. foreign
+ * series with authoritative Cinemeta seasons), Kinopoisk may ONLY enrich existing seasons and NEVER
+ * inject phantom future seasons (like KP's fake Season 3 on "The Gentlemen").
  */
 export function mergeRussianSeriesEpisodes<T extends SeriesEpisodeMetaLike>(input: {
   existingEpisodes: readonly T[];
   russianEpisodes: readonly SeriesEpisodeMetaLike[];
   preferRussianText: boolean;
+  allowNewSeasons?: boolean;
 }): T[] {
   const byKey = new Map<string, T>();
+  const existingSeasons = new Set<number>();
   for (const ep of input.existingEpisodes) {
     const s = Number(ep?.season || 0);
     const e = Number(ep?.episode || 0);
     if (s <= 0 || e <= 0) continue;
+    existingSeasons.add(s);
     byKey.set(`${s}_${e}`, { ...ep, season: s, episode: e });
   }
+  const restrictToExistingSeasons =
+    input.allowNewSeasons === false && existingSeasons.size > 0;
 
   for (const ru of input.russianEpisodes) {
     const s = Number(ru?.season || 0);
     const e = Number(ru?.episode || 0);
     if (s <= 0 || e <= 0) continue;
+    if (restrictToExistingSeasons && !existingSeasons.has(s)) continue;
     const key = `${s}_${e}`;
     const existing = byKey.get(key);
     const ruTitle = String(ru.title || ru.name || '').trim();

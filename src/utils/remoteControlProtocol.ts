@@ -4,6 +4,8 @@
  * TV receiver (`useFilmioRemoteReceiver.ts`), and `/remote` controller UI.
  */
 
+import type { WatchSyncAnchor } from './watchSyncEngine.ts';
+
 export type RemoteDeviceKind = 'tv' | 'tablet' | 'phone' | 'desktop';
 export type RemotePlaybackMode = 'vod' | 'live_tv' | 'radio' | 'music' | 'idle';
 
@@ -107,6 +109,11 @@ export interface RemoteLiveTvState {
   paused?: boolean;
   muted?: boolean;
   qualityBadge?: string;
+  archiveProgram?: {
+    title: string;
+    start: number;
+    stop: number;
+  } | null;
 }
 
 export interface RemoteRadioState {
@@ -153,6 +160,15 @@ export interface RemoteDeviceState {
   liveTv?: RemoteLiveTvState | null;
   radio?: RemoteRadioState | null;
   music?: RemoteMusicState | null;
+  syncAnchor?: WatchSyncAnchor | null;
+}
+
+export interface RemoteSyncTickEvent {
+  profileId: string;
+  deviceId: string;
+  mode: RemotePlaybackMode;
+  syncAnchor: WatchSyncAnchor;
+  serverTime: number;
 }
 
 export type RemoteCommandType =
@@ -174,6 +190,8 @@ export type RemoteCommandType =
   | 'select_subtitle'
   | 'sub_font_delta'
   | 'sub_offset_delta'
+  | 'sub_offset_reset'
+  | 'sub_snap_now'
   | 'select_audio'
   | 'cycle_audio'
   | 'select_server'

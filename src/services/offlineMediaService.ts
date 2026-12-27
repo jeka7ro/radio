@@ -239,6 +239,266 @@ export async function getOfflineFileBlob(
   return null;
 }
 
+const TMDB_OFFLINE_ARTWORK_API_KEY = '15d2ea6d0dc1d476efbca3eba2b9bbfb';
+
+async function blobToCompactJpegDataUrl(
+  blob: Blob,
+  maxWidth: number,
+  maxHeight: number,
+  quality = 0.82
+): Promise<string | null> {
+  if (!blob || blob.size < 256 || !blob.type.startsWith('image/')) return null;
+  if (
+    typeof document !== 'undefined' &&
+    typeof createImageBitmap === 'function'
+  ) {
+    try {
+      const bmp = await createImageBitmap(blob);
+      try {
+        const scale = Math.min(1, maxWidth / bmp.width, maxHeight / bmp.height);
+        const w = Math.max(1, Math.round(bmp.width * scale));
+        const h = Math.max(1, Math.round(bmp.height * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          ctx.drawImage(bmp, 0, 0, w, h);
+          const dataUrl = canvas.toDataURL('image/jpeg', quality);
+          if (dataUrl.startsWith('data:image/') && dataUrl.length < 320_000) {
+            return dataUrl;
+          }
+        }
+      } finally {
+        bmp.close?.();
+      }
+    } catch {
+      // fall through to FileReader below
+    }
+  }
+  if (blob.size <= 240_000 && typeof FileReader !== 'undefined') {
+    try {
+      return await new Promise<string | null>((resolve) => {
+        const reader = new FileReader();
+        reader.onloadend = () => {
+          const res = typeof reader.result === 'string' ? reader.result : null;
+          resolve(res && res.startsWith('data:image/') ? res : null);
+        };
+        reader.onerror = () => resolve(null);
+        reader.readAsDataURL(blob);
+      });
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+/**
+ * Downloads and compresses a movie/series poster or backdrop into a compact inline JPEG
+ * Data URL (~20-35 KB) stored inside IndexedDB so Offline Downloads & Airplane Mode ALWAYS
+ * render crisp artwork — even for Russian titles (e.g. Полярный) whose Kinopoisk poster
+ * URLs block CORS and fail in Airplane Mode.
+ */
+export async function cacheOfflineArtworkDataUrl(
+  rawUrl?: string,
+  options?: {
+    vodId?: string;
+    title?: string;
+    mediaKind?: 'movie' | 'series';
+    kind?: 'poster' | 'backdrop';
+  }
+): Promise<string | undefined> {
+  const trimmed = String(rawUrl || '').trim();
+  if (trimmed.startsWith('data:image/')) return trimmed;
+  if (typeof fetch !== 'function') return trimmed || undefined;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return trimmed || undefined;
+  }
+
+  const kind = options?.kind || 'poster';
+  const maxWidth = kind === 'backdrop' ? 640 : 340;
+  const maxHeight = kind === 'backdrop' ? 360 : 510;
+
+  const candidates: string[] = [];
+  const pushCand = (u?: string | null) => {
+    const clean = String(u || '').trim();
+    if (!clean || candidates.includes(clean)) return;
+    candidates.push(clean);
+  };
+
+  // Prefer direct CORS-friendly URL first (skip kinopoiskapiunofficial.tech direct CORS which returns 403)
+  if (trimmed && !/kinopoiskapiunofficial\.tech/i.test(trimmed)) {
+    pushCand(trimmed);
+  }
+
+  const cleanTt =
+    options?.vodId && /^tt\d+/i.test(options.vodId)
+      ? options.vodId.split(':')[0]
+      : '';
+
+  // Resolve CORS-friendly TMDB ru-RU artwork (provides official Russian posters e.g. Полярный with ACAO: *)
+  if (cleanTt) {
+    try {
+      const ctrl = new AbortController();
+      const t = window.setTimeout(() => ctrl.abort(), 5000);
+      const tmdbRes = await fetch(
+        `https://api.themoviedb.org/3/find/${encodeURIComponent(cleanTt)}?api_key=${TMDB_OFFLINE_ARTWORK_API_KEY}&external_source=imdb_id&language=ru-RU`,
+        { signal: ctrl.signal }
+      ).finally(() => window.clearTimeout(t));
+      if (tmdbRes.ok) {
+        const td = await tmdbRes.json().catch(() => null);
+        const list =
+          options?.mediaKind === 'series'
+            ? [...(td?.tv_results || []), ...(td?.movie_results || [])]
+            : [...(td?.movie_results || []), ...(td?.tv_results || [])];
+        const hit = list[0];
+        if (kind === 'backdrop' && hit?.backdrop_path) {
+          pushCand(`https://image.tmdb.org/t/p/w780${hit.backdrop_path}`);
+        }
+        if (hit?.poster_path) {
+          pushCand(`https://image.tmdb.org/t/p/w500${hit.poster_path}`);
+        }
+      }
+    } catch {
+      // ignore TMDB network errors
+    }
+    pushCand(
+      kind === 'backdrop'
+        ? `https://live.metahub.space/background/medium/${cleanTt}/img`
+        : `https://live.metahub.space/poster/medium/${cleanTt}/img`
+    );
+  } else if (options?.title && options.title.trim().length >= 2) {
+    try {
+      const epType = options.mediaKind === 'series' ? 'tv' : 'movie';
+      const ctrl = new AbortController();
+      const t = window.setTimeout(() => ctrl.abort(), 5000);
+      const tmdbRes = await fetch(
+        `https://api.themoviedb.org/3/search/${epType}?api_key=${TMDB_OFFLINE_ARTWORK_API_KEY}&language=ru-RU&query=${encodeURIComponent(options.title.trim())}`,
+        { signal: ctrl.signal }
+      ).finally(() => window.clearTimeout(t));
+      if (tmdbRes.ok) {
+        const td = await tmdbRes.json().catch(() => null);
+        const hit = Array.isArray(td?.results) ? td.results[0] : null;
+        if (kind === 'backdrop' && hit?.backdrop_path) {
+          pushCand(`https://image.tmdb.org/t/p/w780${hit.backdrop_path}`);
+        }
+        if (hit?.poster_path) {
+          pushCand(`https://image.tmdb.org/t/p/w500${hit.poster_path}`);
+        }
+      }
+    } catch {
+      // ignore TMDB search error
+    }
+  }
+
+  if (trimmed) pushCand(trimmed);
+
+  for (const cand of candidates) {
+    try {
+      const ctrl = new AbortController();
+      const timer = window.setTimeout(() => ctrl.abort(), 6500);
+      const res = await fetch(cand, {
+        mode: cand.startsWith('/') ? 'same-origin' : 'cors',
+        referrerPolicy: 'no-referrer',
+        signal: ctrl.signal,
+      }).finally(() => window.clearTimeout(timer));
+      if (!res.ok) continue;
+      const blob = await res.blob();
+      const dataUrl = await blobToCompactJpegDataUrl(blob, maxWidth, maxHeight);
+      if (dataUrl) return dataUrl;
+    } catch {
+      // try next candidate
+    }
+  }
+  return trimmed || undefined;
+}
+
+/**
+ * One-shot online backfill: embeds offline JPEG posters & backdrops into IndexedDB for any
+ * already-downloaded OfflineMediaItem whose artwork is still a remote http(s) URL (so existing
+ * downloads like Полярный / Landman work 100% in Airplane Mode without re-downloading video).
+ */
+export async function backfillOfflineItemPosters(
+  items: OfflineMediaItem[]
+): Promise<boolean> {
+  if (
+    !Array.isArray(items) ||
+    items.length === 0 ||
+    (typeof navigator !== 'undefined' && navigator.onLine === false)
+  ) {
+    return false;
+  }
+
+  const pending = items.filter(
+    (it) =>
+      !it.poster ||
+      !it.poster.startsWith('data:image/') ||
+      (it.backdrop && !it.backdrop.startsWith('data:image/'))
+  );
+  if (pending.length === 0) return false;
+
+  // Deduplicate artwork fetch per vodId/title so downloading 16 episodes of Полярный fetches the poster ONCE!
+  const cachedByGroup = new Map<
+    string,
+    { poster?: string; backdrop?: string }
+  >();
+  let updatedAny = false;
+
+  for (const it of pending) {
+    const groupKey = it.vodId || it.title || it.id;
+    let resolved = cachedByGroup.get(groupKey);
+    if (!resolved) {
+      const [embeddedPoster, embeddedBackdrop] = await Promise.all([
+        it.poster?.startsWith('data:image/')
+          ? Promise.resolve(it.poster)
+          : cacheOfflineArtworkDataUrl(it.poster, {
+              vodId: it.vodId,
+              title: it.title,
+              mediaKind: it.mediaKind,
+              kind: 'poster',
+            }),
+        it.backdrop?.startsWith('data:image/')
+          ? Promise.resolve(it.backdrop)
+          : it.backdrop
+            ? cacheOfflineArtworkDataUrl(it.backdrop, {
+                vodId: it.vodId,
+                title: it.title,
+                mediaKind: it.mediaKind,
+                kind: 'backdrop',
+              })
+            : Promise.resolve(undefined),
+      ]);
+      resolved = { poster: embeddedPoster, backdrop: embeddedBackdrop };
+      cachedByGroup.set(groupKey, resolved);
+    }
+
+    const nextPoster =
+      resolved.poster && resolved.poster.startsWith('data:image/')
+        ? resolved.poster
+        : it.poster;
+    const nextBackdrop =
+      resolved.backdrop && resolved.backdrop.startsWith('data:image/')
+        ? resolved.backdrop
+        : it.backdrop;
+
+    if (nextPoster !== it.poster || nextBackdrop !== it.backdrop) {
+      try {
+        await saveOfflineItemMeta({
+          ...it,
+          poster: nextPoster,
+          backdrop: nextBackdrop,
+        });
+        updatedAny = true;
+      } catch {
+        // ignore IDB write errors
+      }
+    }
+  }
+
+  return updatedAny;
+}
+
 export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 MB';
   const mb = bytes / (1024 * 1024);
@@ -600,6 +860,23 @@ export async function downloadHlsToOfflineDb(params: {
     onProgress,
   } = params;
 
+  const artworkPromise = Promise.all([
+    cacheOfflineArtworkDataUrl(poster, {
+      vodId,
+      title,
+      mediaKind,
+      kind: 'poster',
+    }).catch(() => poster),
+    backdrop
+      ? cacheOfflineArtworkDataUrl(backdrop, {
+          vodId,
+          title,
+          mediaKind,
+          kind: 'backdrop',
+        }).catch(() => backdrop)
+      : Promise.resolve(undefined),
+  ]);
+
   const qualityLabelFromHeight = (h: number, resStr = ''): string =>
     h <= 380 || resStr.includes('360')
       ? 'SD 360p (Eco)'
@@ -780,11 +1057,12 @@ export async function downloadHlsToOfflineDb(params: {
         throw new Error('Fișierul video primit este gol sau incomplet.');
       }
 
+      const [embeddedPoster, embeddedBackdrop] = await artworkPromise;
       const item: OfflineMediaItem = {
         id,
         title,
         subtitleLabel,
-        poster,
+        poster: embeddedPoster || poster,
         mediaType: 'blob',
         mimeType: normalizedMime,
         sizeBytes: downloadedBytes,
@@ -803,7 +1081,7 @@ export async function downloadHlsToOfflineDb(params: {
         overview,
         releaseYear,
         rating,
-        backdrop,
+        backdrop: embeddedBackdrop || backdrop,
         profileId,
         isAdult18,
       };
@@ -1211,11 +1489,12 @@ export async function downloadHlsToOfflineDb(params: {
     chosenResolution
   );
 
+  const [embeddedPoster, embeddedBackdrop] = await artworkPromise;
   const item: OfflineMediaItem = {
     id,
     title,
     subtitleLabel,
-    poster,
+    poster: embeddedPoster || poster,
     mediaType: 'hls',
     sizeBytes: downloadedBytes,
     duration: parsedVideo.totalDuration,
@@ -1239,7 +1518,7 @@ export async function downloadHlsToOfflineDb(params: {
     overview,
     releaseYear,
     rating,
-    backdrop,
+    backdrop: embeddedBackdrop || backdrop,
     profileId,
     isAdult18,
   };

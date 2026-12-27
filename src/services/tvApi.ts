@@ -520,7 +520,7 @@ export const DEFAULT_SMART_FAVORITE_TV_CHANNELS: TvChannel[] = [
     id: 'РБК FHD_http://f88e89c9.rossteleccom.net/iptv/5FSQ7FGUKA3FRZ/2404/index.m3u8',
     name: 'РБК FHD',
     logo: 'https://epg.one/img/743.png',
-    url: 'http://f88e89c9.rossteleccom.net/iptv/5FSQ7FGUKA3FRZ/2404/index.m3u8',
+    url: 'http://f88e89c9.rossteleccom.net/iptv/5FSQ7FGUKA3FRZ/16075/index.m3u8',
     group: 'HD Orig',
     countryCode: 'RU',
     resolution: '1080P',
@@ -586,7 +586,7 @@ export const DEFAULT_SMART_FAVORITE_TV_CHANNELS: TvChannel[] = [
     id: 'Кухня HD_http://f88e89c9.rossteleccom.net/iptv/5FSQ7FGUKA3FRZ/15132/index.m3u8',
     name: 'Кухня HD',
     logo: 'https://epg.one/img/614.png',
-    url: 'http://f88e89c9.rossteleccom.net/iptv/5FSQ7FGUKA3FRZ/15132/index.m3u8',
+    url: 'http://f88e89c9.rossteleccom.net/iptv/5FSQ7FGUKA3FRZ/152/index.m3u8',
     group: 'развлекательные',
     countryCode: 'RU',
     resolution: '1080P',
@@ -1104,13 +1104,15 @@ export function buildCatchupStreamCandidates(
   baseStreamUrl: string,
   startMs: number,
   stopMs: number,
-  catchupSource?: string
+  catchupSource?: string,
+  includeLiveFallback = true
 ): string[] {
   const startUnix = Math.floor(startMs / 1000);
   const stopUnix = Math.floor(stopMs / 1000);
   const nowUnix = Math.floor(Date.now() / 1000);
   const durationSec = Math.max(300, Math.min(14400, stopUnix - startUnix));
   const offsetSec = Math.max(60, nowUnix - startUnix);
+  const isIedemStream = /\/iptv\/[^/]+\/\d+\/index\.m3u8/i.test(baseStreamUrl);
 
   const candidates: string[] = [];
   const addCandidate = (u: string) => {
@@ -1146,8 +1148,8 @@ export function buildCatchupStreamCandidates(
   const sep = baseStreamUrl.includes('?') ? '&' : '?';
   addCandidate(`${baseStreamUrl}${sep}utc=${startUnix}&lutc=${nowUnix}`);
 
-  // 4. Flussonic archive / index path rewrite
-  if (/\/(index|mono|playlist|live)\.m3u8(\?.*)?$/i.test(baseStreamUrl)) {
+  // 4. Flussonic archive / index path rewrite (SKIP for iEdem — iEdem ignores those paths and silently serves LIVE TV with HTTP 200!)
+  if (!isIedemStream && /\/(index|mono|playlist|live)\.m3u8(\?.*)?$/i.test(baseStreamUrl)) {
     addCandidate(
       baseStreamUrl.replace(
         /\/(index|mono|playlist|live)\.m3u8(\?.*)?$/i,
@@ -1163,7 +1165,9 @@ export function buildCatchupStreamCandidates(
   }
 
   // 5. Fallback to base stream URL if server doesn't expose DVR archive
-  addCandidate(baseStreamUrl);
+  if (includeLiveFallback) {
+    addCandidate(baseStreamUrl);
+  }
 
   return candidates;
 }

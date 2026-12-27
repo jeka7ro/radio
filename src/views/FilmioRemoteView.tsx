@@ -71,6 +71,7 @@ import {
 import { matchesSmartSearch } from '../utils/smartSearch';
 import {
   SERIES_EPISODE_SORT_STORAGE_KEY,
+  getCachedSeriesEpisodeStats,
   handleVodPosterImgError,
   isAdult18WatchItem,
   isRussianVodItem,
@@ -78,13 +79,16 @@ import {
   pickKinopoiskCardFields,
   resolveRussianCardDisplayTitle,
   resolveSafeVodPosterUrl,
+  resolveSeriesEpisodeStats,
   saveSeriesEpisodeSortDesc,
   type CinemetaItem,
   type EpisodeProgress,
+  type SeriesEpisodeStats,
   type YouTubeVideoCardItem,
 } from './smartTvLampaHelpers';
 import {
   formatRemoteVodEpisodeLabel,
+  hasMeaningfulWatchProgress,
   resolveEffectiveLiveTvEpg,
   resolveRemoteAvailableSeasons,
   resolveRemoteSeriesSortDesc,
@@ -1588,6 +1592,10 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
               totalEpisodesInSeason?: number;
               totalSeasons?: number;
             };
+            const cachedStats =
+              entry.item.type === 'series'
+                ? getCachedSeriesEpisodeStats(entry.item as unknown as CinemetaItem)
+                : null;
             const seriesTarget =
               entry.item.type === 'series'
                 ? resolveSeriesContinueTarget({
@@ -1598,6 +1606,8 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
                     episodeProgressMap: entry.episodeProgressMap,
                     totalEpisodesInSeason: rawEntry.totalEpisodesInSeason,
                     totalSeasons: rawEntry.totalSeasons,
+                    episodesBySeason: cachedStats?.episodesBySeason,
+                    seasonsCount: cachedStats?.seasonsCount,
                     isWatched:
                       typeof entry.isWatched === 'boolean'
                         ? entry.isWatched
@@ -1636,30 +1646,37 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
                 typeof entry.episodesSortDesc === 'boolean' ? entry.episodesSortDesc : undefined,
               episodeProgressMap: entry.episodeProgressMap,
             };
+            // Exclude accidental 0-5s ghost entries (no visible progress bar) from Continue Watching
+            if (!hasMeaningfulWatchProgress(entry)) {
+              continue;
+            }
             // Exclude finished/watched movies (end credits or >= 95%) and completed series from Continue Watching
             const isFinished =
               Boolean(seriesTarget?.allCompleted) ||
-              isVodEntryWatched({
-                item: mergedItem as unknown as CinemetaItem,
-                season: resolvedSeason || 1,
-                episode: resolvedEpisode || 1,
-                currentTime: resolvedCurrentTime || 0,
-                duration: resolvedDuration || 0,
-                server: 'kinogram_hls',
-                subLang: 'ro',
-                updatedAt: entry.updatedAt || 0,
-                isWatched:
-                  typeof entry.isWatched === 'boolean'
-                    ? entry.isWatched
-                    : typeof entry.watched === 'boolean'
-                      ? entry.watched
-                      : undefined,
-                totalEpisodesInSeason: rawEntry.totalEpisodesInSeason,
-                totalSeasons: rawEntry.totalSeasons,
-                episodeProgressMap: entry.episodeProgressMap as unknown as
-                  | Record<string, EpisodeProgress>
-                  | undefined,
-              });
+              isVodEntryWatched(
+                {
+                  item: mergedItem as unknown as CinemetaItem,
+                  season: resolvedSeason || 1,
+                  episode: resolvedEpisode || 1,
+                  currentTime: resolvedCurrentTime || 0,
+                  duration: resolvedDuration || 0,
+                  server: 'kinogram_hls',
+                  subLang: 'ro',
+                  updatedAt: entry.updatedAt || 0,
+                  isWatched:
+                    typeof entry.isWatched === 'boolean'
+                      ? entry.isWatched
+                      : typeof entry.watched === 'boolean'
+                        ? entry.watched
+                        : undefined,
+                  totalEpisodesInSeason: rawEntry.totalEpisodesInSeason,
+                  totalSeasons: rawEntry.totalSeasons,
+                  episodeProgressMap: entry.episodeProgressMap as unknown as
+                    | Record<string, EpisodeProgress>
+                    | undefined,
+                },
+                cachedStats
+              );
             if (isFinished) {
               continue;
             }
@@ -1674,8 +1691,54 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
           }
           normalList.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
           adultList.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
-          setContinueItems(normalList.slice(0, 48));
+          const initialNormal = normalList.slice(0, 48);
+          setContinueItems(initialNormal);
           setAdult18Items(canAccessAdult18 ? adultList.slice(0, 36) : []);
+
+          // Background authoritative stats check (Cinemeta/VK, cached 6h in aether_series_ep_stats_v2):
+          // automatically removes completed series whose persisted totalSeasons was stale (e.g. The Gentlemen 3 -> 2 seasons).
+          const seriesNeedingStats = initialNormal
+            .filter((it) => it.type === 'series' && it.episodeProgressMap && Object.keys(it.episodeProgressMap).length > 0)
+            .slice(0, 12);
+          if (seriesNeedingStats.length > 0) {
+            void Promise.all(
+              seriesNeedingStats.map(async (it) => ({
+                id: it.id,
+                stats: await resolveSeriesEpisodeStats(it as unknown as CinemetaItem, {
+                  knownEpisodesCount: Math.max(Number(it.totalEpisodesInSeason || 0), Number(it.episode || 0)),
+                }),
+              }))
+            )
+              .then((resolved) => {
+                const statsById = new Map<string, SeriesEpisodeStats>();
+                for (const r of resolved) {
+                  if (r.stats && r.stats.episodesCount > 0) statsById.set(r.id, r.stats);
+                }
+                if (statsById.size === 0) return;
+                setContinueItems((prev) => {
+                  const filtered = prev.filter((item) => {
+                    if (item.type !== 'series') return true;
+                    const st = statsById.get(item.id);
+                    if (!st) return true;
+                    const target = resolveSeriesContinueTarget({
+                      season: item.season,
+                      episode: item.episode,
+                      currentTime: item.currentTime,
+                      duration: item.duration,
+                      episodeProgressMap: item.episodeProgressMap,
+                      totalEpisodesInSeason: item.totalEpisodesInSeason,
+                      totalSeasons: item.totalSeasons,
+                      episodesBySeason: st.episodesBySeason,
+                      seasonsCount: st.seasonsCount,
+                      isWatched: item.watched,
+                    });
+                    return !target.allCompleted;
+                  });
+                  return filtered.length === prev.length ? prev : filtered;
+                });
+              })
+              .catch(() => {});
+          }
         }
 
         if (savedRes.status === 'fulfilled' && savedRes.value) {
@@ -4517,6 +4580,24 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
             data-remote-hero-actions="true"
             className="flex items-center gap-1.5 shrink-0"
           >
+            {(activeVod || activeLiveTv) && targetDevice?.deviceId && (
+              <button
+                type="button"
+                data-remote-watch-sync-btn="true"
+                onClick={() => {
+                  triggerSoftHaptic(10);
+                  const syncUrl = `/?syncFrom=${encodeURIComponent(targetDevice.deviceId)}`;
+                  window.location.assign(syncUrl);
+                }}
+                aria-label={`Urmărește simultan sincron cu ${targetDevice.deviceName}`}
+                title={`Urmărește simultan 100% sincron pe acest device cu ${targetDevice.deviceName}`}
+                style={{ touchAction: 'manipulation' }}
+                className="h-10 px-3 rounded-full bg-emerald-500/18 hover:bg-emerald-500/30 border border-emerald-400/35 text-emerald-200 text-xs font-bold inline-flex items-center justify-center gap-1.5 transition active:scale-95 cursor-pointer whitespace-nowrap"
+              >
+                <Monitor className="w-[15px] h-[15px] shrink-0" />
+                <span>Sincron</span>
+              </button>
+            )}
             {(activeVod || activeLiveTv || activeRadio || activeMusic || Boolean(sleepTimer)) && (
               <button
                 type="button"
@@ -10725,29 +10806,41 @@ export const FilmioRemoteView: React.FC<FilmioRemoteViewProps> = ({ onOpenFullAp
                       </button>
                     </div>
                   </div>
-                  <div className="rounded-2xl bg-black/35 border border-white/10 p-2.5 flex items-center justify-between">
-                    <span className="text-xs text-white/70 pl-1 tabular-nums">
+                  <div className="rounded-2xl bg-black/35 border border-white/10 p-2.5 flex items-center justify-between gap-1">
+                    <button
+                      type="button"
+                      onClick={() => void sendCmd('sub_offset_reset', {}, 'Sincron resetat la 0s')}
+                      title="Resetează sincronizarea la 0s"
+                      className="text-xs text-white/75 hover:text-white pl-1 tabular-nums text-left cursor-pointer"
+                    >
                       Sincron ({(activeVod.subOffsetSec || 0) >= 0 ? '+' : ''}
                       {(activeVod.subOffsetSec || 0).toFixed(1)}s)
-                    </span>
+                    </button>
                     <div className="flex items-center gap-1">
                       <button
                         type="button"
                         onClick={() => void sendCmd('sub_offset_delta', { deltaSec: -0.5 })}
-                        className="w-9 h-9 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-bold cursor-pointer"
+                        className="w-8 h-9 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-bold cursor-pointer"
                       >
                         -0.5
                       </button>
                       <button
                         type="button"
                         onClick={() => void sendCmd('sub_offset_delta', { deltaSec: 0.5 })}
-                        className="w-9 h-9 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-bold cursor-pointer"
+                        className="w-8 h-9 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-bold cursor-pointer"
                       >
                         +0.5
                       </button>
                     </div>
                   </div>
                 </div>
+                <button
+                  type="button"
+                  onClick={() => void sendCmd('sub_snap_now', {}, 'Auto-Sync: A vorbit acum')}
+                  className="w-full min-h-[44px] px-4 rounded-2xl bg-emerald-500/18 hover:bg-emerald-500/28 border border-emerald-400/40 text-emerald-200 text-xs font-bold flex items-center justify-center gap-2 cursor-pointer transition-colors"
+                >
+                  <span>⚡ A vorbit acum · Auto-Sync instant</span>
+                </button>
 
                 <div className="space-y-1.5">
                   <button

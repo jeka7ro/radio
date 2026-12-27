@@ -29,6 +29,7 @@ import {
   parseMkvChaptersForSkip,
   type ParsedMkvChaptersSkip,
 } from '../utils/vodSeekHelpers.ts';
+import { parseFrameCrcFirstVideoPtsSec } from '../utils/watchSyncEngine.ts';
 
 const EXPLICIT_FFMPEG_PATH = (process.env.FILMIO_FFMPEG_PATH || '').trim();
 const SYSTEM_FFMPEG_PATH = EXPLICIT_FFMPEG_PATH || '/usr/bin/ffmpeg';
@@ -267,6 +268,8 @@ interface ActiveHlsSession {
   exited: boolean;
   startedAt: number;
   lastAccessed: number;
+  closeDirect?: () => void;
+  actualStartSec?: number | null;
 }
 
 export interface EmbeddedSubtitleTrack {
@@ -313,6 +316,9 @@ interface GlobalFileListState {
   >;
   activeStreamProcess: ChildProcess | null;
   activeHlsSession: ActiveHlsSession | null;
+  hlsInitPromiseByKey?: Map<string, Promise<ActiveHlsSession>>;
+  actualStartCache?: Map<string, number>;
+  actualStartInFlight?: Map<string, Promise<number | null>>;
   internalRangeServerPort: number;
   rangePrioritySeq: number;
   lastFlIpVerifiedAt?: number;
@@ -338,6 +344,109 @@ if (!gState.magnetMetaById) {
 }
 if (!gState.liveSubBuckets) {
   gState.liveSubBuckets = new Map();
+}
+if (!gState.actualStartCache) {
+  gState.actualStartCache = new Map();
+}
+if (!gState.actualStartInFlight) {
+  gState.actualStartInFlight = new Map();
+}
+
+async function probeActualSeekStartSec(
+  cacheKey: string,
+  inputTarget: string | null,
+  startSec: number
+): Promise<number | null> {
+  const safeStart = Math.floor(Math.max(0, startSec));
+  if (safeStart <= 1) return 0;
+  if (!inputTarget) return null;
+  if (!gState.actualStartCache) gState.actualStartCache = new Map();
+  if (!gState.actualStartInFlight) gState.actualStartInFlight = new Map();
+
+  const cached = gState.actualStartCache.get(cacheKey);
+  if (typeof cached === 'number' && Number.isFinite(cached)) {
+    return cached;
+  }
+  const existing = gState.actualStartInFlight.get(cacheKey);
+  if (existing) return existing;
+
+  const job = new Promise<number | null>((resolve) => {
+    let done = false;
+    let out = '';
+    const finish = (val: number | null) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      if (typeof val === 'number' && Number.isFinite(val)) {
+        if (gState.actualStartCache!.size > 500) {
+          const oldest = gState.actualStartCache!.keys().next().value;
+          if (oldest !== undefined) gState.actualStartCache!.delete(oldest);
+        }
+        gState.actualStartCache!.set(cacheKey, val);
+      }
+      resolve(val);
+    };
+    let proc: ChildProcess;
+    try {
+      proc = spawn(getEffectiveFfmpegBin(false), [
+        '-hide_banner',
+        '-loglevel',
+        'error',
+        '-copyts',
+        '-noaccurate_seek',
+        '-ss',
+        String(safeStart),
+        '-probesize',
+        '500000',
+        '-analyzeduration',
+        '500000',
+        '-i',
+        inputTarget,
+        '-map',
+        '0:v:0',
+        '-c:v',
+        'copy',
+        '-frames:v',
+        '1',
+        '-f',
+        'framecrc',
+        '-',
+      ]);
+    } catch {
+      finish(null);
+      return;
+    }
+    const timer = setTimeout(() => {
+      try {
+        proc.kill('SIGKILL');
+      } catch {
+        // ignore
+      }
+      finish(null);
+    }, 2200);
+    proc.stdout?.on('data', (chunk: Buffer) => {
+      if (out.length < 4096) out += chunk.toString('utf8');
+    });
+    proc.on('error', () => finish(null));
+    proc.on('close', () => {
+      const parsed = parseFrameCrcFirstVideoPtsSec(out);
+      // Sanity check: keyframe snap with -noaccurate_seek should be within [-30s, +5s] of requested startSec
+      if (
+        parsed !== null &&
+        parsed >= Math.max(0, safeStart - 30) &&
+        parsed <= safeStart + 5
+      ) {
+        finish(parsed);
+      } else {
+        finish(null);
+      }
+    });
+  }).finally(() => {
+    gState.actualStartInFlight?.delete(cacheKey);
+  });
+
+  gState.actualStartInFlight.set(cacheKey, job);
+  return job;
 }
 
 const MKV_SUB_LANG_MAP: Record<string, { code2: string; label: string }> = {
@@ -392,6 +501,21 @@ function pickEmbeddedSubtitleTrack(
   }
   const cleanLang = String(subLang || '').toLowerCase().trim();
   if (!cleanLang || cleanLang === 'off') return null;
+  // 'any' picks the cleanest full dialogue embedded text track (EN -> RO -> RU -> first)
+  // to serve as a frame-accurate timing reference for Auto-Sync of online subtitles!
+  if (cleanLang === 'any') {
+    for (const refCode of ['en', 'ro', 'ru', 'es', 'fr', 'de']) {
+      const match = textTracks.filter((t) => t.langCode2 === refCode);
+      if (match.length > 0) {
+        return (
+          match.find((t) => !t.forced && !t.sdh) ||
+          match.find((t) => !t.forced) ||
+          match[0]
+        );
+      }
+    }
+    return textTracks.find((t) => !t.forced && !t.sdh) || textTracks.find((t) => !t.forced) || textTracks[0];
+  }
   const matching = textTracks.filter((t) => t.langCode2 === cleanLang);
   if (matching.length === 0) return null;
   return (
@@ -3987,7 +4111,10 @@ export async function handleFileListRequest(
   if (pathname === '/api/filelist/live-sub' && req.method === 'GET') {
     const id = parseInt(parsedUrl.searchParams.get('id') || '0', 10);
     const fileIdx = Math.max(0, parseInt(parsedUrl.searchParams.get('fileIdx') || '0', 10) || 0);
-    const subLang = (parsedUrl.searchParams.get('subLang') || 'ro').trim().toLowerCase();
+    const isRefRequest = parsedUrl.searchParams.get('ref') === '1';
+    const subLang = isRefRequest
+      ? 'any'
+      : (parsedUrl.searchParams.get('subLang') || 'ro').trim().toLowerCase();
     const rawSubIdx = parsedUrl.searchParams.get('subIdx');
     const explicitSubIdx =
       rawSubIdx !== null && rawSubIdx !== '' && rawSubIdx !== '-1'
@@ -5148,7 +5275,7 @@ export async function handleFileListRequest(
       const streamHeaders: Record<string, string> = {
         'Content-Type': 'video/mp4',
         'Access-Control-Allow-Origin': '*',
-        'Access-Control-Expose-Headers': 'X-Content-Duration',
+        'Access-Control-Expose-Headers': 'X-Content-Duration, X-Actual-Start-Sec',
         'Cache-Control': 'no-store',
         Connection: 'keep-alive',
       };
@@ -5204,6 +5331,33 @@ export async function handleFileListRequest(
         }
       }
 
+      const streamRangeUrl = needsRangeServerForInput(
+        rawFile.name || '',
+        verifiedDiskPath,
+        startSec
+      )
+        ? `http://127.0.0.1:${await ensureInternalRangeServer()}/raw?id=${id}&fileIdx=${fileIdx}`
+        : null;
+
+      if (!isOfflineDownload && startSec > 1 && (verifiedDiskPath || streamRangeUrl)) {
+        const actualStart = await probeActualSeekStartSec(
+          `${id}:${fileIdx}:${Math.floor(startSec)}`,
+          verifiedDiskPath || streamRangeUrl,
+          startSec
+        );
+        if (actualStart !== null) {
+          streamHeaders['X-Actual-Start-Sec'] = String(actualStart);
+        }
+      }
+      if (
+        clientDisconnectedEarly ||
+        res.destroyed ||
+        res.writableEnded ||
+        Boolean(req.socket?.destroyed)
+      ) {
+        return true;
+      }
+
       res.writeHead(200, streamHeaders);
       res.flushHeaders?.();
 
@@ -5212,15 +5366,10 @@ export async function handleFileListRequest(
             cachedProbe?.subtitleTracks,
             subLangParam,
             explicitSubIdxParam
-          )
-        : null;
-
-      const streamRangeUrl = needsRangeServerForInput(
-        rawFile.name || '',
-        verifiedDiskPath,
-        startSec
-      )
-        ? `http://127.0.0.1:${await ensureInternalRangeServer()}/raw?id=${id}&fileIdx=${fileIdx}`
+          ) ||
+          (subLangParam !== 'off'
+            ? pickEmbeddedSubtitleTrack(cachedProbe?.subtitleTracks, 'any', -1)
+            : null)
         : null;
 
       const streamPlan = planMediaTranscode({
@@ -5519,238 +5668,269 @@ export async function handleFileListRequest(
         (hlsSession.exited && !fs.existsSync(m3u8ExistingPath));
 
       if (needsNewSession) {
-        if (gState.activeHlsSession) {
-          try {
-            gState.activeHlsSession.proc?.kill('SIGKILL');
-          } catch {
-            // ignore
-          }
-          try {
-            fs.rmSync(gState.activeHlsSession.dir, {
-              recursive: true,
-              force: true,
-            });
-          } catch {
-            // ignore
-          }
-          gState.activeHlsSession = null;
+        if (!gState.hlsInitPromiseByKey) {
+          gState.hlsInitPromiseByKey = new Map();
         }
-        if (gState.activeStreamProcess) {
-          try {
-            gState.activeStreamProcess.kill('SIGKILL');
-          } catch {
-            // ignore
-          }
-          gState.activeStreamProcess = null;
-        }
-
-        const entry = await getOrStartTorrentEngine(id);
-        const hlsWires = Array.isArray(entry.engine?.swarm?.wires)
-          ? entry.engine.swarm.wires.length
-          : 0;
-        if (id > 0 && hlsWires === 0 && entry.lastTrackerError) {
-          try {
-            await Promise.race([
-              ensureFileListTrackerIpUnlocked(true),
-              new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 2500)),
-            ]);
-            entry.lastTrackerError = undefined;
-          } catch {
-            // ignore
-          }
-        }
-        ensureTorrentSwarmAlive(entry);
-        if (entry.activeStreams) {
-          for (const closeOld of Array.from(entry.activeStreams)) {
-            try {
-              closeOld();
-            } catch {
-              // ignore
-            }
-          }
-          entry.activeStreams.clear();
-        }
-        fileIdx = resolveSafeVideoFileIndex(entry.files, fileIdx);
-        const rawFile = entry.engine.files[fileIdx] || entry.engine.files[0];
-        if (!rawFile) {
-          res.writeHead(404);
-          res.end('Video file not found in torrent');
-          return true;
-        }
-        restrictTorrentSelectionToFile(entry, fileIdx, { isSeek: startSec > 1 });
-
-        let cachedProbe = entry.probeCache.get(fileIdx);
-        if (cachedProbe && (!cachedProbe.durationSec || !Array.isArray(cachedProbe.subtitleTracks))) {
-          entry.probeCache.delete(fileIdx);
-          cachedProbe = undefined;
-        }
-        const hlsLooksMultiAudio =
-          id < 0 ||
-          /\b(dual|multi|rus|ukr|dub|mvo|avo|dvo)\b|[а-яё]/i.test(rawFile.name || '');
-        if (!cachedProbe) {
-          if (getVerifiedCompleteDiskFilePath(entry, fileIdx)) {
-            try {
-              cachedProbe = await probeTorrentVideoFile(entry, fileIdx);
-            } catch {
-              // ignore
-            }
-          } else if (!hlsLooksMultiAudio && id > 0) {
-            probeTorrentVideoFile(entry, fileIdx).catch(() => {});
-          } else {
-            try {
-              cachedProbe = await Promise.race([
-                probeTorrentVideoFile(entry, fileIdx),
-                new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), 800)),
-              ]);
-            } catch {
-              // ignore
-            }
-            if (!cachedProbe) {
-              probeTorrentVideoFile(entry, fileIdx).catch(() => {});
-            }
-          }
-        }
-        ensureTmpDir();
-        const sessionId = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-        const sessionDir = path.join(TORRENT_CACHE_DIR, `hls_${sessionId}`);
-        fs.mkdirSync(sessionDir, { recursive: true });
-
-        const hlsSubTrack = pickEmbeddedSubtitleTrack(
-          cachedProbe?.subtitleTracks,
-          hlsSubLang,
-          hlsExplicitSubIdx
-        );
-        const verifiedDiskPathHls = getVerifiedCompleteDiskFilePath(entry, fileIdx);
-        const hlsRangeUrl = needsRangeServerForInput(
-          rawFile.name || '',
-          verifiedDiskPathHls,
-          startSec
-        )
-          ? `http://127.0.0.1:${await ensureInternalRangeServer()}/raw?id=${id}&fileIdx=${fileIdx}`
-          : null;
-
-        const hlsPlan = planMediaTranscode({
-          fileName: rawFile.name || '',
-          fileLength: Number(rawFile?.length || 0),
-          probe: cachedProbe,
-          startSec,
-          audioIdx,
-          hasExplicitAudioParam: hlsHasExplicitAudioParam,
-          wantOrigAudio: hlsWantOrigAudio,
-          capTo1080p: hlsCapTo1080p,
-          forceVideoTranscode: hlsForceVideoTranscode,
-          liveSubTrackIndex: hlsSubTrack ? hlsSubTrack.index : null,
-          verifiedDiskPath: verifiedDiskPathHls,
-          rangeUrl: hlsRangeUrl,
-          host: {
-            platform: process.platform,
-            vaapiAvailable: LINUX_VAAPI_AVAILABLE,
-            vaapiDevicePath: VAAPI_DEVICE_PATH,
-            vaapiLowPower: LINUX_VAAPI_LOW_POWER,
-          },
-          output: {
-            format: 'hls',
-            segmentFilename: path.join(sessionDir, 'seg_%05d.ts'),
-            playlistPath: path.join(sessionDir, 'stream.m3u8'),
-          },
-        });
-        const {
-          ffArgs,
-          useVaapi: useVaapiHls,
-          useDirectPipe: useDirectPipeHls,
-          directPipeStartByte: directHlsStartByte,
-        } = hlsPlan;
-
-        const ff = spawn(
-          getEffectiveFfmpegBin(useVaapiHls),
-          ffArgs,
-          hlsSubTrack ? { stdio: ['pipe', 'pipe', 'pipe', 'pipe'] } : undefined
-        );
-        let hlsStderrTail = '';
-        ff.stderr?.on('data', (d: Buffer) => {
-          if (hlsStderrTail.length < 800) {
-            hlsStderrTail += d.toString();
-          }
-        });
-        if (hlsSubTrack && ff.stdio && ff.stdio[3]) {
-          const subBucket = getOrCreateLiveSubBucket(
-            `${id}:${fileIdx}:${hlsSubTrack.index}`,
-            hlsSubTrack
-          );
-          attachLiveVttPipeReader(
-            ff.stdio[3] as NodeJS.ReadableStream,
-            subBucket,
-            0
-          );
-        }
-        let directHlsReadStream: any = null;
-        if (useDirectPipeHls) {
-          directHlsReadStream =
-            directHlsStartByte > 0
-              ? rawFile.createReadStream({ start: directHlsStartByte })
-              : rawFile.createReadStream();
-          attachRollingPieceReadahead(
-            entry,
-            directHlsReadStream,
-            Number(rawFile?.offset || 0),
-            directHlsStartByte,
-            Number(rawFile?.length || 0)
-          );
-          const closeDirect = () => {
-            try {
-              directHlsReadStream?.destroy();
-            } catch {
-              // ignore
-            }
-          };
-          entry.activeStreams.add(closeDirect);
-          directHlsReadStream.on('error', () => {});
-          ff.stdin.on('error', () => {});
-          directHlsReadStream.pipe(ff.stdin);
-        }
-        const newSession: ActiveHlsSession = {
-          key: sessionKey,
-          sessionId,
-          dir: sessionDir,
-          proc: ff,
-          exited: false,
-          startedAt: Date.now(),
-          lastAccessed: Date.now(),
-        };
-        const hlsIdleReaper = setInterval(() => {
-          if (gState.activeHlsSession !== newSession) {
-            clearInterval(hlsIdleReaper);
-            return;
-          }
-          if (Date.now() - newSession.lastAccessed > 90_000) {
-            clearInterval(hlsIdleReaper);
-            try { newSession.proc?.kill('SIGKILL'); } catch { /* ignore */ }
-            try { fs.rmSync(newSession.dir, { recursive: true, force: true }); } catch { /* ignore */ }
-            if (gState.activeHlsSession === newSession) {
+        let initPromise = gState.hlsInitPromiseByKey.get(sessionKey);
+        if (!initPromise) {
+          initPromise = (async (): Promise<ActiveHlsSession> => {
+            // Replace ONLY any prior HLS session (NEVER kill active /api/filelist/stream fMP4 clients such as LG Smart TV in Super Sync!)
+            if (gState.activeHlsSession) {
+              try {
+                gState.activeHlsSession.closeDirect?.();
+              } catch {
+                // ignore
+              }
+              try {
+                gState.activeHlsSession.proc?.kill('SIGKILL');
+              } catch {
+                // ignore
+              }
+              try {
+                fs.rmSync(gState.activeHlsSession.dir, {
+                  recursive: true,
+                  force: true,
+                });
+              } catch {
+                // ignore
+              }
               gState.activeHlsSession = null;
             }
-          }
-        }, 15_000);
-        hlsIdleReaper.unref?.();
-        ff.on('close', (code) => {
-          if (code && code !== 0 && hlsStderrTail.trim() && !fs.existsSync(path.join(sessionDir, 'stream.m3u8'))) {
-            console.warn(
-              `[FileList-HLS-Error] id=${id} fileIdx=${fileIdx} start=${startSec} code=${code}: ${hlsStderrTail.trim()}`
-            );
-          }
-          if (directHlsReadStream) {
-            try {
-              directHlsReadStream.destroy();
-            } catch {
-              // ignore
+
+            const entry = await getOrStartTorrentEngine(id);
+            const hlsWires = Array.isArray(entry.engine?.swarm?.wires)
+              ? entry.engine.swarm.wires.length
+              : 0;
+            if (id > 0 && hlsWires === 0 && entry.lastTrackerError) {
+              try {
+                await Promise.race([
+                  ensureFileListTrackerIpUnlocked(true),
+                  new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 2500)),
+                ]);
+                entry.lastTrackerError = undefined;
+              } catch {
+                // ignore
+              }
             }
-            directHlsReadStream = null;
+            ensureTorrentSwarmAlive(entry);
+            fileIdx = resolveSafeVideoFileIndex(entry.files, fileIdx);
+            const rawFile = entry.engine.files[fileIdx] || entry.engine.files[0];
+            if (!rawFile) {
+              throw new Error('VIDEO_NOT_FOUND_IN_TORRENT');
+            }
+            restrictTorrentSelectionToFile(entry, fileIdx, { isSeek: startSec > 1 });
+
+            let cachedProbe = entry.probeCache.get(fileIdx);
+            if (cachedProbe && (!cachedProbe.durationSec || !Array.isArray(cachedProbe.subtitleTracks))) {
+              entry.probeCache.delete(fileIdx);
+              cachedProbe = undefined;
+            }
+            const hlsLooksMultiAudio =
+              id < 0 ||
+              /\b(dual|multi|rus|ukr|dub|mvo|avo|dvo)\b|[а-яё]/i.test(rawFile.name || '');
+            if (!cachedProbe) {
+              if (getVerifiedCompleteDiskFilePath(entry, fileIdx)) {
+                try {
+                  cachedProbe = await probeTorrentVideoFile(entry, fileIdx);
+                } catch {
+                  // ignore
+                }
+              } else if (!hlsLooksMultiAudio && id > 0) {
+                probeTorrentVideoFile(entry, fileIdx).catch(() => {});
+              } else {
+                try {
+                  cachedProbe = await Promise.race([
+                    probeTorrentVideoFile(entry, fileIdx),
+                    new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), 800)),
+                  ]);
+                } catch {
+                  // ignore
+                }
+                if (!cachedProbe) {
+                  probeTorrentVideoFile(entry, fileIdx).catch(() => {});
+                }
+              }
+            }
+            ensureTmpDir();
+            const sessionId = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+            const sessionDir = path.join(TORRENT_CACHE_DIR, `hls_${sessionId}`);
+            fs.mkdirSync(sessionDir, { recursive: true });
+
+            const hlsSubTrack =
+              pickEmbeddedSubtitleTrack(
+                cachedProbe?.subtitleTracks,
+                hlsSubLang,
+                hlsExplicitSubIdx
+              ) ||
+              (hlsSubLang !== 'off'
+                ? pickEmbeddedSubtitleTrack(cachedProbe?.subtitleTracks, 'any', -1)
+                : null);
+            const verifiedDiskPathHls = getVerifiedCompleteDiskFilePath(entry, fileIdx);
+            const hlsRangeUrl = needsRangeServerForInput(
+              rawFile.name || '',
+              verifiedDiskPathHls,
+              startSec
+            )
+              ? `http://127.0.0.1:${await ensureInternalRangeServer()}/raw?id=${id}&fileIdx=${fileIdx}`
+              : null;
+
+            const hlsActualStartPromise =
+              startSec > 1 && (verifiedDiskPathHls || hlsRangeUrl)
+                ? probeActualSeekStartSec(
+                    `${id}:${fileIdx}:${Math.floor(startSec)}`,
+                    verifiedDiskPathHls || hlsRangeUrl,
+                    startSec
+                  )
+                : Promise.resolve(startSec <= 1 ? 0 : null);
+
+            const hlsPlan = planMediaTranscode({
+              fileName: rawFile.name || '',
+              fileLength: Number(rawFile?.length || 0),
+              probe: cachedProbe,
+              startSec,
+              audioIdx,
+              hasExplicitAudioParam: hlsHasExplicitAudioParam,
+              wantOrigAudio: hlsWantOrigAudio,
+              capTo1080p: hlsCapTo1080p,
+              forceVideoTranscode: hlsForceVideoTranscode,
+              liveSubTrackIndex: hlsSubTrack ? hlsSubTrack.index : null,
+              verifiedDiskPath: verifiedDiskPathHls,
+              rangeUrl: hlsRangeUrl,
+              host: {
+                platform: process.platform,
+                vaapiAvailable: LINUX_VAAPI_AVAILABLE,
+                vaapiDevicePath: VAAPI_DEVICE_PATH,
+                vaapiLowPower: LINUX_VAAPI_LOW_POWER,
+              },
+              output: {
+                format: 'hls',
+                segmentFilename: path.join(sessionDir, 'seg_%05d.ts'),
+                playlistPath: path.join(sessionDir, 'stream.m3u8'),
+              },
+            });
+            const {
+              ffArgs,
+              useVaapi: useVaapiHls,
+              useDirectPipe: useDirectPipeHls,
+              directPipeStartByte: directHlsStartByte,
+            } = hlsPlan;
+
+            const ff = spawn(
+              getEffectiveFfmpegBin(useVaapiHls),
+              ffArgs,
+              hlsSubTrack ? { stdio: ['pipe', 'pipe', 'pipe', 'pipe'] } : undefined
+            );
+            let hlsStderrTail = '';
+            ff.stderr?.on('data', (d: Buffer) => {
+              if (hlsStderrTail.length < 800) {
+                hlsStderrTail += d.toString();
+              }
+            });
+            if (hlsSubTrack && ff.stdio && ff.stdio[3]) {
+              const subBucket = getOrCreateLiveSubBucket(
+                `${id}:${fileIdx}:${hlsSubTrack.index}`,
+                hlsSubTrack
+              );
+              attachLiveVttPipeReader(
+                ff.stdio[3] as NodeJS.ReadableStream,
+                subBucket,
+                0
+              );
+            }
+            let directHlsReadStream: any = null;
+            let closeDirectHlsRef: (() => void) | undefined;
+            if (useDirectPipeHls) {
+              directHlsReadStream =
+                directHlsStartByte > 0
+                  ? rawFile.createReadStream({ start: directHlsStartByte })
+                  : rawFile.createReadStream();
+              attachRollingPieceReadahead(
+                entry,
+                directHlsReadStream,
+                Number(rawFile?.offset || 0),
+                directHlsStartByte,
+                Number(rawFile?.length || 0)
+              );
+              const closeDirect = () => {
+                try {
+                  directHlsReadStream?.destroy();
+                } catch {
+                  // ignore
+                }
+                entry.activeStreams?.delete(closeDirect);
+              };
+              closeDirectHlsRef = closeDirect;
+              entry.activeStreams.add(closeDirect);
+              directHlsReadStream.on('error', () => {});
+              ff.stdin.on('error', () => {});
+              directHlsReadStream.pipe(ff.stdin);
+            }
+            const newSession: ActiveHlsSession = {
+              key: sessionKey,
+              sessionId,
+              dir: sessionDir,
+              proc: ff,
+              exited: false,
+              startedAt: Date.now(),
+              lastAccessed: Date.now(),
+              closeDirect: closeDirectHlsRef,
+              actualStartSec: null,
+            };
+            void hlsActualStartPromise.then((val) => {
+              newSession.actualStartSec = val;
+            });
+            const hlsIdleReaper = setInterval(() => {
+              if (gState.activeHlsSession !== newSession) {
+                clearInterval(hlsIdleReaper);
+                return;
+              }
+              if (Date.now() - newSession.lastAccessed > 90_000) {
+                clearInterval(hlsIdleReaper);
+                try { newSession.closeDirect?.(); } catch { /* ignore */ }
+                try { newSession.proc?.kill('SIGKILL'); } catch { /* ignore */ }
+                try { fs.rmSync(newSession.dir, { recursive: true, force: true }); } catch { /* ignore */ }
+                if (gState.activeHlsSession === newSession) {
+                  gState.activeHlsSession = null;
+                }
+              }
+            }, 15_000);
+            hlsIdleReaper.unref?.();
+            ff.on('close', (code) => {
+              if (code && code !== 0 && hlsStderrTail.trim() && !fs.existsSync(path.join(sessionDir, 'stream.m3u8'))) {
+                console.warn(
+                  `[FileList-HLS-Error] id=${id} fileIdx=${fileIdx} start=${startSec} code=${code}: ${hlsStderrTail.trim()}`
+                );
+              }
+              if (closeDirectHlsRef) {
+                closeDirectHlsRef();
+              } else if (directHlsReadStream) {
+                try {
+                  directHlsReadStream.destroy();
+                } catch {
+                  // ignore
+                }
+              }
+              directHlsReadStream = null;
+              newSession.exited = true;
+              newSession.proc = null;
+            });
+            gState.activeHlsSession = newSession;
+            return newSession;
+          })().finally(() => {
+            gState.hlsInitPromiseByKey?.delete(sessionKey);
+          });
+          gState.hlsInitPromiseByKey.set(sessionKey, initPromise);
+        }
+        try {
+          hlsSession = await initPromise;
+        } catch (initErr) {
+          if ((initErr as Error).message === 'VIDEO_NOT_FOUND_IN_TORRENT') {
+            res.writeHead(404);
+            res.end('Video file not found in torrent');
+            return true;
           }
-          newSession.exited = true;
-          newSession.proc = null;
-        });
-        gState.activeHlsSession = newSession;
-        hlsSession = newSession;
+          throw initErr;
+        }
       } else if (hlsSession) {
         hlsSession.lastAccessed = Date.now();
       }
@@ -5788,17 +5968,76 @@ export async function handleFileListRequest(
         `/api/filelist/hls-seg?s=${encodeURIComponent(activeSess.sessionId)}&f=$1`
       );
 
-      res.writeHead(200, {
+      const hlsHeaders: Record<string, string> = {
         'Content-Type': 'application/vnd.apple.mpegurl',
         'Access-Control-Allow-Origin': '*',
+        'Access-Control-Expose-Headers': 'X-Actual-Start-Sec',
         'Cache-Control': 'no-cache, no-store, must-revalidate',
-      });
+      };
+      if (typeof activeSess.actualStartSec === 'number' && Number.isFinite(activeSess.actualStartSec)) {
+        hlsHeaders['X-Actual-Start-Sec'] = String(activeSess.actualStartSec);
+      }
+      res.writeHead(200, hlsHeaders);
       res.end(rewrittenPlaylist);
     } catch (err) {
       if (!res.headersSent) {
         res.writeHead(500, { 'Content-Type': 'text/plain' });
       }
       res.end((err as Error).message);
+    }
+    return true;
+  }
+
+  // 6b. GET /api/filelist/actual-start — Exact millisecond keyframe start PTS for iPad/Safari HLS Super Sync calibration
+  if (pathname === '/api/filelist/actual-start' && req.method === 'GET') {
+    try {
+      const id = parseInt(parsedUrl.searchParams.get('id') || '0', 10);
+      let fileIdx = parseInt(parsedUrl.searchParams.get('fileIdx') || '0', 10);
+      const startSec = Math.max(
+        0,
+        Math.floor(parseFloat(parsedUrl.searchParams.get('start') || '0') || 0)
+      );
+      if (!id) {
+        res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+        res.end(JSON.stringify({ ok: false, error: 'Missing torrent id' }));
+        return true;
+      }
+      if (startSec <= 1) {
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' });
+        res.end(JSON.stringify({ ok: true, requestedStartSec: startSec, actualStartSec: 0 }));
+        return true;
+      }
+      const cacheKey = `${id}:${fileIdx}:${startSec}`;
+      const cached = gState.actualStartCache?.get(cacheKey);
+      if (typeof cached === 'number' && Number.isFinite(cached)) {
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' });
+        res.end(JSON.stringify({ ok: true, requestedStartSec: startSec, actualStartSec: cached }));
+        return true;
+      }
+      const entry = await getOrStartTorrentEngine(id);
+      fileIdx = resolveSafeVideoFileIndex(entry.files, fileIdx);
+      const rawFile = entry.engine.files[fileIdx] || entry.engine.files[0];
+      const verifiedDiskPath = rawFile ? getVerifiedCompleteDiskFilePath(entry, fileIdx) : null;
+      const rangeUrl =
+        rawFile && needsRangeServerForInput(rawFile.name || '', verifiedDiskPath, startSec)
+          ? `http://127.0.0.1:${await ensureInternalRangeServer()}/raw?id=${id}&fileIdx=${fileIdx}`
+          : null;
+      const actualStart = await probeActualSeekStartSec(
+        `${id}:${fileIdx}:${startSec}`,
+        verifiedDiskPath || rangeUrl,
+        startSec
+      );
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' });
+      res.end(JSON.stringify({
+        ok: true,
+        requestedStartSec: startSec,
+        actualStartSec: actualStart !== null ? actualStart : startSec,
+      }));
+    } catch (err) {
+      if (!res.headersSent) {
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' });
+      }
+      res.end(JSON.stringify({ ok: false, error: (err as Error).message }));
     }
     return true;
   }

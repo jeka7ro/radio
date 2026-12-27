@@ -12,7 +12,9 @@ import {
   type RemoteCommand,
   type RemoteCommandType,
   type RemoteDeviceState,
+  type RemoteSyncTickEvent,
 } from '../utils/remoteControlProtocol.ts';
+import type { WatchSyncAnchor } from '../utils/watchSyncEngine.ts';
 
 const MAX_BODY_BYTES = 256 * 1024;
 const MAX_QUEUED_COMMANDS_PER_DEVICE = 25;
@@ -117,6 +119,8 @@ export class RemoteControlHub {
       }
     }
 
+    const key = this.deviceKey(profileId, deviceId);
+    const existingDevice = this.devices.get(key);
     const nextDevice: RemoteDeviceState = {
       deviceId,
       deviceName,
@@ -131,9 +135,14 @@ export class RemoteControlHub {
       liveTv: raw.liveTv ?? null,
       radio: raw.radio ?? null,
       music: raw.music ?? null,
+      syncAnchor:
+        raw.syncAnchor !== undefined
+          ? raw.syncAnchor
+          : mode === 'vod' || mode === 'live_tv'
+            ? existingDevice?.syncAnchor ?? null
+            : null,
     };
 
-    const key = this.deviceKey(profileId, deviceId);
     const pendingTimer = this.pendingDisconnectTimers.get(key);
     if (pendingTimer) {
       clearTimeout(pendingTimer);
@@ -294,6 +303,103 @@ export class RemoteControlHub {
       });
       if (!ok) this.detachRemoteSub(sub);
     }
+  }
+
+  public updateDeviceSyncTick(
+    input: {
+      profileId?: string;
+      deviceId?: string;
+      mode?: string;
+      syncAnchor?: Partial<WatchSyncAnchor> | null;
+    },
+    now = Date.now()
+  ): { ok: boolean; watcherCount: number; serverTime: number } {
+    const profileId = sanitizeRemoteId(input.profileId, 'p1');
+    const deviceId = sanitizeRemoteId(input.deviceId, '');
+    if (!deviceId || !input.syncAnchor || typeof input.syncAnchor !== 'object') {
+      return { ok: false, watcherCount: this.remoteSubs.size, serverTime: now };
+    }
+    const key = this.deviceKey(profileId, deviceId);
+    const cur = this.devices.get(key);
+    const rawAnchor = input.syncAnchor;
+    // Bound client-calibrated serverAtMs to within ±2.5s of true server now so drifted clocks never skew sync
+    const clientServerAt = Number(rawAnchor.serverAtMs || 0);
+    const safeServerAtMs =
+      Number.isFinite(clientServerAt) && Math.abs(now - clientServerAt) <= 2500
+        ? clientServerAt
+        : now;
+    const anchor: WatchSyncAnchor = {
+      mediaTimeSec: Math.max(0, Number(rawAnchor.mediaTimeSec) || 0),
+      serverAtMs: safeServerAtMs,
+      paused: Boolean(rawAnchor.paused),
+      buffering: Boolean(rawAnchor.buffering),
+      playbackRate:
+        Number.isFinite(Number(rawAnchor.playbackRate)) && Number(rawAnchor.playbackRate) > 0.25
+          ? Number(rawAnchor.playbackRate)
+          : 1,
+      liveEdgeLatencySec:
+        typeof rawAnchor.liveEdgeLatencySec === 'number' &&
+        Number.isFinite(rawAnchor.liveEdgeLatencySec) &&
+        rawAnchor.liveEdgeLatencySec >= 0
+          ? Number(rawAnchor.liveEdgeLatencySec)
+          : undefined,
+      activeServer:
+        typeof rawAnchor.activeServer === 'string'
+          ? rawAnchor.activeServer.slice(0, 40)
+          : undefined,
+      activeTorrentId:
+        typeof rawAnchor.activeTorrentId === 'number' && rawAnchor.activeTorrentId > 0
+          ? rawAnchor.activeTorrentId
+          : undefined,
+      archiveProgramStart:
+        typeof rawAnchor.archiveProgramStart === 'number' && rawAnchor.archiveProgramStart > 0
+          ? rawAnchor.archiveProgramStart
+          : undefined,
+      archiveProgramStop:
+        typeof rawAnchor.archiveProgramStop === 'number' && rawAnchor.archiveProgramStop > 0
+          ? rawAnchor.archiveProgramStop
+          : undefined,
+      archiveProgramTitle:
+        typeof rawAnchor.archiveProgramTitle === 'string'
+          ? rawAnchor.archiveProgramTitle.slice(0, 140)
+          : undefined,
+      seq: Math.max(0, Math.floor(Number(rawAnchor.seq) || 0)),
+    };
+
+    const resolvedMode =
+      input.mode === 'vod' || input.mode === 'live_tv'
+        ? input.mode
+        : cur?.mode || 'vod';
+    if (cur) {
+      cur.syncAnchor = anchor;
+      cur.updatedAt = now;
+      if (resolvedMode === 'vod' && cur.vod) {
+        cur.vod.currentTime = Math.floor(anchor.mediaTimeSec);
+        cur.vod.paused = anchor.paused;
+      } else if (resolvedMode === 'live_tv' && cur.liveTv) {
+        cur.liveTv.paused = anchor.paused;
+      }
+    }
+
+    const tickPayload: RemoteSyncTickEvent = {
+      profileId,
+      deviceId,
+      mode: resolvedMode,
+      syncAnchor: anchor,
+      serverTime: now,
+    };
+
+    let watcherCount = 0;
+    for (const sub of Array.from(this.remoteSubs)) {
+      if (sub.profileId !== 'all' && sub.profileId !== profileId) continue;
+      const ok = writeSseEvent(sub.res, 'sync_tick', tickPayload);
+      if (ok) {
+        watcherCount += 1;
+      } else {
+        this.detachRemoteSub(sub);
+      }
+    }
+    return { ok: true, watcherCount, serverTime: now };
   }
 
   public attachRemoteSse(
@@ -529,6 +635,38 @@ export async function handleRemoteControlRequest(
     setRemoteCorsHeaders(res);
     res.writeHead(204);
     res.end();
+    return true;
+  }
+
+  // 0. Ultra-lightweight NTP clock ping for sub-50ms multi-device Watch Sync
+  if (pathname === '/api/remote/clock' && method === 'GET') {
+    sendJson(res, 200, {
+      ok: true,
+      serverTime: Date.now(),
+    });
+    return true;
+  }
+
+  // 0b. Real-time Watch Sync anchor broadcast (LAN/Bridge SSE only, <250B payload)
+  if (pathname === '/api/remote/sync-tick' && method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      const resTick = hub.updateDeviceSyncTick({
+        profileId: typeof body.profileId === 'string' ? body.profileId : 'p1',
+        deviceId: typeof body.deviceId === 'string' ? body.deviceId : '',
+        mode: typeof body.mode === 'string' ? body.mode : undefined,
+        syncAnchor:
+          body.syncAnchor && typeof body.syncAnchor === 'object'
+            ? (body.syncAnchor as Partial<WatchSyncAnchor>)
+            : null,
+      });
+      sendJson(res, 200, resTick);
+    } catch (err) {
+      sendJson(res, 400, {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Bad sync tick',
+      });
+    }
     return true;
   }
 

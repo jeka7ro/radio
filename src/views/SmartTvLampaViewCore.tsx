@@ -101,6 +101,7 @@ import {
   deleteOfflineItem,
   exportOfflineItemToDeviceFile,
   formatBytes,
+  backfillOfflineItemPosters,
   useOfflineVideoDownloadState,
   enqueueOfflineVideoDownloadJob,
   cancelActiveOfflineVideoDownload,
@@ -146,6 +147,7 @@ import {
   SMART_TV_UA_REGEX,
   MOBILE_PHONE_UA_REGEX,
   isHardwareTvDevice,
+  isIpadTabletDevice,
 } from '../utils/platformCapabilities';
 import {
   isProgressEntryCleared,
@@ -211,6 +213,7 @@ import {
   resolveVodArrowKeyBehavior,
   resolveSeriesEpisodeDurationHintSec,
   shouldShowVodTopBar,
+  shouldShowVodIframeFallbackBottomBar,
   resolveVodDirectQueryTitle,
   collectVodTitleSubtitleKeys,
   resolveVodTitleSubtitlePref,
@@ -223,6 +226,10 @@ import {
   resolveSeriesSavedSourceForEpisode,
   loadSeriesPreferredSource,
   saveSeriesPreferredSource,
+  hasMeaningfulWatchProgress,
+  isPhantomKinopoiskSeason,
+  buildEpisodePageChunks,
+  findEpisodeChunkIndex,
   type VodSubtitlePrefValue,
 } from '../utils/vodSeekHelpers';
 import { OnlineSubtitleFinderModal } from '../components/tv/OnlineSubtitleFinderModal';
@@ -270,6 +277,11 @@ import { RadioPipPlayer } from '../components/player/RadioPipPlayer';
 import { MusicPipPlayer, toggleMusicPip } from '../components/player/MusicPipPlayer';
 import { useAudioPlayer } from '../hooks/useAudioPlayer';
 import { useFilmioRemoteReceiver } from '../hooks/useFilmioRemoteReceiver';
+import { useWatchSync } from '../hooks/useWatchSync';
+import {
+  WatchSyncActiveHud,
+  WatchSyncInviteBanner,
+} from '../components/tv/WatchSyncOverlay';
 import { inferLiveTvQualityBadge } from '../utils/remoteControlProtocol';
 import {
   fetchRemoteDevicesSnapshot,
@@ -438,6 +450,8 @@ import {
   canProfileAccessAdult,
   canProfileAccessIedem,
   SeriesEpisodeStats,
+  cacheSeriesEpisodeStats,
+  getCachedSeriesEpisodeStats,
   resolveSeriesEpisodeStats,
   formatSeriesCardBadgeText,
   formatSeriesCardSubtitleText,
@@ -465,6 +479,79 @@ import {
   resolveRestoredTvSessionNav,
   saveTvSessionNavToStorage,
 } from "../utils/sessionPlaybackPersistence";
+
+const HOME_SHELVES_CACHE_KEY = 'filmio_home_shelves_cache_v1';
+const HOME_SHELVES_CACHE_TTL_MS = 30 * 60 * 1000;
+
+interface CachedHomeShelvesPayload {
+  ts: number;
+  watchingNowMix: CinemetaItem[];
+  newlyAddedMix: CinemetaItem[];
+  popularSeries: CinemetaItem[];
+  popularMovies: CinemetaItem[];
+  cartoons: CinemetaItem[];
+  recommendedMix: CinemetaItem[];
+}
+
+function readCachedHomeShelves(): CachedHomeShelvesPayload | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(HOME_SHELVES_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<CachedHomeShelvesPayload> | null;
+    if (
+      !parsed ||
+      typeof parsed.ts !== 'number' ||
+      Date.now() - parsed.ts > HOME_SHELVES_CACHE_TTL_MS ||
+      !Array.isArray(parsed.watchingNowMix) ||
+      parsed.watchingNowMix.length === 0
+    ) {
+      return null;
+    }
+    return {
+      ts: parsed.ts,
+      watchingNowMix: parsed.watchingNowMix,
+      newlyAddedMix: Array.isArray(parsed.newlyAddedMix) ? parsed.newlyAddedMix : [],
+      popularSeries: Array.isArray(parsed.popularSeries) ? parsed.popularSeries : [],
+      popularMovies: Array.isArray(parsed.popularMovies) ? parsed.popularMovies : [],
+      cartoons: Array.isArray(parsed.cartoons) ? parsed.cartoons : [],
+      recommendedMix: Array.isArray(parsed.recommendedMix) ? parsed.recommendedMix : [],
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedHomeShelves(payload: Omit<CachedHomeShelvesPayload, 'ts'>): void {
+  if (typeof window === 'undefined' || payload.watchingNowMix.length === 0) return;
+  try {
+    window.localStorage.setItem(
+      HOME_SHELVES_CACHE_KEY,
+      JSON.stringify({ ts: Date.now(), ...payload })
+    );
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+async function fetchJsonWithTimeout<T>(
+  url: string,
+  init: RequestInit | undefined,
+  timeoutMs: number,
+  fallback: T
+): Promise<T> {
+  const ctrl = new AbortController();
+  const timer = window.setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { ...init, signal: ctrl.signal });
+    if (!res.ok) return fallback;
+    return (await res.json()) as T;
+  } catch {
+    return fallback;
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
 
 export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
   onExitTvMode,
@@ -2484,21 +2571,41 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
     null | 'type' | 'rating' | 'genre' | 'lang' | 'year'
   >(null);
   const [isCatalogDrawerOpen, setIsCatalogDrawerOpen] = useState<boolean>(false);
-  const [vodItems, setVodItems] = useState<CinemetaItem[]>([]);
+  const initialHomeCacheRef = useRef<CachedHomeShelvesPayload | null>(
+    readCachedHomeShelves()
+  );
+  const [vodItems, setVodItems] = useState<CinemetaItem[]>(
+    () => initialHomeCacheRef.current?.recommendedMix || []
+  );
   const [homeShelves, setHomeShelves] = useState<{
     watchingNowMix: CinemetaItem[];
     newlyAddedMix: CinemetaItem[];
     popularSeries: CinemetaItem[];
     popularMovies: CinemetaItem[];
     cartoons: CinemetaItem[];
-  }>({
-    watchingNowMix: [],
-    newlyAddedMix: [],
-    popularSeries: [],
-    popularMovies: [],
-    cartoons: [],
-  });
-  const [isVodLoading, setIsVodLoading] = useState<boolean>(true);
+  }>(() =>
+    initialHomeCacheRef.current
+      ? {
+          watchingNowMix: initialHomeCacheRef.current.watchingNowMix,
+          newlyAddedMix: initialHomeCacheRef.current.newlyAddedMix,
+          popularSeries: initialHomeCacheRef.current.popularSeries,
+          popularMovies: initialHomeCacheRef.current.popularMovies,
+          cartoons: initialHomeCacheRef.current.cartoons,
+        }
+      : {
+          watchingNowMix: [],
+          newlyAddedMix: [],
+          popularSeries: [],
+          popularMovies: [],
+          cartoons: [],
+        }
+  );
+  const hasHydratedHomeRef = useRef<boolean>(
+    Boolean(initialHomeCacheRef.current?.watchingNowMix?.length)
+  );
+  const [isVodLoading, setIsVodLoading] = useState<boolean>(
+    () => !initialHomeCacheRef.current?.watchingNowMix?.length
+  );
   const [vodPage, setVodPage] = useState<number>(1);
   const [hasMoreVod, setHasMoreVod] = useState<boolean>(true);
   const [isLoadingMoreVod, setIsLoadingMoreVod] = useState<boolean>(false);
@@ -3001,7 +3108,10 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
     useState<ResolvedFileListStream | null>(null);
 
   useEffect(() => {
-    preloadAllPlatformCatalogIds();
+    const timer = window.setTimeout(() => {
+      preloadAllPlatformCatalogIds();
+    }, 3500);
+    return () => window.clearTimeout(timer);
   }, []);
 
   useEffect(() => {
@@ -3251,7 +3361,9 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
     const effSubLang =
       effectiveTitleSubLangRef.current === 'off' && selectedMkvSubIdx === null
         ? 'off'
-        : preferredSubLang || effectiveTitleSubLangRef.current || 'ro';
+        : effectiveTitleSubLangRef.current && effectiveTitleSubLangRef.current !== 'off'
+          ? effectiveTitleSubLangRef.current
+          : preferredSubLang || 'ro';
     const sep = base.includes('?') ? '&' : '?';
     return `${base}${sep}subLang=${encodeURIComponent(effSubLang)}${
       selectedMkvSubIdx !== null ? `&subIdx=${selectedMkvSubIdx}` : ''
@@ -3419,7 +3531,7 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
       '';
 
     if (raw && !raw.includes('tt31712367')) return raw;
-    return detailedMeta?.background || activeVodItem?.background || '/posters/zvyozdy.jpg';
+    return detailedMeta?.background || activeVodItem?.background || '';
   }, [activeVodItem, detailedMeta]);
 
   const handleRequestOriginalAudio = useCallback(
@@ -3727,6 +3839,8 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
     if (val === null) clearOfflineVideoDownloadError();
   }, []);
 
+  const offlinePosterBackfillRunningRef = useRef<boolean>(false);
+
   const refreshOfflineLibrary = useCallback(async () => {
     try {
       const list = await listOfflineItems();
@@ -3737,6 +3851,30 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
         navigator.onLine === false
       ) {
         setSection('downloads');
+      } else if (
+        list.length > 0 &&
+        !offlinePosterBackfillRunningRef.current &&
+        typeof navigator !== 'undefined' &&
+        navigator.onLine !== false &&
+        list.some(
+          (it) =>
+            !it.poster ||
+            !it.poster.startsWith('data:image/') ||
+            (it.backdrop && !it.backdrop.startsWith('data:image/'))
+        )
+      ) {
+        offlinePosterBackfillRunningRef.current = true;
+        void backfillOfflineItemPosters(list)
+          .then(async (updated) => {
+            if (updated) {
+              const refreshed = await listOfflineItems();
+              setOfflineItems(refreshed);
+            }
+          })
+          .catch(() => {})
+          .finally(() => {
+            offlinePosterBackfillRunningRef.current = false;
+          });
       }
     } catch {
       // ignore
@@ -4446,6 +4584,7 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
     typeof window !== 'undefined' ? window.innerHeight > window.innerWidth : false
   );
   const [isMobilePhone, setIsMobilePhone] = useState(() => isMobilePhoneDevice());
+  const [isIpadTablet, setIsIpadTablet] = useState(() => isIpadTabletDevice());
 
   useEffect(() => {
     const syncViewportFlags = () => {
@@ -4464,6 +4603,7 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
       );
       setIsPortraitViewport(h > w);
       setIsMobilePhone(isMobilePhoneDevice());
+      setIsIpadTablet(isIpadTabletDevice());
     };
     let orientT1: number | null = null;
     let orientT2: number | null = null;
@@ -4530,6 +4670,7 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
         return;
       }
       if (
+        activeVodItem ||
         isSidebarOpen ||
         isSettingsDrawerOpen ||
         isFilterDrawerOpen ||
@@ -4768,35 +4909,6 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                   desc = data.meta.description || desc;
                   runtime = data.meta.runtime || '';
                   country = data.meta.country || '';
-                }
-              }
-            }
-            if (kpId && (!desc || !runtime)) {
-              const kpRes = await fetch(
-                `https://kinopoiskapiunofficial.tech/api/v2.2/films/${kpId}`,
-                {
-                  headers: {
-                    'X-API-KEY': '8c8e1a50-6322-4135-8875-5d40a5420d86',
-                  },
-                }
-              );
-              if (kpRes.ok) {
-                const kpData = (await kpRes.json()) as {
-                  description?: string | null;
-                  shortDescription?: string | null;
-                  filmLength?: number | null;
-                  countries?: Array<{ country: string }>;
-                };
-                desc =
-                  desc || kpData.description || kpData.shortDescription || '';
-                if (!runtime && kpData.filmLength) {
-                  runtime = `${kpData.filmLength} min`;
-                }
-                if (!country && kpData.countries?.length && uiLang === 'ru') {
-                  country = kpData.countries
-                    .map((c) => c.country)
-                    .slice(0, 2)
-                    .join(', ');
                 }
               }
             }
@@ -7666,7 +7778,7 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
 
       if (append) {
         setIsLoadingMoreVod(true);
-      } else {
+      } else if (!(section === 'home' && hasHydratedHomeRef.current)) {
         setIsVodLoading(true);
       }
 
@@ -7867,45 +7979,45 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
             return;
           }
 
+          // Fire slow Kinopoisk 2025-2026 strictly for Russian productions (countries=34), non-blocking!
+          const kpNewPromise = fetchJsonWithTimeout<{ items?: any[] }>(
+            `https://kinopoiskapiunofficial.tech/api/v2.2/films?countries=34&type=ALL&order=NUM_VOTE&yearFrom=2025&yearTo=2026&page=1`,
+            {
+              headers: {
+                'X-API-KEY': '8c8e1a50-6322-4135-8875-5d40a5420d86',
+              },
+            },
+            5500,
+            { items: [] }
+          );
+
           const [
             mTopData,
             sTopData,
-            kpNewData,
             cartoonsData,
             mImdbData,
             sImdbData,
           ] = await Promise.all([
-            fetch(movieTopUrl)
-              .then((r) => (r.ok ? r.json() : { metas: [] }))
-              .catch(() => ({ metas: [] })),
-            fetch(seriesTopUrl)
-              .then((r) => (r.ok ? r.json() : { metas: [] }))
-              .catch(() => ({ metas: [] })),
-            fetch(
-              `https://kinopoiskapiunofficial.tech/api/v2.2/films?type=ALL&order=NUM_VOTE&yearFrom=2025&yearTo=2026&page=1`,
-              {
-                headers: {
-                  'X-API-KEY': '8c8e1a50-6322-4135-8875-5d40a5420d86',
-                },
-              }
-            )
-              .then((r) => (r.ok ? r.json() : { items: [] }))
-              .catch(() => ({ items: [] })),
-            fetch(
-              `https://v3-cinemeta.strem.io/catalog/movie/top/genre=Animation.json`
-            )
-              .then((r) => (r.ok ? r.json() : { metas: [] }))
-              .catch(() => ({ metas: [] })),
-            fetch(
-              `https://v3-cinemeta.strem.io/catalog/movie/imdbRating.json`
-            )
-              .then((r) => (r.ok ? r.json() : { metas: [] }))
-              .catch(() => ({ metas: [] })),
-            fetch(
-              `https://v3-cinemeta.strem.io/catalog/series/imdbRating.json`
-            )
-              .then((r) => (r.ok ? r.json() : { metas: [] }))
-              .catch(() => ({ metas: [] })),
+            fetchJsonWithTimeout<{ metas?: CinemetaItem[] }>(movieTopUrl, undefined, 5000, { metas: [] }),
+            fetchJsonWithTimeout<{ metas?: CinemetaItem[] }>(seriesTopUrl, undefined, 5000, { metas: [] }),
+            fetchJsonWithTimeout<{ metas?: CinemetaItem[] }>(
+              `https://v3-cinemeta.strem.io/catalog/movie/top/genre=Animation.json`,
+              undefined,
+              5000,
+              { metas: [] }
+            ),
+            fetchJsonWithTimeout<{ metas?: CinemetaItem[] }>(
+              `https://v3-cinemeta.strem.io/catalog/movie/imdbRating.json`,
+              undefined,
+              5000,
+              { metas: [] }
+            ),
+            fetchJsonWithTimeout<{ metas?: CinemetaItem[] }>(
+              `https://v3-cinemeta.strem.io/catalog/series/imdbRating.json`,
+              undefined,
+              5000,
+              { metas: [] }
+            ),
           ]);
 
           const movieTop: CinemetaItem[] = Array.isArray(mTopData?.metas)
@@ -7941,77 +8053,78 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
             }))
             : [];
 
-          const kpNewMapped: CinemetaItem[] = Array.isArray(kpNewData?.items)
-            ? kpNewData.items
-              .filter((f: any) => {
-                const countryStr = Array.isArray(f.countries)
-                  ? f.countries.map((c: any) => c.country).filter(Boolean).join(', ')
-                  : '';
-                return isRussianVodItem({
-                  country: countryStr,
-                  name: f.nameRu || f.nameOriginal,
-                  nameOriginal: f.nameOriginal,
-                  kpId: String(f.kinopoiskId),
-                });
-              })
-              .map(
-              (f: {
-                kinopoiskId: number;
-                imdbId?: string | null;
-                type?: string;
-                nameRu?: string | null;
-                nameEn?: string | null;
-                nameOriginal?: string | null;
-                year?: number | string | null;
-                ratingKinopoisk?: number | null;
-                ratingImdb?: number | null;
-                posterUrlPreview?: string;
-                posterUrl?: string;
-                genres?: Array<{ genre: string }>;
-                countries?: Array<{ country: string }>;
-              }) => {
-                const isSeries =
-                  f.type === 'TV_SERIES' ||
-                  f.type === 'MINI_SERIES' ||
-                  f.type === 'TV_SHOW';
-                const validImdb =
-                  f.imdbId && /^tt\d+$/.test(f.imdbId) ? f.imdbId : '';
-                const ratingVal = f.ratingImdb || f.ratingKinopoisk;
-                const countryStr = Array.isArray(f.countries)
-                  ? f.countries.map((c) => c.country).filter(Boolean).join(', ')
-                  : undefined;
-                const cardFields = pickKinopoiskCardFields({
-                  isRussian: true,
-                  uiLang,
-                  kinopoiskId: f.kinopoiskId,
-                  imdbId: validImdb,
-                  nameRu: f.nameRu,
-                  nameOriginal: f.nameOriginal,
-                  nameEn: f.nameEn,
-                  posterUrl: f.posterUrl,
-                  posterUrlPreview: f.posterUrlPreview,
-                  genres: f.genres?.map((g) => g.genre).filter(Boolean),
-                });
-                return {
-                  id: validImdb || `kp_${f.kinopoiskId}`,
-                  kpId: String(f.kinopoiskId),
-                  type: isSeries ? 'series' : 'movie',
-                  name: cardFields.name,
-                  nameOriginal: f.nameOriginal || f.nameEn || undefined,
-                  releaseInfo:
-                    f.year && String(f.year) !== 'null'
-                      ? String(f.year)
-                      : '2026',
-                  imdbRating: ratingVal ? String(ratingVal) : undefined,
-                  ratingKinopoisk: f.ratingKinopoisk ? String(f.ratingKinopoisk) : undefined,
-                  country: countryStr,
-                  poster: cardFields.poster,
-                  background: cardFields.background,
-                  genres: cardFields.genres,
-                };
-              }
-            )
-            : [];
+          const mapKpNewItems = (kpNewData: { items?: any[] }): CinemetaItem[] =>
+            Array.isArray(kpNewData?.items)
+              ? kpNewData.items
+                .filter((f: any) => {
+                  const countryStr = Array.isArray(f.countries)
+                    ? f.countries.map((c: any) => c.country).filter(Boolean).join(', ')
+                    : '';
+                  return isRussianVodItem({
+                    country: countryStr,
+                    name: f.nameRu || f.nameOriginal,
+                    nameOriginal: f.nameOriginal,
+                    kpId: String(f.kinopoiskId),
+                  });
+                })
+                .map(
+                (f: {
+                  kinopoiskId: number;
+                  imdbId?: string | null;
+                  type?: string;
+                  nameRu?: string | null;
+                  nameEn?: string | null;
+                  nameOriginal?: string | null;
+                  year?: number | string | null;
+                  ratingKinopoisk?: number | null;
+                  ratingImdb?: number | null;
+                  posterUrlPreview?: string;
+                  posterUrl?: string;
+                  genres?: Array<{ genre: string }>;
+                  countries?: Array<{ country: string }>;
+                }) => {
+                  const isSeries =
+                    f.type === 'TV_SERIES' ||
+                    f.type === 'MINI_SERIES' ||
+                    f.type === 'TV_SHOW';
+                  const validImdb =
+                    f.imdbId && /^tt\d+$/.test(f.imdbId) ? f.imdbId : '';
+                  const ratingVal = f.ratingImdb || f.ratingKinopoisk;
+                  const countryStr = Array.isArray(f.countries)
+                    ? f.countries.map((c) => c.country).filter(Boolean).join(', ')
+                    : undefined;
+                  const cardFields = pickKinopoiskCardFields({
+                    isRussian: true,
+                    uiLang,
+                    kinopoiskId: f.kinopoiskId,
+                    imdbId: validImdb,
+                    nameRu: f.nameRu,
+                    nameOriginal: f.nameOriginal,
+                    nameEn: f.nameEn,
+                    posterUrl: f.posterUrl,
+                    posterUrlPreview: f.posterUrlPreview,
+                    genres: f.genres?.map((g) => g.genre).filter(Boolean),
+                  });
+                  return {
+                    id: validImdb || `kp_${f.kinopoiskId}`,
+                    kpId: String(f.kinopoiskId),
+                    type: isSeries ? 'series' : 'movie',
+                    name: cardFields.name,
+                    nameOriginal: f.nameOriginal || f.nameEn || undefined,
+                    releaseInfo:
+                      f.year && String(f.year) !== 'null'
+                        ? String(f.year)
+                        : '2026',
+                    imdbRating: ratingVal ? String(ratingVal) : undefined,
+                    ratingKinopoisk: f.ratingKinopoisk ? String(f.ratingKinopoisk) : undefined,
+                    country: countryStr,
+                    poster: cardFields.poster,
+                    background: cardFields.background,
+                    genres: cardFields.genres,
+                  };
+                }
+              )
+              : [];
 
           // 1. Сейчас смотрят (Mixed Top Movies + Top Series: 12 items)
           const watchingNowMix: CinemetaItem[] = [];
@@ -8030,31 +8143,34 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
           }
 
           // 2. Новинки / Adăugate Noi 2025-2026 (Mixed New Series + New Movies: 12 items)
-          const newPool: CinemetaItem[] = [];
           const cmRecentMovies = movieTop.filter((m) =>
             /^(2026|2025)/.test(String(m.releaseInfo || ''))
           );
           const cmRecentSeries = seriesTop.filter((s) =>
             /^(2026|2025)|–\s*$/.test(String(s.releaseInfo || ''))
           );
-          const maxNewLen = Math.max(
-            kpNewMapped.length,
-            cmRecentSeries.length,
-            cmRecentMovies.length
-          );
-          for (let i = 0; i < maxNewLen; i++) {
-            if (cmRecentSeries[i]) newPool.push(cmRecentSeries[i]);
-            if (cmRecentMovies[i]) newPool.push(cmRecentMovies[i]);
-            if (kpNewMapped[i]) newPool.push(kpNewMapped[i]);
-          }
-          const newlyAddedMix: CinemetaItem[] = [];
-          for (const item of newPool) {
-            if (!usedIds.has(item.id)) {
-              usedIds.add(item.id);
-              newlyAddedMix.push(item);
-              if (newlyAddedMix.length >= 12) break;
+          const buildNewlyAddedMix = (kpList: CinemetaItem[], baseUsed: Set<string>): CinemetaItem[] => {
+            const pool: CinemetaItem[] = [];
+            const maxLen = Math.max(kpList.length, cmRecentSeries.length, cmRecentMovies.length);
+            for (let i = 0; i < maxLen; i++) {
+              if (cmRecentSeries[i]) pool.push(cmRecentSeries[i]);
+              if (cmRecentMovies[i]) pool.push(cmRecentMovies[i]);
+              if (kpList[i]) pool.push(kpList[i]);
             }
-          }
+            const res: CinemetaItem[] = [];
+            const seenLocal = new Set<string>(baseUsed);
+            for (const item of pool) {
+              if (!seenLocal.has(item.id)) {
+                seenLocal.add(item.id);
+                res.push(item);
+                if (res.length >= 12) break;
+              }
+            }
+            return res;
+          };
+          const usedBeforeNew = new Set<string>(usedIds);
+          const newlyAddedMix = buildNewlyAddedMix([], usedBeforeNew);
+          for (const item of newlyAddedMix) usedIds.add(item.id);
 
           // 3. Популярные сериалы / Seriale Populare (12 items)
           const popularSeries: CinemetaItem[] = [];
@@ -8119,18 +8235,48 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
           const sortedCartoons = sortVodItemsByProductionYear(cartoons);
           const sortedRecommended = sortVodItemsByProductionYear(recommendedMix);
 
-          setHomeShelves({
-            watchingNowMix: sortedWatchingNow,
-            newlyAddedMix: sortedNewlyAdded,
-            popularSeries: sortedPopularSeries,
-            popularMovies: sortedPopularMovies,
-            cartoons: sortedCartoons,
-          });
-          setVodItems(sortedRecommended);
+          if (sortedWatchingNow.length > 0) {
+            hasHydratedHomeRef.current = true;
+            setHomeShelves({
+              watchingNowMix: sortedWatchingNow,
+              newlyAddedMix: sortedNewlyAdded,
+              popularSeries: sortedPopularSeries,
+              popularMovies: sortedPopularMovies,
+              cartoons: sortedCartoons,
+            });
+            setVodItems(sortedRecommended);
+            writeCachedHomeShelves({
+              watchingNowMix: sortedWatchingNow,
+              newlyAddedMix: sortedNewlyAdded,
+              popularSeries: sortedPopularSeries,
+              popularMovies: sortedPopularMovies,
+              cartoons: sortedCartoons,
+              recommendedMix: sortedRecommended,
+            });
+          }
           setHasMoreVod(true);
           if (sortedWatchingNow[0] && !lastFocusedVodItemRef.current) {
             handleFocusVodItemRef.current(sortedWatchingNow[0]);
           }
+
+          // Merge Russian 2025-2026 releases silently in background when Kinopoisk responds
+          void kpNewPromise.then((kpNewData) => {
+            const kpNewMapped = mapKpNewItems(kpNewData);
+            if (kpNewMapped.length === 0) return;
+            const mergedNew = sortVodItemsByProductionYear(
+              buildNewlyAddedMix(kpNewMapped, usedBeforeNew)
+            );
+            if (mergedNew.length === 0) return;
+            setHomeShelves((prev) => {
+              if (prev.watchingNowMix.length === 0) return prev;
+              const nextShelves = { ...prev, newlyAddedMix: mergedNew };
+              writeCachedHomeShelves({
+                ...nextShelves,
+                recommendedMix: sortedRecommended,
+              });
+              return nextShelves;
+            });
+          });
         } else if (useKinopoisk) {
           const kpType = mediaType === 'series' ? 'TV_SERIES' : 'FILM';
           const order =
@@ -8951,13 +9097,19 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
         section === 'torrents' ||
         item.id.startsWith('fl:') ||
         item.id.startsWith('kinozal_');
-      userSelectedFlTorrentIdRef.current =
-        isExplicitTorrentCardOpen &&
-        initialTorrentMatchesEp &&
-        item.flTorrentId &&
-        isLocalHomeServer()
-          ? Number(item.flTorrentId)
+      const pendingSyncTid =
+        pendingSyncSourceRef.current?.torrentId && isLocalHomeServer()
+          ? Number(pendingSyncSourceRef.current.torrentId)
           : null;
+      userSelectedFlTorrentIdRef.current =
+        pendingSyncTid !== null
+          ? pendingSyncTid
+          : isExplicitTorrentCardOpen &&
+              initialTorrentMatchesEp &&
+              item.flTorrentId &&
+              isLocalHomeServer()
+            ? Number(item.flTorrentId)
+            : null;
       const isOpenedFromAdult18 = Boolean(
         isAdult18WatchItem(item) || isAdult18WatchItem(saved?.item) || section === 'adult_18'
       );
@@ -9591,7 +9743,7 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
         (activeVodItem.id.startsWith('kp_')
           ? activeVodItem.id.replace(/^kp_/, '')
           : '');
-      if (kp && found.length < 4) {
+      if (kp && isRussianVodItem(activeVodItem) && found.length < 4) {
         const kpVideos = await fetch(
           `https://kinopoiskapiunofficial.tech/api/v2.2/films/${kp}/videos`,
           {
@@ -9702,6 +9854,10 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
   );
 
   const userManuallySelectedServerRef = useRef<boolean>(false);
+  const pendingSyncSourceRef = useRef<{
+    server?: 'filelist_torrent' | 'kinogram_hls';
+    torrentId?: number | null;
+  } | null>(null);
   const userSelectedFlTorrentIdRef = useRef<number | null>(null);
   const isReusedSeriesPackTorrentRef = useRef<boolean>(false);
   const lastResolvedItemKeyRef = useRef<string>('');
@@ -9831,34 +9987,74 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
         isLocalHomeServer()
           ? Number(activeVodItem.flTorrentId)
           : null;
-      if (explicitCardTid !== null) {
-        userSelectedFlTorrentIdRef.current = explicitCardTid;
-        isReusedSeriesPackTorrentRef.current = false;
-      } else if (savedSeriesSrc.reusePackTorrentId && isLocalHomeServer()) {
-        userSelectedFlTorrentIdRef.current = savedSeriesSrc.reusePackTorrentId;
-        isReusedSeriesPackTorrentRef.current = true;
+      const syncSourceOverride = pendingSyncSourceRef.current;
+      if (syncSourceOverride) {
+        pendingSyncSourceRef.current = null;
+        if (syncSourceOverride.torrentId && isLocalHomeServer()) {
+          userSelectedFlTorrentIdRef.current = syncSourceOverride.torrentId;
+          isReusedSeriesPackTorrentRef.current = false;
+        } else {
+          userSelectedFlTorrentIdRef.current = null;
+          isReusedSeriesPackTorrentRef.current = false;
+        }
+        userManuallySelectedServerRef.current = Boolean(syncSourceOverride.server);
+        if (
+          syncSourceOverride.server === 'filelist_torrent' &&
+          isLocalHomeServer()
+        ) {
+          setActiveServer('filelist_torrent');
+        } else if (syncSourceOverride.server === 'kinogram_hls') {
+          setActiveServer('kinogram_hls');
+        }
       } else {
-        userSelectedFlTorrentIdRef.current = null;
-        isReusedSeriesPackTorrentRef.current = false;
-      }
-      userManuallySelectedServerRef.current = Boolean(
-        (userSelectedFlTorrentIdRef.current !== null && isLocalHomeServer()) ||
-          (savedSeriesSrc.preferredServer === 'filelist_torrent' && isLocalHomeServer()) ||
-          savedSeriesSrc.preferredServer === 'kinogram_hls'
-      );
-      if (
-        savedSeriesSrc.preferredServer === 'filelist_torrent' &&
-        isLocalHomeServer()
-      ) {
-        setActiveServer('filelist_torrent');
-      } else if (savedSeriesSrc.preferredServer === 'kinogram_hls') {
-        setActiveServer('kinogram_hls');
+        if (explicitCardTid !== null) {
+          userSelectedFlTorrentIdRef.current = explicitCardTid;
+          isReusedSeriesPackTorrentRef.current = false;
+        } else if (savedSeriesSrc.reusePackTorrentId && isLocalHomeServer()) {
+          userSelectedFlTorrentIdRef.current = savedSeriesSrc.reusePackTorrentId;
+          isReusedSeriesPackTorrentRef.current = true;
+        } else {
+          userSelectedFlTorrentIdRef.current = null;
+          isReusedSeriesPackTorrentRef.current = false;
+        }
+        userManuallySelectedServerRef.current = Boolean(
+          (userSelectedFlTorrentIdRef.current !== null && isLocalHomeServer()) ||
+            (savedSeriesSrc.preferredServer === 'filelist_torrent' && isLocalHomeServer()) ||
+            savedSeriesSrc.preferredServer === 'kinogram_hls'
+        );
+        if (
+          savedSeriesSrc.preferredServer === 'filelist_torrent' &&
+          isLocalHomeServer()
+        ) {
+          setActiveServer('filelist_torrent');
+        } else if (savedSeriesSrc.preferredServer === 'kinogram_hls') {
+          setActiveServer('kinogram_hls');
+        }
       }
       setResolvedFileListStream(null);
       setResolvedDirectStream(null);
     } else if (lastResolvedEpKeyRef.current !== epKey) {
       lastResolvedEpKeyRef.current = epKey;
-      if (savedSeriesSrc.reusePackTorrentId && isLocalHomeServer()) {
+      const syncEpOverride = pendingSyncSourceRef.current;
+      if (syncEpOverride) {
+        pendingSyncSourceRef.current = null;
+        if (syncEpOverride.torrentId && isLocalHomeServer()) {
+          userSelectedFlTorrentIdRef.current = syncEpOverride.torrentId;
+          isReusedSeriesPackTorrentRef.current = false;
+        } else {
+          userSelectedFlTorrentIdRef.current = null;
+          isReusedSeriesPackTorrentRef.current = false;
+        }
+        userManuallySelectedServerRef.current = Boolean(syncEpOverride.server);
+        if (
+          syncEpOverride.server === 'filelist_torrent' &&
+          isLocalHomeServer()
+        ) {
+          setActiveServer('filelist_torrent');
+        } else if (syncEpOverride.server === 'kinogram_hls') {
+          setActiveServer('kinogram_hls');
+        }
+      } else if (savedSeriesSrc.reusePackTorrentId && isLocalHomeServer()) {
         userSelectedFlTorrentIdRef.current = savedSeriesSrc.reusePackTorrentId;
         isReusedSeriesPackTorrentRef.current = true;
         userManuallySelectedServerRef.current = true;
@@ -10952,6 +11148,8 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                 for (const sItem of kpSeasonsData.items) {
                   const sNum = Number(sItem?.number);
                   if (!sNum || sNum <= 0 || !Array.isArray(sItem?.episodes)) continue;
+                  // Skip phantom/unannounced Kinopoisk placeholder seasons (e.g. The Gentlemen KP S3)
+                  if (isPhantomKinopoiskSeason(sItem.episodes)) continue;
                   for (const epItem of sItem.episodes) {
                     const epNum = Number(epItem?.episodeNumber);
                     if (!epNum || epNum <= 0) continue;
@@ -10968,9 +11166,28 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                 if (kpVideos.length > 0) {
                   setDetailedMeta((prev) => {
                     const base = prev || { ...activeVodItem };
+                    const existingVids = Array.isArray(base.videos) ? base.videos : [];
+                    const mergedVids = mergeRussianSeriesEpisodes({
+                      existingEpisodes: existingVids.map((ev) => ({
+                        ...ev,
+                        season: Number(ev.season || 0),
+                        episode: Number(ev.episode ?? ev.number ?? 0),
+                      })),
+                      russianEpisodes: kpVideos.map((kv) => ({
+                        ...kv,
+                        season: Number(kv.season || 0),
+                        episode: Number(kv.episode ?? kv.number ?? 0),
+                      })),
+                      preferRussianText: !isForeignVod || uiLang === 'ru',
+                      allowNewSeasons: !isForeignVod,
+                    }).map((ep) => ({
+                      ...ep,
+                      id: (ep as SeriesEpisode).id || `kp_ep_${ep.season}_${ep.episode}`,
+                      name: ep.name || ep.title || '',
+                    }));
                     return {
                       ...base,
-                      videos: Array.isArray(base.videos) && base.videos.length > kpVideos.length ? base.videos : kpVideos,
+                      videos: mergedVids,
                     };
                   });
                 }
@@ -11073,7 +11290,8 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
       setActiveServer(decision.server);
     };
 
-    if (kp && !(Number(kp) >= 9001000 && Number(kp) <= 9001999)) {
+    // Kinopoisk is STRICTLY for Russian-origin content (never query Kinopoisk for foreign or Romanian movies/series!)
+    if (kp && !isForeignVod && !isRoVod && !(Number(kp) >= 9001000 && Number(kp) <= 9001999)) {
       fetch(`https://kinopoiskapiunofficial.tech/api/v2.2/films/${kp}`, {
         headers: {
           'X-API-KEY': '8c8e1a50-6322-4135-8875-5d40a5420d86',
@@ -11464,6 +11682,8 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
             for (const sItem of kpSeasonsData.items) {
               const sNum = Number(sItem?.number);
               if (!sNum || sNum <= 0 || !Array.isArray(sItem?.episodes)) continue;
+              // Skip phantom/unannounced Kinopoisk placeholder seasons (e.g. The Gentlemen KP S3 with undated "Episode #3.N")
+              if (isPhantomKinopoiskSeason(sItem.episodes)) continue;
               for (const epItem of sItem.episodes) {
                 const epNum = Number(epItem?.episodeNumber);
                 if (!epNum || epNum <= 0) continue;
@@ -11493,6 +11713,7 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                     episode: Number(kv.episode ?? kv.number ?? 0),
                   })),
                   preferRussianText: !isForeignVod || uiLang === 'ru',
+                  allowNewSeasons: !isForeignVod,
                 }).map((ep) => ({
                   ...ep,
                   id: (ep as SeriesEpisode).id || `kp_ep_${ep.season}_${ep.episode}`,
@@ -11602,6 +11823,46 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
             ? { ...data, seasons: mergedSeasons }
             : data;
         setResolvedDirectStream(mergedData);
+        if (
+          activeVodItem.type === 'series' &&
+          mergedSeasons.length > 0 &&
+          (isRussianTvShowItem(activeVodItem) || isRussianVodItem(activeVodItem))
+        ) {
+          const epBySeason: Record<number, number> = {};
+          let totalVkEps = 0;
+          for (const sObj of mergedSeasons) {
+            const sNum = Number(sObj?.season) || 1;
+            const cnt = Array.isArray(sObj?.episodes) ? sObj.episodes.length : 0;
+            if (sNum > 0 && cnt > 0) {
+              epBySeason[sNum] = cnt;
+              totalVkEps += cnt;
+            }
+          }
+          if (totalVkEps > 0) {
+            const liveStats: SeriesEpisodeStats = {
+              seasonsCount: Math.max(1, Object.keys(epBySeason).length),
+              episodesCount: totalVkEps,
+              episodesBySeason: epBySeason,
+            };
+            cacheSeriesEpisodeStats(activeVodItem, liveStats);
+            setSeriesEpStatsMap((prev) => {
+              const cur = prev[activeVodItem.id];
+              if (
+                cur &&
+                cur.seasonsCount === liveStats.seasonsCount &&
+                cur.episodesCount === liveStats.episodesCount &&
+                !cur.releasedEpisodesCount
+              ) {
+                return prev;
+              }
+              return {
+                ...prev,
+                [activeVodItem.id]: liveStats,
+                ...(activeVodItem.imdbId ? { [activeVodItem.imdbId]: liveStats } : {}),
+              };
+            });
+          }
+        }
         directResolvedOk = Boolean(
           mergedData?.ok &&
           (mergedData.dashUrl ||
@@ -12003,7 +12264,8 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
           } else if (liveCues.length > serverTotal) {
             serverTotal = liveCues.length;
           }
-          if (added || serverTotal === 0) {
+          // Only push liveCues once at least 1 real cue exists so we never blank out already-loaded fallback cues while waiting!
+          if (added && liveCues.length > 0) {
             setActiveSubCues([...liveCues]);
           }
         } catch {
@@ -12194,12 +12456,14 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
         ? activeVodItem.id.replace(/^kp_/, '')
         : '');
 
+    const isRuCastTarget = isRussianVodItem(activeVodItem);
     fetchCastForVodItem({
       imdbId,
-      kpId,
+      kpId: isRuCastTarget ? kpId : '',
       fallbackCast: detailedMeta?.cast,
       fallbackDirectors: detailedMeta?.director,
       lang: uiLang,
+      isRussianContent: isRuCastTarget,
     })
       .then((list) => {
         if (!cancelled) {
@@ -13360,6 +13624,32 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
     [episodesForSeason, episodesSortDesc]
   );
 
+  const [episodePageIdx, setEpisodePageIdx] = useState<number>(0);
+
+  const episodeChunksForSeason = useMemo(
+    () => buildEpisodePageChunks(displayedEpisodesForSeason, 24, 30),
+    [displayedEpisodesForSeason]
+  );
+
+  useEffect(() => {
+    setEpisodePageIdx(
+      findEpisodeChunkIndex(episodeChunksForSeason, selectedEpisode)
+    );
+  }, [
+    activeVodItem?.id,
+    selectedSeason,
+    episodesSortDesc,
+    displayedEpisodesForSeason.length,
+  ]);
+
+  const safeEpisodePageIdx =
+    episodePageIdx >= 0 && episodePageIdx < episodeChunksForSeason.length
+      ? episodePageIdx
+      : 0;
+  const visibleEpisodesForSeason =
+    episodeChunksForSeason[safeEpisodePageIdx]?.episodes ||
+    displayedEpisodesForSeason;
+
   const displayedSeasons = useMemo(
     () =>
       episodesSortDesc
@@ -13954,10 +14244,32 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
     resumeStartSeconds,
   ]);
 
+  const [liveTvArchiveProgForSync, setLiveTvArchiveProgForSync] = useState<{
+    title: string;
+    start: number;
+    stop: number;
+  } | null>(null);
+
+  useEffect(() => {
+    const onArchiveChanged = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ title: string; start: number; stop: number } | null>).detail;
+      setLiveTvArchiveProgForSync(
+        detail && detail.start > 0 && detail.stop > detail.start
+          ? { title: detail.title, start: detail.start, stop: detail.stop }
+          : null
+      );
+    };
+    window.addEventListener('aether:tv-archive-changed', onArchiveChanged);
+    return () => {
+      window.removeEventListener('aether:tv-archive-changed', onArchiveChanged);
+    };
+  }, []);
+
   const remoteLiveTvState = useMemo(() => {
     if (!currentTvChannel) return null;
     void epgRevision;
     const epg = resolveChannelEpg(currentTvChannel);
+    const activeArch = liveTvArchiveProgForSync || currentTvChannel.archiveProgram || null;
     return {
       id: currentTvChannel.id,
       name: currentTvChannel.name,
@@ -13976,8 +14288,15 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
         currentTvChannel.resolutionHeight,
         currentTvChannel.name
       ),
+      archiveProgram: activeArch
+        ? {
+            title: activeArch.title,
+            start: activeArch.start,
+            stop: activeArch.stop,
+          }
+        : null,
     };
-  }, [currentTvChannel, epgRevision]);
+  }, [currentTvChannel, epgRevision, liveTvArchiveProgForSync]);
 
   const remoteRadioState = useMemo(() => {
     if (!currentStation || playerStatus === 'idle') return null;
@@ -14265,6 +14584,128 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
       onSelectAudioZone: (zoneId) => {
         handleSelectAudioZone(zoneId);
       },
+    },
+  });
+
+  // Filmio Super Sync: sub-50ms multi-device simultaneous watching (e.g. LG Smart TV <-> iPad / iPhone / Mac)
+  const watchSync = useWatchSync({
+    enabled: !isPinLockRequired,
+    profileId: activeProfileId || 'p1',
+    isPlayingVod,
+    hasLiveTv: Boolean(currentTvChannel),
+    currentVodKey: activeVodItem
+      ? `${activeVodItem.id}:s${activeVodItem.type === 'series' ? selectedSeason || 0 : 0}:e${activeVodItem.type === 'series' ? selectedEpisode || 0 : 0}`
+      : '',
+    currentTvChannelId: currentTvChannel?.id || '',
+    liveTvArchiveProgram:
+      liveTvArchiveProgForSync ||
+      (currentTvChannel?.archiveProgram
+        ? {
+            title: currentTvChannel.archiveProgram.title,
+            start: currentTvChannel.archiveProgram.start,
+            stop: currentTvChannel.archiveProgram.stop,
+          }
+        : null),
+    activeVodServer: activeServer,
+    activeTorrentId: resolvedFileListStream?.torrentId || undefined,
+    onMirrorLeaderContent: (leader, projectedTimeSec) => {
+      if (playerStatus === 'playing' || playerStatus === 'loading') {
+        stopRadio();
+      }
+      if (leader.mode === 'vod' && leader.vod) {
+        if (currentTvChannel) {
+          closeTvPlayer();
+        }
+        const v = leader.vod;
+        const syncSrv = leader.syncAnchor?.activeServer || v.activeServer;
+        const resolvedSyncSrv =
+          syncSrv === 'filelist_torrent' || syncSrv === 'kinogram_hls'
+            ? syncSrv
+            : undefined;
+        const syncTorId =
+          leader.syncAnchor?.activeTorrentId ||
+          v.torrents?.find((t) => t.active)?.id ||
+          null;
+        pendingSyncSourceRef.current = {
+          server: resolvedSyncSrv,
+          torrentId: syncTorId && syncTorId > 0 ? syncTorId : null,
+        };
+        if (resolvedSyncSrv) {
+          userManuallySelectedServerRef.current = true;
+          setActiveServer(resolvedSyncSrv);
+        }
+        if (syncTorId && syncTorId > 0) {
+          userSelectedFlTorrentIdRef.current = syncTorId;
+        }
+        const vodItem: CinemetaItem = {
+          id: v.id,
+          imdbId: v.imdbId,
+          kpId: v.kpId,
+          iedemFid: v.iedemFid,
+          name: v.name,
+          nameOriginal: v.nameOriginal,
+          country: v.country,
+          type: v.type,
+          poster: v.poster,
+          background: v.backdrop,
+          releaseInfo: v.year,
+        };
+        // Request exact leader floor second (never +2s ahead!) so FFmpeg snaps to keyframe <= leaderNow
+        // and the follower's local RAM buffer immediately covers leaderNow for a 0ms frame-exact snap!
+        const startSec = Math.max(0, Math.floor(projectedTimeSec || 0));
+        handleOpenVod(vodItem, true, v.season, v.episode);
+        setResumeStartSeconds(startSec);
+        setPendingResumePromptSec(null);
+        return;
+      }
+
+      if (leader.mode === 'live_tv' && leader.liveTv) {
+        if (isPlayingVod || activeVodItem) {
+          handleCloseVodPlayerBack();
+        }
+        const lt = leader.liveTv;
+        const pool =
+          favoriteTvChannels.length > 0
+            ? favoriteTvChannels
+            : tvChannels.length > 0
+              ? tvChannels
+              : customTvChannels;
+        const matched =
+          pool.find((c) => c.id === lt.id || (lt.url && c.url === lt.url)) ||
+          ({
+            id: lt.id,
+            name: lt.name,
+            url: lt.url || '',
+            logo: lt.logo || '',
+            group: lt.group || 'TV Live',
+            countryCode: lt.countryCode || 'RU',
+            tvgId: lt.tvgId,
+          } as TvChannel);
+        const archStart =
+          leader.syncAnchor?.archiveProgramStart || lt.archiveProgram?.start;
+        const archStop =
+          leader.syncAnchor?.archiveProgramStop || lt.archiveProgram?.stop;
+        const archTitle =
+          leader.syncAnchor?.archiveProgramTitle || lt.archiveProgram?.title;
+        const archProgram =
+          archStart && archStop && archStop > archStart
+            ? {
+                title: archTitle || 'Arhivă TV',
+                start: archStart,
+                stop: archStop,
+              }
+            : undefined;
+        setSection('tv');
+        playTvChannel(
+          { ...matched, archiveProgram: archProgram },
+          pool.length > 0 ? pool : undefined
+        );
+      }
+    },
+    onSyncToast: (msg) => {
+      window.dispatchEvent(
+        new CustomEvent('aether:vod-toast', { detail: { message: msg } })
+      );
     },
   });
 
@@ -15035,12 +15476,7 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
         (e) =>
           e &&
           e.item &&
-          (e.isWatched === true ||
-            e.currentTime > 0 ||
-            (e.episodeProgressMap &&
-              Object.values(e.episodeProgressMap).some(
-                (epProg) => isEpisodeProgressWatched(epProg) || (epProg?.currentTime || 0) > 0
-              ))) &&
+          hasMeaningfulWatchProgress(e) &&
           !isAdult18WatchItem(e.item) &&
           (isAdultAllowed ||
             (!e.item?.isAdultKlubnichka &&
@@ -15297,7 +15733,8 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
     return historyList.filter((e) => {
       const stats =
         seriesEpStatsMap[e.item.id] ||
-        (e.item.imdbId ? seriesEpStatsMap[e.item.imdbId] : undefined);
+        (e.item.imdbId ? seriesEpStatsMap[e.item.imdbId] : undefined) ||
+        getCachedSeriesEpisodeStats(e.item);
       return !isVodEntryWatched(e, stats);
     });
   }, [historyList, seriesEpStatsMap]);
@@ -15314,7 +15751,20 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
       }
     };
 
-    for (const e of historyList.slice(0, 16)) pushIfSeries(e.item);
+    const historyFloorEpsById = new Map<string, number>();
+    for (const e of historyList.slice(0, 16)) {
+      pushIfSeries(e.item);
+      const floorEps = Math.max(
+        Number(e.totalEpisodesInSeason || 0),
+        Number(e.episode || 0)
+      );
+      if (floorEps > 0) {
+        historyFloorEpsById.set(
+          e.item.id,
+          Math.max(historyFloorEpsById.get(e.item.id) || 0, floorEps)
+        );
+      }
+    }
     for (const it of homeShelves.watchingNowMix) pushIfSeries(it);
     for (const it of homeShelves.newlyAddedMix) pushIfSeries(it);
     for (const it of homeShelves.popularSeries) pushIfSeries(it);
@@ -15328,47 +15778,43 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
     let cancelled = false;
     const debounceTimer = window.setTimeout(() => {
       if (cancelled) return;
-      for (const it of toFetch) {
-        attemptedSeriesStatsRef.current.add(it.id);
-      }
       void (async () => {
-        const collected: Record<string, SeriesEpisodeStats> = {};
-        const batchSize = 6;
+        const batchSize = 3;
         for (let i = 0; i < toFetch.length; i += batchSize) {
           if (cancelled) break;
           const batch = toFetch.slice(i, i + batchSize);
           const results = await Promise.all(
             batch.map(async (it) => ({
               id: it.id,
-              stats: await resolveSeriesEpisodeStats(it),
+              stats: await resolveSeriesEpisodeStats(it, {
+                knownEpisodesCount: historyFloorEpsById.get(it.id),
+              }),
             }))
           );
           if (cancelled) break;
           for (const r of results) {
-            collected[r.id] = r.stats || { episodesCount: 0, seasonsCount: 0 };
+            attemptedSeriesStatsRef.current.add(r.id);
           }
-        }
-        if (cancelled) return;
-        const collectedEntries = Object.entries(collected);
-        if (collectedEntries.length === 0) return;
-        setSeriesEpStatsMap((prev) => {
-          let changed = false;
-          const next = { ...prev };
-          for (const [id, st] of collectedEntries) {
-            const cur = prev[id];
-            if (
-              !cur ||
-              cur.episodesCount !== st.episodesCount ||
-              cur.seasonsCount !== st.seasonsCount
-            ) {
-              next[id] = st;
-              changed = true;
+          setSeriesEpStatsMap((prev) => {
+            let changed = false;
+            const next = { ...prev };
+            for (const r of results) {
+              const st = r.stats || { episodesCount: 0, seasonsCount: 0 };
+              const cur = prev[r.id];
+              if (
+                !cur ||
+                cur.episodesCount !== st.episodesCount ||
+                cur.seasonsCount !== st.seasonsCount
+              ) {
+                next[r.id] = st;
+                changed = true;
+              }
             }
-          }
-          return changed ? next : prev;
-        });
+            return changed ? next : prev;
+          });
+        }
       })();
-    }, 350);
+    }, 600);
 
     return () => {
       cancelled = true;
@@ -15763,16 +16209,19 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
         const isEpWatchedInMap = (s: number, e: number): boolean => {
           return isEpisodeProgressWatched(updatedEpMap[`S${s}E${e}`]);
         };
+        const latestAvailableSeason =
+          sortedSeasons.length > 0 ? sortedSeasons[sortedSeasons.length - 1] : sNum;
         const isWholeSeriesNowWatched =
           !allCurrentlyWatched &&
           sortedSeasons.length > 0 &&
-          sortedSeasons.every((sCheck) => {
-            const sList = seasonsMap.get(sCheck) || [];
-            return (
-              sList.length > 0 &&
-              sList.every((epItem) => isEpWatchedInMap(sCheck, epItem.episode))
-            );
-          });
+          (sNum >= latestAvailableSeason ||
+            sortedSeasons.every((sCheck) => {
+              const sList = seasonsMap.get(sCheck) || [];
+              return (
+                sList.length > 0 &&
+                sList.every((epItem) => isEpWatchedInMap(sCheck, epItem.episode))
+              );
+            }));
 
         let pointerSeason = sNum;
         let pointerEpisode = 1;
@@ -15781,10 +16230,8 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
         let pointerTotalEps = seasonEpisodes.length;
 
         if (!allCurrentlyWatched) {
-          const candidateSeasons = [
-            ...sortedSeasons.filter((x) => x > sNum),
-            ...sortedSeasons.filter((x) => x < sNum),
-          ];
+          // Only advance FORWARD to newer seasons; NEVER loop backwards to Season 1 after finishing the final season!
+          const candidateSeasons = sortedSeasons.filter((x) => x > sNum);
           let foundNext: {
             season: number;
             episode: number;
@@ -15990,17 +16437,24 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
   );
 
   const handleRemoveWatchProgressItem = useCallback(
-    (vodId: string) => {
+    (vodId: string, itemRef?: CinemetaItem | null) => {
       setWatchProgressMap((prev) => {
         const now = Date.now();
         let touched = false;
         const next: Record<string, VodWatchProgressEntry> = {};
         for (const [k, v] of Object.entries(prev)) {
-          if (
+          const matchesTarget =
             v &&
             typeof v === 'object' &&
-            (k === vodId || v.item?.id === vodId || v.item?.imdbId === vodId)
-          ) {
+            (k === vodId ||
+              v.item?.id === vodId ||
+              v.item?.imdbId === vodId ||
+              (itemRef?.imdbId &&
+                (k === itemRef.imdbId || v.item?.imdbId === itemRef.imdbId || v.item?.id === itemRef.imdbId)) ||
+              (itemRef?.kpId &&
+                (k === `kp_${itemRef.kpId}` || String(v.item?.kpId || '') === String(itemRef.kpId))) ||
+              (itemRef && v.item && areVodItemsSame(v.item, itemRef)));
+          if (matchesTarget) {
             touched = true;
             next[k] = {
               ...v,
@@ -16144,269 +16598,304 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
   // Automatically enrich watch history entries with exact episode count (Ep. X din Y), runtime duration & localized poster/title
   const enrichedHistoryIdsRef = useRef<Set<string>>(new Set());
   useEffect(() => {
-    for (const entry of historyList) {
+    const pendingEntries = historyList.filter((entry) => {
       const id = entry.item.id;
       const needsSeriesEps =
         entry.item.type === 'series' && !entry.totalEpisodesInSeason;
       const needsMovieDur =
         entry.item.type === 'movie' &&
         (!entry.duration || entry.duration === 5400);
+      // Russian titles intentionally keep Russian cards; never re-query Kinopoisk for them on every Home boot
       const needsLocalizedCard =
-        uiLang !== 'ru' && /[А-Яа-яЁё]/.test(entry.item.name || '');
+        uiLang !== 'ru' &&
+        !isRussianVodItem(entry.item) &&
+        /[А-Яа-яЁё]/.test(entry.item.name || '');
       const needsPoster =
         !entry.item.poster ||
         /no-poster/i.test(entry.item.poster) ||
         (entry.item.poster.includes('metahub.space/poster/medium/') &&
           !/\/poster\/medium\/tt\d+/i.test(entry.item.poster));
-      if (
-        (!needsSeriesEps && !needsMovieDur && !needsLocalizedCard && !needsPoster) ||
-        enrichedHistoryIdsRef.current.has(`${id}_${uiLang}`)
-      ) {
-        continue;
-      }
-      enrichedHistoryIdsRef.current.add(`${id}_${uiLang}`);
+      return (
+        (needsSeriesEps || needsMovieDur || needsLocalizedCard || needsPoster) &&
+        !enrichedHistoryIdsRef.current.has(`${id}_${uiLang}`)
+      );
+    });
+    if (pendingEntries.length === 0) return;
 
-      if (needsPoster && !id.startsWith('tt') && entry.item.name) {
-        void resolveIedemKinopoiskMeta({
-          fid: 0,
-          title: entry.item.name,
-          year:
-            Number(
-              String(entry.item.releaseInfo || entry.item.year || '2026').slice(
-                0,
-                4
-              )
-            ) || 2026,
-          type: entry.item.type === 'series' ? 'multistream' : 'stream',
-          img: '',
-        })
-          .then((meta) => {
-            if (!meta?.posterUrl) return;
-            setWatchProgressMap((prev) => {
-              const latestRef = watchProgressMapRef.current;
-              const baseMap = latestRef && Object.keys(latestRef).length > 0 ? latestRef : prev;
-              const cur = baseMap[id];
-              if (!cur) return prev;
-              if (
-                cur.item.poster === meta.posterUrl &&
-                (!meta.kpId || cur.item.kpId === String(meta.kpId))
-              ) {
-                return prev;
-              }
-              const next: Record<string, VodWatchProgressEntry> = {
-                ...baseMap,
-                [id]: {
-                  ...cur,
-                  item: {
-                    ...cur.item,
-                    poster: meta.posterUrl,
-                    kpId:
-                      cur.item.kpId ||
-                      (meta.kpId ? String(meta.kpId) : undefined),
-                    ratingKinopoisk:
-                      cur.item.ratingKinopoisk || meta.ratingKinopoisk,
-                  },
-                },
-              };
-              watchProgressMapRef.current = next;
-              saveWatchProgressMap(next, activeProfileId, { skipCloud: true });
-              return next;
-            });
-          })
-          .catch(() => {});
-      }
+    let cancelled = false;
+    const deferTimer = window.setTimeout(() => {
+      if (cancelled) return;
+      void (async () => {
+        const batchSize = 2;
+        for (let idx = 0; idx < pendingEntries.length; idx += batchSize) {
+          if (cancelled) break;
+          const batch = pendingEntries.slice(idx, idx + batchSize);
+          await Promise.all(
+            batch.map(async (entry) => {
+              if (cancelled) return;
+              const id = entry.item.id;
+              const needsLocalizedCard =
+                uiLang !== 'ru' &&
+                !isRussianVodItem(entry.item) &&
+                /[А-Яа-яЁё]/.test(entry.item.name || '');
+              const needsPoster =
+                !entry.item.poster ||
+                /no-poster/i.test(entry.item.poster) ||
+                (entry.item.poster.includes('metahub.space/poster/medium/') &&
+                  !/\/poster\/medium\/tt\d+/i.test(entry.item.poster));
+              enrichedHistoryIdsRef.current.add(`${id}_${uiLang}`);
 
-      if (id.startsWith('kp_') && needsLocalizedCard) {
-        const kpNum = id.replace(/^kp_/, '');
-        fetch(`https://kinopoiskapiunofficial.tech/api/v2.2/films/${kpNum}`, {
-          headers: { 'X-API-KEY': '8c8e1a50-6322-4135-8875-5d40a5420d86' },
-        })
-          .then((r) => (r.ok ? r.json() : null))
-          .then((kpData) => {
-            if (!kpData) return;
-            const resolvedTt =
-              typeof kpData.imdbId === 'string' && kpData.imdbId.startsWith('tt')
-                ? kpData.imdbId
-                : '';
-            const origName = kpData.nameOriginal || kpData.nameEn || '';
-            const kpCountriesStr = Array.isArray(kpData.countries)
-              ? kpData.countries
-                  .map((c: { country?: string }) => c?.country)
-                  .filter(Boolean)
-                  .join(', ')
-              : entry.item.country;
-            const isRuKpCard = isRussianVodItem({
-              ...entry.item,
-              kpId: kpNum,
-              country: kpCountriesStr,
-              nameOriginal: origName || undefined,
-            });
-            if (isRuKpCard) {
-              setWatchProgressMap((prev) => {
-                const latestRef = watchProgressMapRef.current;
-                const baseMap = latestRef && Object.keys(latestRef).length > 0 ? latestRef : prev;
-                const cur = baseMap[id];
-                if (!cur) return prev;
-                const kpPosterClean =
-                  kpData.posterUrl && !/no-poster/i.test(String(kpData.posterUrl))
-                    ? String(kpData.posterUrl)
-                    : kpData.posterUrlPreview && !/no-poster/i.test(String(kpData.posterUrlPreview))
-                      ? String(kpData.posterUrlPreview).replace('/posters/kp_small/', '/posters/kp/')
-                      : cur.item.poster;
-                const next: Record<string, VodWatchProgressEntry> = {
-                  ...baseMap,
-                  [id]: {
-                    ...cur,
-                    item: {
-                      ...cur.item,
-                      name: kpData.nameRu || cur.item.name,
-                      country: kpCountriesStr || cur.item.country || 'Россия',
-                      poster: kpPosterClean || cur.item.poster,
-                      background: kpData.coverUrl || kpPosterClean || cur.item.background,
-                      imdbRating: kpData.ratingImdb ? String(kpData.ratingImdb) : cur.item.imdbRating,
-                      ratingKinopoisk: kpData.ratingKinopoisk ? String(kpData.ratingKinopoisk) : cur.item.ratingKinopoisk,
-                      imdbId: resolvedTt || cur.item.imdbId,
-                    },
-                  },
-                };
-                watchProgressMapRef.current = next;
-                saveWatchProgressMap(next, activeProfileId, { skipCloud: true });
-                return next;
-              });
-              return;
-            }
-            if (resolvedTt) {
-              return fetch(
-                `https://v3-cinemeta.strem.io/meta/${entry.item.type}/${resolvedTt}.json`
-              )
-                .then((r) => (r.ok ? r.json() : null))
-                .then((d) => {
-                  const meta = d?.meta;
-                  setWatchProgressMap((prev) => {
-                    const latestRef = watchProgressMapRef.current;
-                    const baseMap = latestRef && Object.keys(latestRef).length > 0 ? latestRef : prev;
-                    const cur = baseMap[id];
-                    if (!cur) return prev;
-                    const next: Record<string, VodWatchProgressEntry> = {
-                      ...baseMap,
-                      [id]: {
-                        ...cur,
-                        item: {
-                          ...cur.item,
-                          name: meta?.name || origName || cur.item.name,
-                          nameOriginal: origName || meta?.name || cur.item.nameOriginal,
-                          poster:
-                            meta?.poster ||
-                            `https://images.metahub.space/poster/medium/${resolvedTt}/img`,
-                          background: meta?.background || cur.item.background,
-                          imdbRating:
-                            meta?.imdbRating ||
-                            (kpData.ratingImdb ? String(kpData.ratingImdb) : cur.item.imdbRating),
-                          imdbId: resolvedTt,
+              if (needsPoster && !id.startsWith('tt') && entry.item.name) {
+                await resolveIedemKinopoiskMeta({
+                  fid: 0,
+                  title: entry.item.name,
+                  year:
+                    Number(
+                      String(entry.item.releaseInfo || entry.item.year || '2026').slice(
+                        0,
+                        4
+                      )
+                    ) || 2026,
+                  type: entry.item.type === 'series' ? 'multistream' : 'stream',
+                  img: '',
+                })
+                  .then((meta) => {
+                    if (cancelled || !meta?.posterUrl) return;
+                    setWatchProgressMap((prev) => {
+                      const latestRef = watchProgressMapRef.current;
+                      const baseMap = latestRef && Object.keys(latestRef).length > 0 ? latestRef : prev;
+                      const cur = baseMap[id];
+                      if (!cur) return prev;
+                      if (
+                        cur.item.poster === meta.posterUrl &&
+                        (!meta.kpId || cur.item.kpId === String(meta.kpId))
+                      ) {
+                        return prev;
+                      }
+                      const next: Record<string, VodWatchProgressEntry> = {
+                        ...baseMap,
+                        [id]: {
+                          ...cur,
+                          item: {
+                            ...cur.item,
+                            poster: meta.posterUrl,
+                            kpId:
+                              cur.item.kpId ||
+                              (meta.kpId ? String(meta.kpId) : undefined),
+                            ratingKinopoisk:
+                              cur.item.ratingKinopoisk || meta.ratingKinopoisk,
+                          },
                         },
-                      },
-                    };
-                    watchProgressMapRef.current = next;
-                    saveWatchProgressMap(next, activeProfileId, { skipCloud: true });
-                    return next;
+                      };
+                      watchProgressMapRef.current = next;
+                      saveWatchProgressMap(next, activeProfileId, { skipCloud: true });
+                      return next;
+                    });
+                  })
+                  .catch(() => {});
+              }
+
+              if (id.startsWith('kp_') && needsLocalizedCard) {
+                const kpNum = id.replace(/^kp_/, '');
+                const kpData = await fetchJsonWithTimeout<any>(
+                  `https://kinopoiskapiunofficial.tech/api/v2.2/films/${kpNum}`,
+                  {
+                    headers: { 'X-API-KEY': '8c8e1a50-6322-4135-8875-5d40a5420d86' },
+                  },
+                  6000,
+                  null
+                );
+                if (!cancelled && kpData) {
+                  const resolvedTt =
+                    typeof kpData.imdbId === 'string' && kpData.imdbId.startsWith('tt')
+                      ? kpData.imdbId
+                      : '';
+                  const origName = kpData.nameOriginal || kpData.nameEn || '';
+                  const kpCountriesStr = Array.isArray(kpData.countries)
+                    ? kpData.countries
+                        .map((c: { country?: string }) => c?.country)
+                        .filter(Boolean)
+                        .join(', ')
+                    : entry.item.country;
+                  const isRuKpCard = isRussianVodItem({
+                    ...entry.item,
+                    kpId: kpNum,
+                    country: kpCountriesStr,
+                    nameOriginal: origName || undefined,
                   });
+                  if (isRuKpCard) {
+                    setWatchProgressMap((prev) => {
+                      const latestRef = watchProgressMapRef.current;
+                      const baseMap = latestRef && Object.keys(latestRef).length > 0 ? latestRef : prev;
+                      const cur = baseMap[id];
+                      if (!cur) return prev;
+                      const kpPosterClean =
+                        kpData.posterUrl && !/no-poster/i.test(String(kpData.posterUrl))
+                          ? String(kpData.posterUrl)
+                          : kpData.posterUrlPreview && !/no-poster/i.test(String(kpData.posterUrlPreview))
+                            ? String(kpData.posterUrlPreview).replace('/posters/kp_small/', '/posters/kp/')
+                            : cur.item.poster;
+                      const next: Record<string, VodWatchProgressEntry> = {
+                        ...baseMap,
+                        [id]: {
+                          ...cur,
+                          item: {
+                            ...cur.item,
+                            name: kpData.nameRu || cur.item.name,
+                            country: kpCountriesStr || cur.item.country || 'Россия',
+                            poster: kpPosterClean || cur.item.poster,
+                            background: kpData.coverUrl || kpPosterClean || cur.item.background,
+                            imdbRating: kpData.ratingImdb ? String(kpData.ratingImdb) : cur.item.imdbRating,
+                            ratingKinopoisk: kpData.ratingKinopoisk ? String(kpData.ratingKinopoisk) : cur.item.ratingKinopoisk,
+                            imdbId: resolvedTt || cur.item.imdbId,
+                          },
+                        },
+                      };
+                      watchProgressMapRef.current = next;
+                      saveWatchProgressMap(next, activeProfileId, { skipCloud: true });
+                      return next;
+                    });
+                  } else if (resolvedTt) {
+                    const d = await fetchJsonWithTimeout<{ meta?: DetailedMeta } | null>(
+                      `https://v3-cinemeta.strem.io/meta/${entry.item.type}/${resolvedTt}.json`,
+                      undefined,
+                      5000,
+                      null
+                    );
+                    if (!cancelled) {
+                      const meta = d?.meta;
+                      setWatchProgressMap((prev) => {
+                        const latestRef = watchProgressMapRef.current;
+                        const baseMap = latestRef && Object.keys(latestRef).length > 0 ? latestRef : prev;
+                        const cur = baseMap[id];
+                        if (!cur) return prev;
+                        const next: Record<string, VodWatchProgressEntry> = {
+                          ...baseMap,
+                          [id]: {
+                            ...cur,
+                            item: {
+                              ...cur.item,
+                              name: meta?.name || origName || cur.item.name,
+                              nameOriginal: origName || meta?.name || cur.item.nameOriginal,
+                              poster:
+                                meta?.poster ||
+                                `https://images.metahub.space/poster/medium/${resolvedTt}/img`,
+                              background: meta?.background || cur.item.background,
+                              imdbRating:
+                                meta?.imdbRating ||
+                                (kpData.ratingImdb ? String(kpData.ratingImdb) : cur.item.imdbRating),
+                              imdbId: resolvedTt,
+                            },
+                          },
+                        };
+                        watchProgressMapRef.current = next;
+                        saveWatchProgressMap(next, activeProfileId, { skipCloud: true });
+                        return next;
+                      });
+                    }
+                  }
+                }
+              }
+
+              if (!cancelled && id.startsWith('tt')) {
+                const d = await fetchJsonWithTimeout<{ meta?: DetailedMeta } | null>(
+                  `https://v3-cinemeta.strem.io/meta/${entry.item.type}/${id}.json`,
+                  undefined,
+                  5000,
+                  null
+                );
+                const meta = d?.meta as DetailedMeta | undefined;
+                if (cancelled || !meta) return;
+                let epCount = 0;
+                let sCount = 0;
+                if (entry.item.type === 'series' && Array.isArray(meta.videos)) {
+                  const sSet = new Set<number>();
+                  for (const v of meta.videos) {
+                    const sNum = Number(v.season);
+                    const eNum = Number(v.episode ?? v.number);
+                    if (sNum > 0 && eNum > 0) {
+                      sSet.add(sNum);
+                      if (sNum === entry.season) epCount++;
+                    }
+                  }
+                  sCount = sSet.size;
+                }
+                const rtMatch = String(meta.runtime || '').match(/(\d+)/);
+                const parsedRuntimeSec = rtMatch
+                  ? Number(rtMatch[1]) * 60
+                  : entry.item.type === 'series'
+                    ? 2700
+                    : 5400;
+
+                setWatchProgressMap((prev) => {
+                  const latestRef = watchProgressMapRef.current;
+                  const baseMap = latestRef && Object.keys(latestRef).length > 0 ? latestRef : prev;
+                  const cur = baseMap[id];
+                  if (!cur) return prev;
+                  const isRuEntry =
+                    isRussianVodItem(cur.item) ||
+                    id === 'tt27636698' ||
+                    String(cur.item.kpId || '') === '5354824';
+                  const isVolyaEntry =
+                    id === 'tt27636698' || String(cur.item.kpId || '') === '5354824';
+                  const healedItem: CinemetaItem = { ...cur.item };
+                  if (healedItem.type === 'series' && 'flTorrentId' in healedItem) {
+                    delete healedItem.flTorrentId;
+                    if (/^Stream\s*#/i.test(String(healedItem.releaseTitle || ''))) {
+                      delete healedItem.releaseTitle;
+                    }
+                  }
+                  if (isVolyaEntry) {
+                    healedItem.name = 'Шоу Воли (ТНТ)';
+                    healedItem.kpId = '5354824';
+                    delete healedItem.nameOriginal;
+                  } else if (isRuEntry) {
+                    const healedRuName = resolveRussianCardDisplayTitle(healedItem);
+                    if (healedRuName) healedItem.name = healedRuName;
+                  } else if (!isRuEntry && uiLang !== 'ru' && meta.name) {
+                    healedItem.name = meta.name || healedItem.name;
+                  }
+                  healedItem.poster = isRuEntry
+                    ? resolveSafeVodPosterUrl(healedItem) || healedItem.poster || meta.poster
+                    : meta.poster || healedItem.poster;
+                  healedItem.background = isRuEntry
+                    ? (healedItem.background && !isEnglishMetahubImageUrl(healedItem.background)
+                        ? healedItem.background
+                        : healedItem.poster) || meta.background
+                    : meta.background || healedItem.background;
+                  healedItem.imdbRating = meta.imdbRating || healedItem.imdbRating;
+                  const next: Record<string, VodWatchProgressEntry> = {
+                    ...baseMap,
+                    [id]: {
+                      ...cur,
+                      item: healedItem,
+                      totalEpisodesInSeason:
+                        epCount > 0 ? epCount : cur.totalEpisodesInSeason,
+                      totalSeasons: sCount > 0 ? sCount : cur.totalSeasons,
+                      duration:
+                        cur.duration && cur.duration !== 5400
+                          ? cur.duration
+                          : parsedRuntimeSec > 600
+                            ? parsedRuntimeSec
+                            : cur.duration,
+                    },
+                  };
+                  watchProgressMapRef.current = next;
+                  saveWatchProgressMap(next, activeProfileId, { skipCloud: true });
+                  return next;
                 });
-            }
-          })
-          .catch(() => { });
-      }
+              }
+            })
+          );
+        }
+      })();
+    }, 2500);
 
-      if (id.startsWith('tt')) {
-        fetch(
-          `https://v3-cinemeta.strem.io/meta/${entry.item.type}/${id}.json`
-        )
-          .then((r) => (r.ok ? r.json() : null))
-          .then((d) => {
-            const meta = d?.meta as DetailedMeta | undefined;
-            if (!meta) return;
-            let epCount = 0;
-            let sCount = 0;
-            if (entry.item.type === 'series' && Array.isArray(meta.videos)) {
-              const sSet = new Set<number>();
-              for (const v of meta.videos) {
-                const sNum = Number(v.season);
-                const eNum = Number(v.episode ?? v.number);
-                if (sNum > 0 && eNum > 0) {
-                  sSet.add(sNum);
-                  if (sNum === entry.season) epCount++;
-                }
-              }
-              sCount = sSet.size;
-            }
-            const rtMatch = String(meta.runtime || '').match(/(\d+)/);
-            const parsedRuntimeSec = rtMatch
-              ? Number(rtMatch[1]) * 60
-              : entry.item.type === 'series'
-                ? 2700
-                : 5400;
-
-            setWatchProgressMap((prev) => {
-              const latestRef = watchProgressMapRef.current;
-              const baseMap = latestRef && Object.keys(latestRef).length > 0 ? latestRef : prev;
-              const cur = baseMap[id];
-              if (!cur) return prev;
-              const isRuEntry =
-                isRussianVodItem(cur.item) ||
-                id === 'tt27636698' ||
-                String(cur.item.kpId || '') === '5354824';
-              const isVolyaEntry =
-                id === 'tt27636698' || String(cur.item.kpId || '') === '5354824';
-              const healedItem: CinemetaItem = { ...cur.item };
-              if (healedItem.type === 'series' && 'flTorrentId' in healedItem) {
-                delete healedItem.flTorrentId;
-                if (/^Stream\s*#/i.test(String(healedItem.releaseTitle || ''))) {
-                  delete healedItem.releaseTitle;
-                }
-              }
-              if (isVolyaEntry) {
-                healedItem.name = 'Шоу Воли (ТНТ)';
-                healedItem.kpId = '5354824';
-                delete healedItem.nameOriginal;
-              } else if (isRuEntry) {
-                const healedRuName = resolveRussianCardDisplayTitle(healedItem);
-                if (healedRuName) healedItem.name = healedRuName;
-              } else if (!isRuEntry && uiLang !== 'ru' && meta.name) {
-                healedItem.name = meta.name || healedItem.name;
-              }
-              healedItem.poster = isRuEntry
-                ? resolveSafeVodPosterUrl(healedItem) || healedItem.poster || meta.poster
-                : meta.poster || healedItem.poster;
-              healedItem.background = isRuEntry
-                ? (healedItem.background && !isEnglishMetahubImageUrl(healedItem.background)
-                    ? healedItem.background
-                    : healedItem.poster) || meta.background
-                : meta.background || healedItem.background;
-              healedItem.imdbRating = meta.imdbRating || healedItem.imdbRating;
-              const next: Record<string, VodWatchProgressEntry> = {
-                ...baseMap,
-                [id]: {
-                  ...cur,
-                  item: healedItem,
-                  totalEpisodesInSeason:
-                    epCount > 0 ? epCount : cur.totalEpisodesInSeason,
-                  totalSeasons: sCount > 0 ? sCount : cur.totalSeasons,
-                  duration:
-                    cur.duration && cur.duration !== 5400
-                      ? cur.duration
-                      : parsedRuntimeSec > 600
-                        ? parsedRuntimeSec
-                        : cur.duration,
-                },
-              };
-              watchProgressMapRef.current = next;
-              saveWatchProgressMap(next, activeProfileId, { skipCloud: true });
-              return next;
-            });
-          })
-          .catch(() => { });
-      }
-    }
-  }, [historyList, activeProfileId]);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(deferTimer);
+    };
+  }, [historyList, activeProfileId, uiLang]);
 
   const renderPosterProgressOverlay = (
     entry?: VodWatchProgressEntry,
@@ -16531,6 +17020,7 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
       ref={rootContainerRef}
       data-lampa-root="true"
       data-mobile-phone={isMobilePhone ? 'true' : 'false'}
+      data-ipad-tablet={isIpadTablet ? 'true' : 'false'}
       data-mobile-landscape={isMobilePhone && !isPortraitViewport ? 'true' : 'false'}
       data-mobile-chrome-hidden={isMobileChromeHidden ? 'true' : 'false'}
       data-mobile-subheader-player={hasMobileSubHeaderPlayer ? 'true' : 'false'}
@@ -18360,6 +18850,7 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                         resolvedFileListStream?.ok &&
                           resolvedFileListStream.streamUrl
                       ),
+                      hasOfflineItemReady: Boolean(matchedOfflineVodItem),
                     });
                     return (
                   <div
@@ -18842,6 +19333,14 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                             effectiveTitleSubLang === 'off' ? [] : activeSubCues
                           }
                           embeddedSubtitleTracks={mkvSubtitleTracks}
+                          releaseHint={`${resolvedFileListStream.selectedFileName || ''} ${resolvedFileListStream.selectedTorrent?.releaseTitle || ''}`.trim()}
+                          subReferenceUrl={
+                            resolvedFileListStream.torrentId && mkvSubtitleTracks.some((t) => t.isText)
+                              ? buildFileListApiUrl(
+                                  `/api/filelist/live-sub?id=${resolvedFileListStream.torrentId}&fileIdx=${typeof resolvedFileListStream.selectedFileIdx === 'number' ? resolvedFileListStream.selectedFileIdx : 0}&subLang=any&ref=1&since=0&wait=1`
+                                )
+                              : undefined
+                          }
                           onSelectEmbeddedSubtitle={(trk) => {
                             const curPos = Math.floor(lastPlaybackTimeRef.current?.cur || 0);
                             if (curPos > 3) setResumeStartSeconds(curPos);
@@ -19324,12 +19823,20 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                           initialSubFontSize={tvSettings.defaultSubFontSize}
                           preferredSubLang={effectiveTitleSubLang}
                           startAtSeconds={resumeStartSeconds}
-                          poster={effectivePlayerPoster}
+                          poster={
+                            matchedOfflineVodItem?.poster?.startsWith('data:image/')
+                              ? matchedOfflineVodItem.poster
+                              : effectivePlayerPoster || matchedOfflineVodItem?.poster
+                          }
                           backdropUrl={
-                            detailedMeta?.background ||
-                            activeVodItem.background ||
-                            detailedMeta?.poster ||
-                            activeVodItem.poster
+                            matchedOfflineVodItem?.backdrop?.startsWith('data:image/')
+                              ? matchedOfflineVodItem.backdrop
+                              : detailedMeta?.background ||
+                                activeVodItem.background ||
+                                matchedOfflineVodItem?.backdrop ||
+                                detailedMeta?.poster ||
+                                activeVodItem.poster ||
+                                matchedOfflineVodItem?.poster
                           }
                           title={
                             isCurrentVodForeign && uiLang !== 'ru'
@@ -19752,22 +20259,25 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                       <FilmioStartupLoader />
                     )}
 
-                    {/* FLOATING BOTTOM CONTROL BAR FOR IFRAME FALLBACK STREAMS (Time Seek + Next Episode + Source) */}
-                    {!(
-                      activeServer === 'filelist_torrent' &&
-                      resolvedFileListStream?.ok &&
-                      resolvedFileListStream.streamUrl
-                    ) &&
-                      !(
-                        (activeServer === 'kinogram_hls' ||
-                          activeServer === 'filelist_torrent') &&
+                    {/* FLOATING BOTTOM CONTROL BAR FOR IFRAME FALLBACK STREAMS (NEVER mounted during Offline or Native VodNativeHlsPlayer playback!) */}
+                    {shouldShowVodIframeFallbackBottomBar({
+                      hasOfflineItemReady: Boolean(matchedOfflineVodItem),
+                      isYouTubeItem: activeVodItem.id.startsWith('yt_'),
+                      ytUseEmbedFallback,
+                      activeServer,
+                      hasFileListStreamReady: Boolean(
+                        resolvedFileListStream?.ok &&
+                          resolvedFileListStream.streamUrl
+                      ),
+                      hasDirectStreamReady: Boolean(
                         resolvedDirectStream?.ok &&
-                        (resolvedDirectStream.dashUrl ||
-                          resolvedDirectStream.hlsUrl ||
-                          resolvedDirectStream.proxyHlsUrl)
-                      ) &&
-                      !isFileListStreamLoading &&
-                      !isDirectStreamLoading && (
+                          (resolvedDirectStream.dashUrl ||
+                            resolvedDirectStream.hlsUrl ||
+                            resolvedDirectStream.proxyHlsUrl)
+                      ),
+                      isFileListStreamLoading,
+                      isDirectStreamLoading,
+                    }) && (
                         <div
                           data-vod-bottom-dock="true"
                           style={{
@@ -20609,8 +21119,30 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                             </div>
                           )}
 
+                          {episodeChunksForSeason.length > 1 && (
+                            <div
+                              data-episode-chunks-bar="drawer"
+                              className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar"
+                            >
+                              {episodeChunksForSeason.map((chunk) => (
+                                <button
+                                  key={`drawer_ep_chunk_${chunk.index}`}
+                                  type="button"
+                                  onClick={() => setEpisodePageIdx(chunk.index)}
+                                  className={`shrink-0 h-8 px-3 rounded-full text-xs font-extrabold tabular-nums transition-all cursor-pointer focus:outline-none focus:ring-4 focus:ring-white ${
+                                    safeEpisodePageIdx === chunk.index
+                                      ? 'bg-white text-[#141414] shadow-sm'
+                                      : 'bg-white/[0.08] hover:bg-white/20 text-zinc-200 border border-white/15 focus:bg-white focus:text-[#141414]'
+                                  }`}
+                                >
+                                  Ep. {chunk.label}
+                                </button>
+                              ))}
+                            </div>
+                          )}
+
                           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-                            {displayedEpisodesForSeason.map((ep) => {
+                            {visibleEpisodesForSeason.map((ep) => {
                               const isCurrent = selectedEpisode === ep.episode;
                               const epCleanName = (ep.name || '').trim();
                               const isGeneric =
@@ -21470,10 +22002,18 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                           </button>
                         </div>
 
-                        {/* Line 5: Single-Row Watch Progress Bar + Reluare de la 00:00 + Ștergere din istoric (EXACT same width as the icon row above) */}
+                        {/* Line 5: Single-Row Watch Progress Bar + Reluare de la 00:00 + Ștergere din istoric (ALWAYS shows Delete whenever title is in history, even at 0% progress!) */}
                         {(() => {
                           const prog = findWatchProgressEntry(watchProgressMap, activeVodItem);
-                          if (!prog) return null;
+                          const isAnyHistoryEntry =
+                            Boolean(prog) &&
+                            (hasMeaningfulWatchProgress(prog) ||
+                              (prog?.currentTime || 0) > 0 ||
+                              Boolean(
+                                prog?.episodeProgressMap &&
+                                  Object.keys(prog.episodeProgressMap).length > 0
+                              ));
+                          if (!prog || !isAnyHistoryEntry) return null;
                           const epKeyForBox = `S${selectedSeason}E${selectedEpisode}`;
                           const epSavedForBox = prog.episodeProgressMap?.[epKeyForBox];
                           const effectiveProgSec =
@@ -21484,7 +22024,7 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                                   ? prog.currentTime
                                   : 0))
                               : prog.currentTime;
-                          if (effectiveProgSec <= 5 && prog.currentTime <= 5) return null;
+                          const hasProgressBar = effectiveProgSec > 5;
                           const rawBoxDur =
                             activeVodItem.type === 'series'
                               ? (epSavedForBox?.duration ??
@@ -21499,51 +22039,72 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                               : activeVodItem.type === 'series'
                                 ? 2700
                                 : 5400;
-                          const pct =
-                            effectiveProgSec > 5
-                              ? Math.min(
-                                  100,
-                                  Math.max(
-                                    3,
-                                    Math.round((effectiveProgSec / totalDur) * 100)
-                                  )
+                          const pct = hasProgressBar
+                            ? Math.min(
+                                100,
+                                Math.max(
+                                  3,
+                                  Math.round((effectiveProgSec / totalDur) * 100)
                                 )
-                              : 0;
+                              )
+                            : 0;
+                          const isEntryWatchedNow = isVodEntryWatched(
+                            prog,
+                            seriesEpStatsMap[activeVodItem.id] ||
+                              (activeVodItem.imdbId
+                                ? seriesEpStatsMap[activeVodItem.imdbId]
+                                : undefined)
+                          );
 
                           return (
                             <div className="w-full sm:w-0 sm:min-w-full flex flex-wrap sm:flex-nowrap items-center gap-2 pt-0.5">
-                              <div className="flex-1 min-w-[160px] h-10 sm:h-11 px-3 sm:px-4 rounded-full bg-white/10 backdrop-blur-xl border border-white/15 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)] flex items-center gap-2 sm:gap-3 overflow-hidden">
-                                <span className="text-[11px] sm:text-xs font-extrabold text-white tabular-nums shrink-0 whitespace-nowrap">
-                                  <strong className="text-[#60a5fa]">
-                                    {formatWatchSeconds(effectiveProgSec)}
-                                  </strong>{' '}
-                                  <span className="text-white/60">/ {formatWatchSeconds(totalDur)}</span>
-                                </span>
-                                <div className="hidden sm:block flex-1 min-w-[40px] h-1.5 rounded-full bg-white/15 overflow-hidden">
-                                  <div
-                                    className="h-full rounded-full bg-gradient-to-r from-[#0A84FF] to-[#60a5fa] transition-all"
-                                    style={{ width: `${pct}%` }}
-                                  />
+                              {hasProgressBar ? (
+                                <div className="flex-1 min-w-[160px] h-10 sm:h-11 px-3 sm:px-4 rounded-full bg-white/10 backdrop-blur-xl border border-white/15 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)] flex items-center gap-2 sm:gap-3 overflow-hidden">
+                                  <span className="text-[11px] sm:text-xs font-extrabold text-white tabular-nums shrink-0 whitespace-nowrap">
+                                    <strong className="text-[#60a5fa]">
+                                      {formatWatchSeconds(effectiveProgSec)}
+                                    </strong>{' '}
+                                    <span className="text-white/60">/ {formatWatchSeconds(totalDur)}</span>
+                                  </span>
+                                  <div className="hidden sm:block flex-1 min-w-[40px] h-1.5 rounded-full bg-white/15 overflow-hidden">
+                                    <div
+                                      className="h-full rounded-full bg-gradient-to-r from-[#0A84FF] to-[#60a5fa] transition-all"
+                                      style={{ width: `${pct}%` }}
+                                    />
+                                  </div>
+                                  <span className="ml-auto sm:ml-0 text-[11px] sm:text-xs font-extrabold text-[#60a5fa] tabular-nums shrink-0">
+                                    {pct}%
+                                  </span>
                                 </div>
-                                <span className="ml-auto sm:ml-0 text-[11px] sm:text-xs font-extrabold text-[#60a5fa] tabular-nums shrink-0">
-                                  {pct}%
-                                </span>
-                              </div>
+                              ) : (
+                                <div className="flex-1 min-w-[140px] h-10 sm:h-11 px-3.5 sm:px-4 rounded-full bg-white/10 backdrop-blur-xl border border-white/15 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)] flex items-center justify-between gap-2 overflow-hidden">
+                                  <span className="text-[11px] sm:text-xs font-semibold text-white/85 truncate">
+                                    {isEntryWatchedNow
+                                      ? tr('Văzut ✓ · În istoric', 'Watched ✓ · In History', 'Просмотрено ✓ · В истории')
+                                      : tr('În Continuă vizionarea', 'In Continue Watching', 'В истории просмотров')}
+                                  </span>
+                                </div>
+                              )}
 
                               <div className="flex items-center gap-2 shrink-0">
-                                <button
-                                  type="button"
-                                  onClick={() => handleStartVodPlayback(0)}
-                                  title={tr('Reluare de la început (00:00)', 'Restart from 00:00', 'Сначала (00:00)')}
-                                  aria-label={tr('Reluare de la început (00:00)', 'Restart from 00:00', 'Сначала (00:00)')}
-                                  className="h-11 w-11 sm:h-11 sm:w-12 rounded-full bg-white/10 backdrop-blur-xl border border-white/15 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)] hover:bg-white hover:text-[#141414] focus:bg-white focus:text-[#141414] text-white inline-flex items-center justify-center transition-all shrink-0 cursor-pointer"
-                                >
-                                  <SfRestartIcon className="w-[18px] h-[18px] shrink-0" />
-                                </button>
+                                {hasProgressBar && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleStartVodPlayback(0)}
+                                    title={tr('Reluare de la început (00:00)', 'Restart from 00:00', 'Сначала (00:00)')}
+                                    aria-label={tr('Reluare de la început (00:00)', 'Restart from 00:00', 'Сначала (00:00)')}
+                                    className="h-11 w-11 sm:h-11 sm:w-12 rounded-full bg-white/10 backdrop-blur-xl border border-white/15 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)] hover:bg-white hover:text-[#141414] focus:bg-white focus:text-[#141414] text-white inline-flex items-center justify-center transition-all shrink-0 cursor-pointer"
+                                  >
+                                    <SfRestartIcon className="w-[18px] h-[18px] shrink-0" />
+                                  </button>
+                                )}
 
                                 <button
                                   type="button"
-                                  onClick={() => handleRemoveWatchProgressItem(activeVodItem.id)}
+                                  data-vod-remove-history-btn="true"
+                                  onClick={() =>
+                                    handleRemoveWatchProgressItem(activeVodItem.id, activeVodItem)
+                                  }
                                   title={tr('Șterge din istoric', 'Remove from Watch History', 'Удалить из истории')}
                                   aria-label={tr('Șterge din istoric', 'Remove from Watch History', 'Удалить из истории')}
                                   className="h-11 w-11 sm:h-11 sm:w-12 rounded-full bg-[#FF453A]/18 hover:bg-[#FF453A] focus:bg-[#FF453A] text-[#FF453A] hover:text-white focus:text-white border border-[#FF453A]/45 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)] backdrop-blur-xl inline-flex items-center justify-center transition-all shrink-0 cursor-pointer"
@@ -22880,8 +23441,30 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                         </div>
                       ) : null}
 
+                      {episodeChunksForSeason.length > 1 && (
+                        <div
+                          data-episode-chunks-bar="detail"
+                          className="flex flex-wrap items-center gap-1.5 pt-1"
+                        >
+                          {episodeChunksForSeason.map((chunk) => (
+                            <button
+                              key={`detail_ep_chunk_${chunk.index}`}
+                              type="button"
+                              onClick={() => setEpisodePageIdx(chunk.index)}
+                              className={`h-9 px-3.5 rounded-full text-xs sm:text-sm font-extrabold tabular-nums transition-all cursor-pointer focus:outline-none focus:ring-4 focus:ring-white ${
+                                safeEpisodePageIdx === chunk.index
+                                  ? 'bg-white text-zinc-950 shadow-md'
+                                  : 'bg-white/[0.08] hover:bg-white/20 text-zinc-200 border border-white/15 focus:bg-white focus:text-zinc-950'
+                              }`}
+                            >
+                              Ep. {chunk.label}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+
                       <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3.5 py-2">
-                        {displayedEpisodesForSeason.map((ep) => {
+                        {visibleEpisodesForSeason.map((ep) => {
                           const isCurrent = selectedEpisode === ep.episode;
                           const isEpUnreleased = Boolean(
                             activeSeasonReleaseStatus?.unreleasedEpisodes.has(
@@ -23135,7 +23718,12 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                       ? activeVodItem.id
                       : detailedMeta?.imdbId || activeVodItem.id
                   }
-                  kpId={activeVodItem.kpId || detailedMeta?.kpId}
+                  kpId={
+                    isRussianVodItem(activeVodItem)
+                      ? activeVodItem.kpId || detailedMeta?.kpId
+                      : undefined
+                  }
+                  isRussianContent={isRussianVodItem(activeVodItem)}
                   type={activeVodItem.type}
                   name={detailedMeta?.name || activeVodItem.name}
                   nameOriginal={
@@ -23178,35 +23766,22 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                 {/* SECTION 0A: LAMPA MAIN PAGE ("Главная" — Mixed Series, Movies, Newly Added 2025-2026, Cartoons & Top IMDb) */}
                 {section === 'home' && (
                   <div className="space-y-8 pb-16">
-                    {isVodLoading ? (
-                      <div className="py-20 flex flex-col items-center justify-center gap-3 text-zinc-400">
-                        <Loader2 className="w-10 h-10 text-white animate-spin" />
-                        <span className="text-sm font-medium">
-                          {tr(
-                            'Se încarcă Acasă (Filme, Seriale, Noutăți)...',
-                            'Loading Home (Movies, TV Series, New Releases)...',
-                            'Загрузка Главная (Фильмы, Сериалы, Новинки)...'
-                          )}
-                        </span>
-                      </div>
-                    ) : (
-                      <>
-                        {/* NETFLIX-STYLE WIDESCREEN HERO BILLBOARD BANNER (Zero-flicker crossfade, strict height containment & zero page re-renders) */}
-                        {!isMobilePhone && heroBillboardItems.length > 0 && (
-                          <HomeHeroBillboard
-                            heroBillboardItems={heroBillboardItems}
-                            isCarMode={isCarMode}
-                            uiLang={uiLang}
-                            tr={tr}
-                            handleFocusVodItem={handleFocusVodItem}
-                            handleCardPlayKey={handleCardPlayKey}
-                            handleOpenVod={handleOpenVod}
-                            spotlightMetaCacheRef={spotlightMetaCacheRef}
-                          />
-                        )}
+                    {/* NETFLIX-STYLE WIDESCREEN HERO BILLBOARD BANNER (Zero-flicker crossfade, strict height containment & zero page re-renders; hidden on iPhone & iPad) */}
+                    {!isMobilePhone && !isIpadTablet && heroBillboardItems.length > 0 && (
+                      <HomeHeroBillboard
+                        heroBillboardItems={heroBillboardItems}
+                        isCarMode={isCarMode}
+                        uiLang={uiLang}
+                        tr={tr}
+                        handleFocusVodItem={handleFocusVodItem}
+                        handleCardPlayKey={handleCardPlayKey}
+                        handleOpenVod={handleOpenVod}
+                        spotlightMetaCacheRef={spotlightMetaCacheRef}
+                      />
+                    )}
 
-                        {/* Optional Shelf 0: Continuă vizionarea (doar titlurile nefinalizate; cele văzute rămân în Istoric) */}
-                        {continueWatchingList.length > 0 && (
+                    {/* Optional Shelf 0: Continuă vizionarea — renders IMMEDIATELY (0ms), never blocked behind catalog network requests */}
+                    {continueWatchingList.length > 0 && (
                           <div className="space-y-3.5">
                             <h2 className="text-xl sm:text-[22px] font-normal text-zinc-100 tracking-tight">
                               {tr(
@@ -23328,7 +23903,7 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                                           {item.name}
                                         </div>
                                         <div className="text-xs text-zinc-400 mt-0.5 flex items-center justify-between gap-1">
-                                          <span>{formatSeriesCardSubtitleText(item, seriesEpStatsMap[item.id], tr)}</span>
+                                          <span>{formatSeriesCardSubtitleText(item, seriesEpStatsMap[item.id], tr, entry)}</span>
                                           {isLiveCard && (
                                             <span className="text-[11px] font-bold text-blue-400 truncate">
                                               ● {devLabel}
@@ -23345,6 +23920,19 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                         )}
 
                         {/* Shelf 1: Сейчас смотрят — Фильмы и Сериалы (Mixed Movies & Series — Clean posters without Continue Watching overlay) */}
+                        {isVodLoading && homeShelves.watchingNowMix.length === 0 ? (
+                          <div className="py-16 flex flex-col items-center justify-center gap-3 text-zinc-400">
+                            <Loader2 className="w-9 h-9 text-white animate-spin" />
+                            <span className="text-sm font-medium">
+                              {tr(
+                                'Se încarcă Acasă (Filme, Seriale, Noutăți)...',
+                                'Loading Home (Movies, TV Series, New Releases)...',
+                                'Загрузка Главная (Фильмы, Сериалы, Новинки)...'
+                              )}
+                            </span>
+                          </div>
+                        ) : (
+                          <>
                         {homeShelves.watchingNowMix.length > 0 && (
                           <div className="space-y-3.5">
                             <h2 className="text-xl sm:text-[22px] font-normal text-zinc-100 tracking-tight">
@@ -24144,8 +24732,22 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                         existing.latestCreatedAt,
                         item.createdAt || 0
                       );
-                      if (!existing.poster && item.poster) existing.poster = item.poster;
-                      if (!existing.backdrop && item.backdrop) existing.backdrop = item.backdrop;
+                      if (
+                        item.poster &&
+                        (!existing.poster ||
+                          (item.poster.startsWith('data:image/') &&
+                            !existing.poster.startsWith('data:image/')))
+                      ) {
+                        existing.poster = item.poster;
+                      }
+                      if (
+                        item.backdrop &&
+                        (!existing.backdrop ||
+                          (item.backdrop.startsWith('data:image/') &&
+                            !existing.backdrop.startsWith('data:image/')))
+                      ) {
+                        existing.backdrop = item.backdrop;
+                      }
                       if (!existing.overview && item.overview) existing.overview = item.overview;
                       if (!existing.releaseYear && item.releaseYear) existing.releaseYear = item.releaseYear;
                       if (!existing.rating && item.rating) existing.rating = item.rating;
@@ -24278,18 +24880,40 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                         className="group relative flex flex-col max-w-[225px] w-full focus-within:outline-none"
                       >
                         <div className="aspect-[2/3] w-full rounded-2xl bg-[#161b26] relative overflow-hidden shadow-[0_14px_34px_rgba(0,0,0,0.55)] ring-1 ring-white/10 group-hover:ring-2 group-hover:ring-white/80 group-focus-within:ring-4 group-focus-within:ring-white group-hover:-translate-y-0.5 transition-all duration-200">
-                          {group.poster ? (
-                            <img
-                              src={group.poster}
-                              alt={group.title}
-                              loading="lazy"
-                              className="w-full h-full object-cover group-hover:scale-[1.04] transition-transform duration-300"
-                            />
-                          ) : (
-                            <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-[#1b2438] to-[#0b0f18] text-zinc-500">
-                              <Film className="w-10 h-10 opacity-40" />
-                            </div>
-                          )}
+                          {(() => {
+                            const offlinePosterSrc =
+                              (group.poster && group.poster.startsWith('data:image/')
+                                ? group.poster
+                                : '') ||
+                              group.poster ||
+                              progEntry?.item?.poster ||
+                              group.backdrop ||
+                              '';
+                            return offlinePosterSrc ? (
+                              <img
+                                src={offlinePosterSrc}
+                                alt={group.title}
+                                loading="lazy"
+                                referrerPolicy="no-referrer"
+                                onError={(e) =>
+                                  handleVodPosterImgError(e, {
+                                    ...vodCardItem,
+                                    kpId: progEntry?.item?.kpId,
+                                    imdbId:
+                                      progEntry?.item?.imdbId ||
+                                      (group.cleanVodId.startsWith('tt')
+                                        ? group.cleanVodId
+                                        : undefined),
+                                  })
+                                }
+                                className="w-full h-full object-cover group-hover:scale-[1.04] transition-transform duration-300"
+                              />
+                            ) : (
+                              <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-[#1b2438] to-[#0b0f18] text-zinc-500">
+                                <Film className="w-10 h-10 opacity-40" />
+                              </div>
+                            );
+                          })()}
 
                           {/* Subtle Apple cinematic bottom vignette */}
                           <div className="absolute inset-x-0 bottom-0 h-20 bg-gradient-to-t from-black/85 via-black/35 to-transparent pointer-events-none" />
@@ -25429,6 +26053,24 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
             </span>
           </div>
         </div>
+      )}
+
+      {/* Filmio Super Sync: 1-tap invite banner (hidden on iPad per user preference; /remote Sincron stays available) & active sub-50ms sync HUD */}
+      {!isIpadTablet && watchSync.showInviteBanner && watchSync.availableLeader && (
+        <WatchSyncInviteBanner
+          leader={watchSync.availableLeader}
+          onJoin={() => watchSync.joinWatchSync(watchSync.availableLeader)}
+          onDismiss={watchSync.dismissInviteBanner}
+        />
+      )}
+      {watchSync.isSyncFollowing && watchSync.hudState && (
+        <WatchSyncActiveHud
+          hud={watchSync.hudState}
+          onToggleLocalMute={watchSync.toggleLocalMute}
+          onToggleSharedPlayPause={watchSync.toggleSharedPlayPause}
+          onForceResync={watchSync.forceResyncNow}
+          onStopSync={watchSync.stopWatchSync}
+        />
       )}
 
       {/* Floating Picture-in-Picture Radio & Music MiniPlayers (outside the browser page) */}

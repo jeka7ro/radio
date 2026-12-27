@@ -856,15 +856,26 @@ export function isAllowedProxyCaller(req, reqHost = '') {
     return false;
   }
 
-  if (secFetchSite === 'cross-site' && !hasValidOrigin && !hasValidReferer) {
-    return false;
-  }
-
   const normalizedReqHost = extractNormalizedHost(reqHost);
   const isPublicNetlifyHost =
     normalizedReqHost === 'filmio.my' ||
     normalizedReqHost.endsWith('.filmio.my') ||
     normalizedReqHost.endsWith('.netlify.app');
+
+  // Block foreign no-referrer cross-site hotlinking on public Netlify hosts (filmio.my / *.netlify.app),
+  // where legitimate Filmio requests are always same-origin or same-site.
+  // On private QNAP Cloudflare tunnels (*.trycloudflare.com) & LAN hosts, requests from filmio.my
+  // (which sets Referrer-Policy: no-referrer) via Safari/iOS native <video src> / <audio src> legitimately
+  // arrive with Sec-Fetch-Site: cross-site and no Origin/Referer header.
+  if (
+    isPublicNetlifyHost &&
+    secFetchSite === 'cross-site' &&
+    !hasValidOrigin &&
+    !hasValidReferer
+  ) {
+    return false;
+  }
+
   if (
     isPublicNetlifyHost &&
     !hasValidOrigin &&
@@ -878,6 +889,81 @@ export function isAllowedProxyCaller(req, reqHost = '') {
   }
 
   return true;
+}
+
+/**
+ * Streams an already-probed first MPEG-TS burst followed by the remaining
+ * backpressured slice stream, canceling the active reader cleanly on client
+ * disconnect so Node never emits `Invalid state: ReadableStream is locked`.
+ */
+export function createCombinedLiveTsStream(firstChunk, restStream, liveAbort) {
+  let firstSent = false;
+  let reader = null;
+  return new ReadableStream({
+    async pull(ctrl) {
+      if (!firstSent) {
+        firstSent = true;
+        if (firstChunk && firstChunk.byteLength > 0) {
+          ctrl.enqueue(firstChunk);
+          return;
+        }
+      }
+      if (liveAbort?.signal?.aborted) {
+        try {
+          ctrl.close();
+        } catch {
+          // ignore already closed
+        }
+        return;
+      }
+      if (!reader) {
+        reader = restStream.getReader();
+      }
+      try {
+        const { done, value } = await reader.read();
+        if (done) {
+          try {
+            reader.releaseLock();
+          } catch {
+            // ignore
+          }
+          reader = null;
+          ctrl.close();
+          return;
+        }
+        ctrl.enqueue(value);
+      } catch (err) {
+        try {
+          reader?.releaseLock();
+        } catch {
+          // ignore
+        }
+        reader = null;
+        if (liveAbort?.signal?.aborted) {
+          try {
+            ctrl.close();
+          } catch {
+            // ignore
+          }
+        } else {
+          ctrl.error(err);
+        }
+      }
+    },
+    cancel(reason) {
+      try {
+        liveAbort?.abort();
+      } catch {
+        // ignore
+      }
+      if (reader) {
+        const activeReader = reader;
+        reader = null;
+        return activeReader.cancel(reason).catch(() => {});
+      }
+      return restStream.cancel(reason).catch(() => {});
+    },
+  });
 }
 
 export default async (req) => {
@@ -997,7 +1083,7 @@ export default async (req) => {
       /(rossteleccom\.net|iedem\.com|jmeekos\.com|vmget\.online|vmpx\.online|vmnow\.online|vmeas\.cloud|vidmoly)/i.test(
         targetUrl
       ) ||
-      /\/iptv\/[A-Za-z0-9_-]+\/\d+\/[^/?#]+\.(?:ts|m4s|mp4|aac)$/i.test(
+      /\/(?:iptv|arch)\/[A-Za-z0-9_-]+\/\d+\/[^/?#]+\.(?:ts|m4s|mp4|aac)$/i.test(
         parsedTarget.pathname
       );
     const isVkThrottledBinary =
@@ -1106,40 +1192,11 @@ export default async (req) => {
               maxLookahead: 18,
               abortController: liveAbort,
             });
-            const combinedStream = new ReadableStream({
-              async start(ctrl) {
-                ctrl.enqueue(probe.firstChunk);
-                const reader = restStream.getReader();
-                try {
-                  while (true) {
-                    const { done, value } = await reader.read();
-                    if (done) break;
-                    ctrl.enqueue(value);
-                  }
-                  ctrl.close();
-                } catch (err) {
-                  try {
-                    ctrl.error(err);
-                  } catch {
-                    // ignore already closed
-                  }
-                } finally {
-                  try {
-                    reader.releaseLock();
-                  } catch {
-                    // ignore
-                  }
-                }
-              },
-              cancel() {
-                liveAbort.abort();
-                try {
-                  restStream.cancel();
-                } catch {
-                  // ignore
-                }
-              },
-            });
+            const combinedStream = createCombinedLiveTsStream(
+              probe.firstChunk,
+              restStream,
+              liveAbort
+            );
             return new Response(combinedStream, {
               status: 200,
               headers: commonHeaders,
@@ -2278,7 +2335,7 @@ export default async (req) => {
           try {
             const resolvedSegUrl = new URL(trimmed, finalUrl).toString();
             const requiresSignedProxy =
-              /(okcdn\.ru|vkuser\.net|vkuservideo\.net|mycdn\.me|rtbcdn\.ru|rutube\.ru|vmget\.online|vmpx\.online|vmnow\.online|vmeas\.cloud|vidmoly|srcAg|srcIp|asn=)/i.test(
+              /(okcdn\.ru|vkuser\.net|vkuservideo\.net|mycdn\.me|rtbcdn\.ru|rutube\.ru|vmget\.online|vmpx\.online|vmnow\.online|vmeas\.cloud|vidmoly|interkh\.com|[?&]hu=|[?&]fckz2=|srcAg|srcIp|asn=)/i.test(
                 resolvedSegUrl
               );
             if (resolvedSegUrl.startsWith('https://') && !requiresSignedProxy) {
@@ -2395,7 +2452,7 @@ export default async (req) => {
 
     // Pipe plain HTTP streams (Mixed Content) AND signed-IP/CORS-restricted CDNs (vkuser.net / okcdn.ru / vmpx.online); other HTTPS streams use 302 redirect.
     const mustPipeSignedHttps =
-      /(okcdn\.ru|vkuser\.net|vkuservideo\.net|mycdn\.me|vmget\.online|vmpx\.online|vmnow\.online|vmeas\.cloud|vidmoly|srcAg=|srcIp=|asn=)/i.test(
+      /(okcdn\.ru|vkuser\.net|vkuservideo\.net|mycdn\.me|vmget\.online|vmpx\.online|vmnow\.online|vmeas\.cloud|vidmoly|interkh\.com|[?&]hu=|[?&]fckz2=|srcAg=|srcIp=|asn=)/i.test(
         finalUrl
       );
     const upLen = upstreamRes.headers.get('content-length');

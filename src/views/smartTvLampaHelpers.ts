@@ -13,6 +13,7 @@ import {
   resolveOriginalCardPosterPreference,
   pickKinopoiskCardFields,
   mergeRussianSeriesEpisodes,
+  isPhantomKinopoiskSeason,
   isEnglishMetahubImageUrl,
   type SeriesContinueTarget,
   type ParsedMkvChaptersSkip,
@@ -29,6 +30,7 @@ export {
   resolveOriginalCardPosterPreference,
   pickKinopoiskCardFields,
   mergeRussianSeriesEpisodes,
+  isPhantomKinopoiskSeason,
   isEnglishMetahubImageUrl,
   type SeriesContinueTarget,
   type SeriesEpisodeMetaLike,
@@ -206,7 +208,7 @@ export interface SeriesEpisodeStats {
 
 const SERIES_EP_STATS_MEM_CACHE = new Map<string, SeriesEpisodeStats>();
 const SERIES_EP_STATS_INFLIGHT = new Map<string, Promise<SeriesEpisodeStats | null>>();
-const SERIES_EP_STATS_STORAGE_KEY = 'aether_series_ep_stats_v1';
+const SERIES_EP_STATS_STORAGE_KEY = 'aether_series_ep_stats_v2';
 const SERIES_EP_STATS_TTL_MS = 6 * 60 * 60 * 1000;
 let seriesEpStatsHydrated = false;
 
@@ -275,6 +277,22 @@ function storeSeriesEpStatsCache(
   }
 }
 
+export function cacheSeriesEpisodeStats(
+  itemOrKeys: CinemetaItem | string[],
+  stats: SeriesEpisodeStats
+): void {
+  if (!stats || stats.episodesCount <= 0) return;
+  const keys = Array.isArray(itemOrKeys)
+    ? itemOrKeys.filter(Boolean)
+    : [
+        itemOrKeys.id,
+        itemOrKeys.imdbId || '',
+        itemOrKeys.kpId ? `kp_${itemOrKeys.kpId}` : '',
+      ].filter(Boolean);
+  if (keys.length === 0) return;
+  storeSeriesEpStatsCache(keys, stats);
+}
+
 export function getCachedSeriesEpisodeStats(
   itemOrId?: CinemetaItem | string | null
 ): SeriesEpisodeStats | null {
@@ -333,12 +351,28 @@ export function getCachedSeriesEpisodeStats(
 
 export async function resolveSeriesEpisodeStats(
   item: CinemetaItem,
-  options?: { allowHeavyBackendScrape?: boolean }
+  options?: {
+    allowHeavyBackendScrape?: boolean;
+    knownEpisodesCount?: number;
+    knownSeasonsCount?: number;
+  }
 ): Promise<SeriesEpisodeStats | null> {
   hydrateSeriesEpStatsCache();
   if (!item || item.type !== 'series' || !item.id) return null;
+  const isRuTvShow = isRussianTvShowItem(item);
+  const floorKnownEps = Math.max(
+    0,
+    Math.floor(Number(options?.knownEpisodesCount || 0)),
+    isRuTvShow ? Math.floor(Number(item.episodesCount || 0)) : 0
+  );
   const cached = SERIES_EP_STATS_MEM_CACHE.get(item.id);
-  if (cached && cached.episodesCount > 0) return cached;
+  if (
+    cached &&
+    cached.episodesCount > 0 &&
+    !(isRuTvShow && cached.seasonsCount <= 1 && floorKnownEps > cached.episodesCount)
+  ) {
+    return cached;
+  }
 
   const inflight = SERIES_EP_STATS_INFLIGHT.get(item.id);
   if (inflight) return inflight;
@@ -470,7 +504,7 @@ export async function resolveSeriesEpisodeStats(
                       }
                     : {}),
               });
-              if (!rawKp && !isRussianVodItem(item) && bestStats) {
+              if (!isRussianVodItem(item) && bestStats) {
                 storeSeriesEpStatsCache(
                   targetImdb !== item.id ? [item.id, targetImdb] : [item.id],
                   bestStats
@@ -482,8 +516,13 @@ export async function resolveSeriesEpisodeStats(
         }
       }
 
-      // 3. Kinopoisk /seasons endpoint + /api/vod-stream multi-season catalog for Russian series/shows
-      if (rawKp) {
+      // 3. Kinopoisk /seasons endpoint STRICTLY for Russian-origin series/shows (NEVER for foreign content!)
+      if (rawKp && isRussianVodItem(item)) {
+        const kpCtrl = new AbortController();
+        const kpTimer =
+          typeof globalThis !== 'undefined'
+            ? globalThis.setTimeout(() => kpCtrl.abort(), 6000)
+            : null;
         const kpRes = await fetch(
           `https://kinopoiskapiunofficial.tech/api/v2.2/films/${encodeURIComponent(
             rawKp
@@ -492,8 +531,13 @@ export async function resolveSeriesEpisodeStats(
             headers: {
               'X-API-KEY': '8c8e1a50-6322-4135-8875-5d40a5420d86',
             },
+            signal: kpCtrl.signal,
           }
-        ).catch(() => null);
+        )
+          .catch(() => null)
+          .finally(() => {
+            if (kpTimer !== null) globalThis.clearTimeout(kpTimer);
+          });
         if (kpRes?.ok) {
           const kpSeasons = await kpRes.json().catch(() => null);
           if (Array.isArray(kpSeasons?.items) && kpSeasons.items.length > 0) {
@@ -504,6 +548,7 @@ export async function resolveSeriesEpisodeStats(
             for (const sObj of kpSeasons.items) {
               const sNum = Number(sObj?.number) || 1;
               const epArr = Array.isArray(sObj?.episodes) ? sObj.episodes : [];
+              if (isPhantomKinopoiskSeason(epArr)) continue;
               const epLen = epArr.length;
               if (sNum > 0 && epLen > 0) {
                 episodesBySeason[sNum] = epLen;
@@ -536,6 +581,7 @@ export async function resolveSeriesEpisodeStats(
                 parsedTitleRange.releasedCount < parsedTitleRange.totalPlanned
                   ? parsedTitleRange
                   : null;
+              const isOngoingRuShow = isRussianTvShowItem(item);
               considerStats({
                 seasonsCount: Math.max(
                   1,
@@ -559,7 +605,7 @@ export async function resolveSeriesEpisodeStats(
                         releasedEpisodesCount: latestAired,
                         plannedEpisodesCount: latestPlanned,
                       }
-                    : seasonNums.length === 1 && latestPlanned > 0
+                    : seasonNums.length === 1 && latestPlanned > 0 && !isOngoingRuShow
                       ? {
                           releasedEpisodesCount: latestPlanned,
                           plannedEpisodesCount: latestPlanned,
@@ -571,7 +617,17 @@ export async function resolveSeriesEpisodeStats(
         }
       }
 
-      if (options?.allowHeavyBackendScrape && (rawKp || isRussianVodItem(item))) {
+      const isLocalOrigin =
+        typeof window !== 'undefined' &&
+        /^(localhost|127\.0\.0\.1|192\.168\.|10\.|172\.(1[6-9]|2\d|3[01])\.)/.test(
+          window.location.hostname
+        );
+      const shouldQueryDirectVkShow = isRuTvShow && isLocalOrigin;
+
+      if (
+        (options?.allowHeavyBackendScrape || shouldQueryDirectVkShow) &&
+        (rawKp || isRussianVodItem(item))
+      ) {
         const qs = new URLSearchParams({
           type: 'series',
           season: '1',
@@ -609,11 +665,32 @@ export async function resolveSeriesEpisodeStats(
         }
       }
 
+      // Never downgrade an ongoing single-season VK/Russian TV show (e.g. Кстати 126+ eps) to stale Kinopoisk cap (e.g. 85 din 85)
+      const currentBest = bestStats as SeriesEpisodeStats | null;
+      if (isRuTvShow && floorKnownEps > 0) {
+        if (
+          !currentBest ||
+          (currentBest.seasonsCount <= 1 && currentBest.episodesCount < floorKnownEps)
+        ) {
+          bestStats = {
+            seasonsCount: 1,
+            episodesCount: floorKnownEps,
+            episodesBySeason: { 1: floorKnownEps },
+          };
+        }
+      }
+
       if (bestStats) {
-        storeSeriesEpStatsCache(
-          targetImdb && targetImdb !== item.id ? [item.id, targetImdb] : [item.id],
-          bestStats
+        const cacheKeys = Array.from(
+          new Set(
+            [
+              item.id,
+              targetImdb && targetImdb !== item.id ? targetImdb : '',
+              rawKp ? `kp_${rawKp}` : '',
+            ].filter(Boolean)
+          )
         );
+        storeSeriesEpStatsCache(cacheKeys, bestStats);
         return bestStats;
       }
     } catch {
@@ -967,6 +1044,9 @@ export function resolveSafeVodPosterUrl(
   item?: Partial<CinemetaItem> | null
 ): string {
   if (!item) return buildFallbackVodPosterDataUri('');
+  if (typeof item.poster === 'string' && item.poster.startsWith('data:image/')) {
+    return item.poster;
+  }
   const isExactZvyozdy = isExactZvyozdyShowItem(item);
   const isRussian = isRussianVodItem(item) || isRussianTvShowItem(item);
   const preferred = resolveOriginalCardPosterPreference({
@@ -1122,6 +1202,7 @@ export async function fetchRussianOriginalMetadata(params: {
     for (const sItem of kpSeasons.items) {
       const sNum = Number(sItem?.number || 0);
       if (sNum <= 0 || !Array.isArray(sItem?.episodes)) continue;
+      if (isPhantomKinopoiskSeason(sItem.episodes)) continue;
       seasonNumsToFetch.add(sNum);
       for (const epItem of sItem.episodes) {
         const epNum = Number(epItem?.episodeNumber || 0);
@@ -1267,18 +1348,20 @@ const externalVodPosterFallbackCache = new Map<string, Promise<string | null>>()
 
 async function resolveExternalVodPosterFallback(
   imdbId: string,
-  mediaType?: string
+  mediaType?: string,
+  preferRussian?: boolean
 ): Promise<string | null> {
   const cleanImdb = imdbId.split(':')[0].trim();
   if (!/^tt\d+$/.test(cleanImdb)) return null;
-  const cacheKey = `${mediaType === 'series' ? 'series' : 'movie'}:${cleanImdb}`;
+  const cacheKey = `${mediaType === 'series' ? 'series' : 'movie'}:${cleanImdb}:${preferRussian ? 'ru' : 'en'}`;
   const cached = externalVodPosterFallbackCache.get(cacheKey);
   if (cached) return cached;
 
   const task = (async (): Promise<string | null> => {
     try {
+      const langParam = preferRussian ? '&language=ru-RU' : '';
       const tmdbRes = await fetch(
-        `https://api.themoviedb.org/3/find/${encodeURIComponent(cleanImdb)}?api_key=${TMDB_RU_API_KEY}&external_source=imdb_id`
+        `https://api.themoviedb.org/3/find/${encodeURIComponent(cleanImdb)}?api_key=${TMDB_RU_API_KEY}&external_source=imdb_id${langParam}`
       );
       if (tmdbRes.ok) {
         const td = await tmdbRes.json();
@@ -1398,7 +1481,8 @@ export function handleVodPosterImgError(
   if (cleanImdb && !target.dataset.triedExternalPoster) {
     target.dataset.triedExternalPoster = '1';
     target.src = buildFallbackVodPosterDataUri(item?.name);
-    void resolveExternalVodPosterFallback(cleanImdb, item?.type).then((rescuedUrl) => {
+    const preferRu = Boolean(isRussianVodItem(item) || isRussianTvShowItem(item));
+    void resolveExternalVodPosterFallback(cleanImdb, item?.type, preferRu).then((rescuedUrl) => {
       if (!target.isConnected) return;
       target.dataset.vodFallbackDone = '1';
       if (rescuedUrl) {
@@ -1421,13 +1505,41 @@ export function handleVodPosterImgError(
 export function formatSeriesCardSubtitleText(
   item: CinemetaItem,
   stats: SeriesEpisodeStats | null | undefined,
-  tr: (ro: string, en: string, ru: string) => string
+  tr: (ro: string, en: string, ru: string) => string,
+  progressHint?: {
+    episode?: number;
+    totalEpisodesInSeason?: number;
+    season?: number;
+    totalSeasons?: number;
+  } | null
 ): string {
   const yearStr = item.releaseInfo || item.year || '2026';
   if (item.type !== 'series') {
     return `${yearStr} • ${tr('Film', 'Movie', 'Фильм')}`;
   }
-  const eff = stats || getCachedSeriesEpisodeStats(item);
+  const rawEff = stats || getCachedSeriesEpisodeStats(item);
+  const hintEps = Math.max(
+    0,
+    Number(progressHint?.totalEpisodesInSeason || 0),
+    Number(progressHint?.episode || 0),
+    isRussianTvShowItem(item) ? Number(item.episodesCount || 0) : 0
+  );
+  const eff =
+    rawEff && rawEff.episodesCount > 0
+      ? rawEff.seasonsCount <= 1 && hintEps > rawEff.episodesCount
+        ? {
+            seasonsCount: 1,
+            episodesCount: hintEps,
+            episodesBySeason: { 1: hintEps },
+          }
+        : rawEff
+      : hintEps > 0
+        ? {
+            seasonsCount: 1,
+            episodesCount: hintEps,
+            episodesBySeason: { 1: hintEps },
+          }
+        : null;
   if (!eff || eff.episodesCount <= 0) {
     return `${yearStr} • ${tr('Serial', 'TV Series', 'Сериал')}`;
   }

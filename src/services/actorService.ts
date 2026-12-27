@@ -264,6 +264,7 @@ export async function fetchCastForVodItem(params: {
   fallbackCast?: string[];
   fallbackDirectors?: string[];
   lang?: 'ro' | 'en' | 'ru';
+  isRussianContent?: boolean;
 }): Promise<CastMemberCard[]> {
   const {
     imdbId = '',
@@ -271,16 +272,18 @@ export async function fetchCastForVodItem(params: {
     fallbackCast = [],
     fallbackDirectors = [],
     lang = 'ro',
+    isRussianContent = false,
   } = params;
 
-  const cacheKey = `${lang}:${imdbId}:${kpId}:${fallbackCast.slice(0, 5).join(',')}`;
+  const allowKinopoisk = Boolean(isRussianContent || (!imdbId && kpId));
+  const cacheKey = `${lang}:${allowKinopoisk ? 'kp' : 'cm'}:${imdbId}:${allowKinopoisk ? kpId : ''}:${fallbackCast.slice(0, 5).join(',')}`;
   const cached = castListCache.get(cacheKey);
   if (cached && cached.length > 0) {
     return cached;
   }
 
-  let effectiveKpId = kpId.replace(/^kp_/, '').trim();
-  if (!effectiveKpId && imdbId.startsWith('tt')) {
+  let effectiveKpId = allowKinopoisk ? kpId.replace(/^kp_/, '').trim() : '';
+  if (allowKinopoisk && !effectiveKpId && imdbId.startsWith('tt')) {
     effectiveKpId = await resolveKinopoiskFilmIdByImdb(imdbId);
   }
 
@@ -947,6 +950,7 @@ export async function fetchRelatedVodSuggestions(params: {
   director?: string[];
   cast?: string[];
   lang?: 'ro' | 'en' | 'ru';
+  isRussianContent?: boolean;
 }): Promise<RelatedVodSuggestionItem[]> {
   const {
     id,
@@ -958,23 +962,25 @@ export async function fetchRelatedVodSuggestions(params: {
     director = [],
     cast = [],
     lang = 'ro',
+    isRussianContent = false,
   } = params;
 
-  const cacheKey = `v3:${lang}:${type}:${id}:${kpId}:${nameOriginal || name}`;
+  const currentImdb = id.startsWith('tt') ? id : '';
+  const allowKinopoisk = Boolean(isRussianContent || (!currentImdb && (kpId || id.startsWith('kp_'))));
+  const cacheKey = `v4:${lang}:${allowKinopoisk ? 'kp' : 'cm'}:${type}:${id}:${allowKinopoisk ? kpId : ''}:${nameOriginal || name}`;
   const cached = relatedSuggestionsCache.get(cacheKey);
   if (cached && cached.length > 0) {
     return cached;
   }
 
-  const currentImdb = id.startsWith('tt') ? id : '';
   const currentNormTitle = normalizeTitleKey(nameOriginal || name);
   const currentNormAlt = normalizeTitleKey(name);
 
-  let effectiveKpId = kpId.replace(/^kp_/, '').trim();
-  if (!effectiveKpId && id.startsWith('kp_')) {
+  let effectiveKpId = allowKinopoisk ? kpId.replace(/^kp_/, '').trim() : '';
+  if (allowKinopoisk && !effectiveKpId && id.startsWith('kp_')) {
     effectiveKpId = id.replace(/^kp_/, '').trim();
   }
-  if (!effectiveKpId && currentImdb) {
+  if (allowKinopoisk && !effectiveKpId && currentImdb) {
     effectiveKpId = await resolveKinopoiskFilmIdByImdb(currentImdb);
   }
 

@@ -13,6 +13,7 @@ import {
   resolveVodArrowKeyBehavior,
   resolveSeriesEpisodeDurationHintSec,
   shouldShowVodTopBar,
+  shouldShowVodIframeFallbackBottomBar,
   formatRemoteVodEpisodeLabel,
   resolveRemoteAvailableSeasons,
   resolveRemoteSeriesSortDesc,
@@ -34,6 +35,10 @@ import {
   resolveOriginalCardPosterPreference,
   pickKinopoiskCardFields,
   mergeRussianSeriesEpisodes,
+  hasMeaningfulWatchProgress,
+  isPhantomKinopoiskSeason,
+  buildEpisodePageChunks,
+  findEpisodeChunkIndex,
   evaluateMidPlaybackRebufferStorm,
   TV_OSD_PAGE_SIZE,
   computeTvOsdPageJump,
@@ -1747,4 +1752,217 @@ test('shouldArmCreditsAutoNext arms immediately on exact credits marker and in f
 
   // Movies never auto-jump
   assert.equal(shouldArmCreditsAutoNext({ ...base, mediaType: 'movie' }), false);
+});
+
+test('hasMeaningfulWatchProgress excludes 0-5s ghost clicks while keeping real playback & watched items', () => {
+  // Accidental 0-5s click ghosts (no progress bar on poster) -> EXCLUDED from Continue Watching
+  assert.equal(hasMeaningfulWatchProgress({ currentTime: 0, duration: 5820, isWatched: false }), false);
+  assert.equal(hasMeaningfulWatchProgress({ currentTime: 4, duration: 7239 }), false);
+  assert.equal(hasMeaningfulWatchProgress({ currentTime: 5, duration: 7448, episodeProgressMap: { S1E1: { currentTime: 5, duration: 7448 } } }), false);
+
+  // Real playback (> 5s) -> INCLUDED
+  assert.equal(hasMeaningfulWatchProgress({ currentTime: 184, duration: 3512 }), true);
+  // Series with currentTime=0 at top-level but real progress on S1E1 -> INCLUDED
+  assert.equal(
+    hasMeaningfulWatchProgress({
+      currentTime: 0,
+      duration: 2993,
+      episodeProgressMap: { S1E1: { currentTime: 275, duration: 2993 } },
+    }),
+    true
+  );
+  // Explicitly marked watched -> INCLUDED (for History "Văzute ✓" and delete)
+  assert.equal(hasMeaningfulWatchProgress({ currentTime: 0, isWatched: true }), true);
+});
+
+test('isPhantomKinopoiskSeason & mergeRussianSeriesEpisodes block The Gentlemen phantom Season 3', () => {
+  const gentlemenKpS3 = [
+    { episodeNumber: 1, releaseDate: '2026-09-03', nameRu: null, nameEn: 'Episode #3.1' },
+    { episodeNumber: 2, releaseDate: null, nameRu: null, nameEn: 'Episode #3.2' },
+    { episodeNumber: 3, releaseDate: null, nameRu: null, nameEn: 'Episode #3.3' },
+    { episodeNumber: 4, releaseDate: null, nameRu: null, nameEn: 'Episode #3.4' },
+    { episodeNumber: 5, releaseDate: null, nameRu: null, nameEn: 'Episode #3.5' },
+    { episodeNumber: 6, releaseDate: null, nameRu: null, nameEn: 'Episode #3.6' },
+    { episodeNumber: 7, releaseDate: null, nameRu: null, nameEn: 'Episode #3.7' },
+    { episodeNumber: 8, releaseDate: null, nameRu: null, nameEn: 'Episode #3.8' },
+  ];
+  const gentlemenKpS2 = [
+    { episodeNumber: 1, releaseDate: '2026-09-03', nameRu: null, nameEn: 'Episode #2.1' },
+    { episodeNumber: 2, releaseDate: '2026-09-03', nameRu: null, nameEn: 'Episode #2.2' },
+  ];
+  assert.equal(isPhantomKinopoiskSeason(gentlemenKpS3), true);
+  assert.equal(isPhantomKinopoiskSeason(gentlemenKpS2), false);
+
+  // Even if Kinopoisk returns a valid-looking extra season for a foreign show, allowNewSeasons=false keeps Cinemeta authoritative!
+  const mergedForeign = mergeRussianSeriesEpisodes({
+    existingEpisodes: [
+      { season: 1, episode: 1, name: 'Refined Aggression' },
+      { season: 2, episode: 1, name: 'The Road to Kingdom' },
+    ],
+    russianEpisodes: [
+      { season: 2, episode: 1, name: 'Дорога в королевство' },
+      { season: 3, episode: 1, name: 'Episode #3.1' },
+    ],
+    preferRussianText: false,
+    allowNewSeasons: false,
+  });
+  assert.deepEqual(
+    mergedForeign.map((e) => `S${e.season}E${e.episode}`),
+    ['S1E1', 'S2E1']
+  );
+  assert.equal(mergedForeign[1].name, 'The Road to Kingdom');
+});
+
+test('resolveSeriesContinueTarget: authoritative 2 seasons beats stale totalSeasons=3 and marks The Gentlemen completed when S2E8 finale is watched', () => {
+  const s2WatchedMap = {
+    S2E1: { currentTime: 2700, duration: 2700, isWatched: true },
+    S2E2: { currentTime: 2700, duration: 2700, isWatched: true },
+    S2E3: { currentTime: 2700, duration: 2700, isWatched: true },
+    S2E4: { currentTime: 2700, duration: 2700, isWatched: true },
+    S2E5: { currentTime: 2700, duration: 2700, isWatched: true },
+    S2E6: { currentTime: 2700, duration: 2700, isWatched: true },
+    S2E7: { currentTime: 2700, duration: 2700, isWatched: true },
+    S2E8: { currentTime: 2700, duration: 2700, isWatched: true },
+  };
+
+  // Exact live QNAP state of The Gentlemen: stale totalSeasons=3, top-level reset to S1:E1 @ 0s, S2E1..S2E8 watched
+  const completed = resolveSeriesContinueTarget({
+    season: 1,
+    episode: 1,
+    currentTime: 0,
+    duration: 2700,
+    totalSeasons: 3,
+    totalEpisodesInSeason: 8,
+    seasonsCount: 2,
+    episodesBySeason: { 1: 8, 2: 8 },
+    episodeProgressMap: s2WatchedMap,
+    isWatched: false,
+  });
+  assert.equal(completed.allCompleted, true);
+  assert.equal(completed.isNextUp, false);
+
+  // Finishing S2E8 directly with stale totalSeasons=3 and authoritative seasonsCount=2 -> completed, NEVER advances to phantom S3E1
+  const finishedS2E8 = resolveSeriesContinueTarget({
+    season: 2,
+    episode: 8,
+    currentTime: 2700,
+    duration: 2700,
+    totalSeasons: 3,
+    totalEpisodesInSeason: 8,
+    seasonsCount: 2,
+    episodesBySeason: { 1: 8, 2: 8 },
+    episodeProgressMap: s2WatchedMap,
+    isWatched: false,
+  });
+  assert.equal(finishedS2E8.allCompleted, true);
+  assert.equal(finishedS2E8.advancedToNext, false);
+
+  // If user actively starts rewatching S1E1 (> 5s), it stays active in Continue Watching
+  const rewatchingS1E1 = resolveSeriesContinueTarget({
+    season: 1,
+    episode: 1,
+    currentTime: 95,
+    duration: 2700,
+    totalSeasons: 2,
+    seasonsCount: 2,
+    episodesBySeason: { 1: 8, 2: 8 },
+    episodeProgressMap: { ...s2WatchedMap, S1E1: { currentTime: 95, duration: 2700 } },
+    isWatched: false,
+  });
+  assert.equal(rewatchingS1E1.allCompleted, false);
+  assert.equal(rewatchingS1E1.season, 1);
+  assert.equal(rewatchingS1E1.episode, 1);
+
+  // If real Season 3 airs later (authoritative seasonsCount=3), it is NOT completed
+  const futureS3 = resolveSeriesContinueTarget({
+    season: 2,
+    episode: 8,
+    currentTime: 2700,
+    duration: 2700,
+    totalSeasons: 2,
+    seasonsCount: 3,
+    episodesBySeason: { 1: 8, 2: 8, 3: 8 },
+    episodeProgressMap: s2WatchedMap,
+    isWatched: false,
+  });
+  assert.equal(futureS3.allCompleted, false);
+  assert.equal(futureS3.season, 3);
+  assert.equal(futureS3.episode, 1);
+});
+
+test('buildEpisodePageChunks paginates 126+ episode shows (Кстати) into <=24-card chunks while leaving normal seasons unpaginated', () => {
+  const normalSeason = Array.from({ length: 8 }, (_, i) => ({ episode: i + 1 }));
+  const normalChunks = buildEpisodePageChunks(normalSeason, 24, 30);
+  assert.equal(normalChunks.length, 1);
+  assert.equal(normalChunks[0].episodes.length, 8);
+
+  // Кстати: 126 episodes (1..127 excluding #60), sorted descending (127 -> 1)
+  const kstatiDesc = Array.from({ length: 127 }, (_, i) => ({ episode: 127 - i })).filter(
+    (e) => e.episode !== 60
+  );
+  const chunks = buildEpisodePageChunks(kstatiDesc, 24, 30);
+  assert.equal(chunks.length, 6);
+  assert.equal(chunks[0].label, '127–104');
+  assert.equal(chunks[0].episodes.length, 24);
+  assert.equal(chunks[5].episodes.length, 6);
+  // Active episode S1:E125 auto-selects chunk 0 (127-104)
+  assert.equal(findEpisodeChunkIndex(chunks, 125), 0);
+  // Episode 25 auto-selects chunk 4
+  assert.equal(findEpisodeChunkIndex(chunks, 25), 4);
+});
+
+test('Offline / Airplane Mode playback NEVER mounts the duplicate iframe-fallback bottom OSD and hides top bar cleanly', () => {
+  // Exact Airplane Mode state: matchedOfflineVodItem is ready, online streams are false/idle
+  const offlineBase = {
+    hasOfflineItemReady: true,
+    isYouTubeItem: false,
+    ytUseEmbedFallback: false,
+    activeServer: 'kinogram_hls',
+    hasFileListStreamReady: false,
+    hasDirectStreamReady: false,
+    isFileListStreamLoading: false,
+    isDirectStreamLoading: false,
+  };
+
+  // Fallback bottom OSD MUST NOT render on top of VodNativeHlsPlayer's real OSD!
+  assert.equal(shouldShowVodIframeFallbackBottomBar(offlineBase), false);
+  assert.equal(
+    shouldShowVodIframeFallbackBottomBar({ ...offlineBase, activeServer: 'filelist_torrent' }),
+    false
+  );
+  // Error state on native servers also never renders the legacy iframe fallback OSD
+  assert.equal(
+    shouldShowVodIframeFallbackBottomBar({ ...offlineBase, hasOfflineItemReady: false }),
+    false
+  );
+  // Only actual YouTube embed fallback renders it
+  assert.equal(
+    shouldShowVodIframeFallbackBottomBar({
+      ...offlineBase,
+      hasOfflineItemReady: false,
+      isYouTubeItem: true,
+      ytUseEmbedFallback: true,
+    }),
+    true
+  );
+
+  // Top bar hides cleanly during offline playback when OSD is hidden, and shows when OSD wakes
+  assert.equal(
+    shouldShowVodTopBar({
+      ...offlineBase,
+      isVodOsdVisible: false,
+      isEpisodesDrawerOpen: false,
+      isInfoSheetOpen: false,
+    }),
+    false
+  );
+  assert.equal(
+    shouldShowVodTopBar({
+      ...offlineBase,
+      isVodOsdVisible: true,
+      isEpisodesDrawerOpen: false,
+      isInfoSheetOpen: false,
+    }),
+    true
+  );
 });

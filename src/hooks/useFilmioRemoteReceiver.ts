@@ -316,6 +316,8 @@ export function useFilmioRemoteReceiver(input: FilmioRemoteReceiverInput): void 
       case 'select_subtitle':
       case 'sub_font_delta':
       case 'sub_offset_delta':
+      case 'sub_offset_reset':
+      case 'sub_snap_now':
       case 'select_audio':
       case 'cycle_fit': {
         if (cur.isPlayingVod) {

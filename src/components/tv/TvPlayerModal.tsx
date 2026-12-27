@@ -71,6 +71,7 @@ import {
   isMobilePhoneDevice,
   type VideoFitMode,
 } from '../../utils/mediaSessionManager';
+import { shouldPreferNativeLiveHls } from '../../utils/platformCapabilities';
 import {
   resolveAudioTrackIndexByPreference,
   inferAudioPrefFromTrackName,
@@ -99,6 +100,12 @@ const IEDEM_AAC_COMPATIBLE_CHANNEL_ID_MAP: Record<string, string> = {
   '2006': '5031',
   // Известия (orig MP2 -> HD AAC 18039)
   '9216': '18039',
+  // РБК (dead 404 FHD 2404 / MPEG-2+MP2 orig 9213 -> HD 1080p H.264+AAC 16075)
+  '2404': '16075',
+  '9213': '16075',
+  // Кухня (dead 404 HD 15132 / MP2 orig 9270 -> H.264+AAC 152)
+  '15132': '152',
+  '9270': '152',
   // ТНТ (FHD/orig MP2/AC3 -> HD 50 AAC 10024)
   '2417': '10024',
   '7251': '10024',
@@ -122,6 +129,30 @@ const IEDEM_AAC_COMPATIBLE_CHANNEL_ID_MAP: Record<string, string> = {
   '9128': '7250',
   '9044': '904',
 };
+
+// Map iEdem live HD channel IDs that have tvg-rec="0" (HTTP 404 on archive) to their verified
+// iEdem H.264 + AAC sibling IDs with 3-7 days of working /arch/ catchup.
+const IEDEM_ARCHIVE_CHANNEL_ID_MAP: Record<string, string> = {
+  '10024': '237', // ТНТ HD 50 (no archive) -> ТНТ HD (7-day archive, H.264+AAC)
+  '2417': '237',
+  '7251': '237',
+  '18039': '2008', // Известия HD (no archive) -> Известия (7-day archive, H.264+AAC)
+  '9216': '2008',
+  '16075': '106', // РБК HD (no archive) -> РБК (7-day archive, H.264+AAC)
+  '2404': '106',
+  '9213': '106',
+  '7250': '516', // Кинохит HD (no archive) -> Кинохит (7-day archive, H.264+AAC)
+  '9128': '516',
+  '19452': '2456', // Pro TV Chisinau HD MD (no archive) -> Pro TV Chisinau MD (3-day archive, H.264+AAC)
+  '7055': '6997', // Pro TV RO archive: 6997 has full 3-day archive even past 24h
+};
+
+function resolveArchiveBaseUrl(rawUrl: string): string {
+  const m = rawUrl.match(/^(https?:\/\/[^/]+\/iptv\/[^/]+\/)(\d+)(\/index\.m3u8.*)$/i);
+  if (!m) return rawUrl;
+  const archiveCid = IEDEM_ARCHIVE_CHANNEL_ID_MAP[m[2]];
+  return archiveCid ? `${m[1]}${archiveCid}${m[3]}` : rawUrl;
+}
 
 function resolveWorkingStreamUrl(
   rawUrl: string,
@@ -487,7 +518,18 @@ export const TvPlayerModal: React.FC<TvPlayerModalProps> = ({
   useEffect(() => {
     setArchiveSeekOffsetSec(0);
     setArchiveVideoTimeSec(0);
-  }, [activeArchiveProg?.start, activeArchiveProg?.stop, currentTvChannel?.id]);
+    window.dispatchEvent(
+      new CustomEvent('aether:tv-archive-changed', {
+        detail: activeArchiveProg
+          ? {
+              title: activeArchiveProg.title,
+              start: activeArchiveProg.start,
+              stop: activeArchiveProg.stop,
+            }
+          : null,
+      })
+    );
+  }, [activeArchiveProg?.start, activeArchiveProg?.stop, activeArchiveProg?.title, currentTvChannel?.id]);
 
   const archiveTotalSec = activeArchiveProg
     ? Math.max(
@@ -567,18 +609,35 @@ export const TvPlayerModal: React.FC<TvPlayerModalProps> = ({
     }
     const effectiveStartMs =
       activeArchiveProg.start + archiveSeekOffsetSec * 1000;
-    const catchupUrls: string[] = [];
+    const archiveBaseOrder: string[] = [];
     for (const baseUrl of baseCandidates) {
+      const archMapped = resolveArchiveBaseUrl(baseUrl);
+      if (archMapped && !archiveBaseOrder.includes(archMapped)) {
+        archiveBaseOrder.push(archMapped);
+      }
+      if (baseUrl && !archiveBaseOrder.includes(baseUrl)) {
+        archiveBaseOrder.push(baseUrl);
+      }
+    }
+    const catchupUrls: string[] = [];
+    for (const baseUrl of archiveBaseOrder) {
       const generated = buildCatchupStreamCandidates(
         baseUrl,
         effectiveStartMs,
         activeArchiveProg.stop,
-        currentTvChannel.catchupSource
+        currentTvChannel.catchupSource,
+        false
       );
       for (const u of generated) {
         if (!catchupUrls.includes(u)) {
           catchupUrls.push(u);
         }
+      }
+    }
+    // Live fallback strictly AFTER all archive-capable sibling candidates are exhausted
+    for (const baseUrl of baseCandidates) {
+      if (baseUrl && !catchupUrls.includes(baseUrl)) {
+        catchupUrls.push(baseUrl);
       }
     }
     return catchupUrls;
@@ -833,6 +892,7 @@ export const TvPlayerModal: React.FC<TvPlayerModalProps> = ({
     const unlockAudio = () => {
       const v = videoRef.current;
       if (v) {
+        if (v.dataset.syncLocalMuted === '1') return;
         v.muted = false;
         if (v.volume === 0) v.volume = 1;
       }
@@ -1207,10 +1267,13 @@ export const TvPlayerModal: React.FC<TvPlayerModalProps> = ({
       candidateStreams[streamIndex] ||
       candidateStreams[0] ||
       currentTvChannel.url;
-    const directUrl = resolveWorkingStreamUrl(
-      activeRawUrl,
-      streamIndex === 0 ? currentTvChannel : null
-    );
+    // Archive candidate URLs already applied IEDEM_ARCHIVE_CHANNEL_ID_MAP; never re-map them back to live-only IDs
+    const directUrl = activeArchiveProg
+      ? activeRawUrl
+      : resolveWorkingStreamUrl(
+          activeRawUrl,
+          streamIndex === 0 ? currentTvChannel : null
+        );
     const proxiedUrl = buildProxyStreamUrl(
       directUrl,
       currentTvChannel.httpReferrer,
@@ -1252,30 +1315,112 @@ export const TvPlayerModal: React.FC<TvPlayerModalProps> = ({
       typeof CSS !== 'undefined' &&
       typeof CSS.supports === 'function' &&
       CSS.supports('-webkit-touch-callout', 'none');
-    const isIosMobile =
-      typeof navigator !== 'undefined' &&
-      isRealIosWebKit &&
-      (/iPhone|iPad|iPod/i.test(navigator.userAgent) ||
-        (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1));
     const isHardwareSmartTv = isSmartTvDevice();
     const canVideoPlayNativeHls = Boolean(
       video.canPlayType('application/vnd.apple.mpegurl') ||
       video.canPlayType('audio/mpegurl')
     );
+    const preferNativeAppleHls = shouldPreferNativeLiveHls({
+      userAgent: typeof navigator !== 'undefined' ? navigator.userAgent : '',
+      platform: typeof navigator !== 'undefined' ? navigator.platform : '',
+      maxTouchPoints:
+        typeof navigator !== 'undefined' ? navigator.maxTouchPoints : 0,
+      isRealIosWebKit,
+      canPlayNativeHls: canVideoPlayNativeHls,
+    });
+    const isAppleWebKit = isRealIosWebKit || preferNativeAppleHls;
     const canTryDirectHttp =
       typeof window === 'undefined' ||
       window.location.protocol !== 'https:' ||
       directUrl.startsWith('https://');
     let switchedToNativeHls = false;
+    let triedHlsJsFallback = false;
 
-    const switchToNativeVideoHls = (targetUrl: string) => {
+    const resetVideoElementForNative = () => {
+      try {
+        video.disableRemotePlayback = false;
+        const staleSources = video.querySelectorAll('source');
+        staleSources.forEach((s) => s.remove());
+      } catch {
+        // ignore
+      }
+    };
+
+    const switchToNativeVideoHls = (
+      targetUrl: string,
+      onExhaustedFallback?: () => void
+    ) => {
       if (cancelled || switchedToNativeHls) return;
       switchedToNativeHls = true;
       cleanupHls();
-      let triedDirectNative = false;
-      video.src = targetUrl;
+      resetVideoElementForNative();
+
+      let activeNativeUrl = targetUrl;
+      let triedCloudNative = targetUrl === cloudFallbackProxiedUrl;
+      let triedDirectNative = targetUrl === directUrl;
+      let nativeLastTime = -1;
+      let nativeFrozenCycles = 0;
+
+      const advanceNativeFallback = () => {
+        if (cancelled) return;
+        clearWatchdog();
+        if (!triedCloudNative && activeNativeUrl !== cloudFallbackProxiedUrl) {
+          triedCloudNative = true;
+          attachNativeUrl(cloudFallbackProxiedUrl);
+          return;
+        }
+        if (!triedDirectNative && activeNativeUrl !== directUrl && canTryDirectHttp) {
+          triedDirectNative = true;
+          attachNativeUrl(directUrl);
+          return;
+        }
+        if (onExhaustedFallback && !triedHlsJsFallback && Hls.isSupported()) {
+          triedHlsJsFallback = true;
+          video.onerror = null;
+          video.onloadedmetadata = null;
+          if (stallWatchdogInterval !== null) {
+            window.clearInterval(stallWatchdogInterval);
+            stallWatchdogInterval = null;
+          }
+          video.removeAttribute('src');
+          video.load();
+          onExhaustedFallback();
+          return;
+        }
+        if (streamIndex + 1 < candidateStreams.length) {
+          setStreamIndex((prev) => prev + 1);
+          return;
+        }
+        setVideoStatus('error');
+      };
+
+      const attachNativeUrl = (nextUrl: string) => {
+        if (cancelled) return;
+        activeNativeUrl = nextUrl;
+        clearWatchdog();
+        video.src = nextUrl;
+        try {
+          video.load();
+        } catch {
+          // ignore
+        }
+        // If cross-origin bridge or upstream stalls before first frame, fail over to same-origin filmio.my cloud proxy
+        frameWatchdogTimer = window.setTimeout(() => {
+          if (cancelled) return;
+          if (
+            video.readyState < 2 &&
+            video.videoWidth === 0 &&
+            video.currentTime === 0
+          ) {
+            advanceNativeFallback();
+          }
+        }, 9000);
+        void safeAutoPlay();
+      };
+
       video.onloadedmetadata = () => {
         if (cancelled) return;
+        clearWatchdog();
         const vAny = video as unknown as {
           audioTracks?: ArrayLike<{
             id?: string;
@@ -1299,22 +1444,342 @@ export const TvPlayerModal: React.FC<TvPlayerModalProps> = ({
           setAudioTracks(aTracks);
           setActiveAudioTrack(activeIdx);
         }
+        if (video.paused && !userPausedTvRef.current) {
+          void safeAutoPlay();
+        }
       };
+
       video.onerror = () => {
+        advanceNativeFallback();
+      };
+
+      // Native live-stream freeze watchdog (recovers 1-2h upstream session rotations cleanly on Safari/iOS)
+      stallWatchdogInterval = window.setInterval(() => {
+        if (cancelled || userPausedTvRef.current || activeArchiveProg) return;
+        if (video.readyState >= 2 || video.currentTime > 0) {
+          clearWatchdog();
+          if (Math.abs(video.currentTime - nativeLastTime) > 0.05) {
+            nativeLastTime = video.currentTime;
+            nativeFrozenCycles = 0;
+            return;
+          }
+          nativeFrozenCycles += 1;
+          if (nativeFrozenCycles >= 5) {
+            nativeFrozenCycles = 0;
+            attachNativeUrl(activeNativeUrl);
+          }
+        }
+      }, 3500);
+
+      attachNativeUrl(targetUrl);
+    };
+
+    const startHlsJsPlayback = (
+      initialHlsUrl: string,
+      allowNativeFallback: boolean
+    ) => {
+      if (cancelled) return;
+      // Required by Apple WebKit if ManagedMediaSource is used
+      if ('ManagedMediaSource' in window && !('MediaSource' in window)) {
+        video.disableRemotePlayback = true;
+      }
+      let triedDirectFallback = false;
+      let triedCloudProxyFallback = initialHlsUrl === cloudFallbackProxiedUrl;
+      let networkRetryCount = 0;
+      let mediaRecoveryCount = 0;
+      let liveReconnectCount = 0;
+      let lastProgressTime = -1;
+      let healthyTicksSinceReset = 0;
+      let frozenCycles = 0;
+
+      const hls = new Hls({
+        enableWorker: !isHardwareSmartTv,
+        lowLatencyMode: false,
+        progressive: !isAppleWebKit,
+        preferManagedMediaSource: false,
+        startFragPrefetch: true,
+        liveSyncDurationCount: 1.5,
+        liveMaxLatencyDurationCount: 5,
+        maxLiveSyncPlaybackRate: 1.05,
+        backBufferLength: 10,
+        maxBufferLength: 20,
+        maxMaxBufferLength: 45,
+        maxBufferSize: 40 * 1000 * 1000,
+        maxBufferHole: 0.8,
+        highBufferWatchdogPeriod: 2,
+        nudgeOffset: 0.25,
+        nudgeMaxRetry: 10,
+        manifestLoadingTimeOut: 12000,
+        manifestLoadingMaxRetry: 4,
+        manifestLoadingRetryDelay: 400,
+        levelLoadingTimeOut: 12000,
+        levelLoadingMaxRetry: 4,
+        levelLoadingRetryDelay: 400,
+        fragLoadingTimeOut: 22000,
+        fragLoadingMaxRetry: 6,
+        fragLoadingRetryDelay: 400,
+      });
+      hlsRef.current = hls;
+
+      stallWatchdogInterval = window.setInterval(() => {
+        if (cancelled || userPausedTvRef.current || activeArchiveProg) return;
+        if (video.readyState >= 2 || video.currentTime > 0) {
+          if (Math.abs(video.currentTime - lastProgressTime) > 0.05) {
+            lastProgressTime = video.currentTime;
+            frozenCycles = 0;
+            healthyTicksSinceReset += 1;
+            // After ~35s of healthy continuous playback, reset retry budgets so 1-2h session rotations reconnect cleanly on the paid stream!
+            if (healthyTicksSinceReset >= 10) {
+              networkRetryCount = 0;
+              mediaRecoveryCount = 0;
+              liveReconnectCount = 0;
+            }
+            return;
+          }
+          healthyTicksSinceReset = 0;
+          frozenCycles += 1;
+          if (frozenCycles === 3) {
+            hlsRef.current?.startLoad();
+            if (video.buffered && video.buffered.length > 0) {
+              const bEnd = video.buffered.end(video.buffered.length - 1);
+              if (bEnd > video.currentTime + 1.2) {
+                try {
+                  video.currentTime = Math.max(
+                    video.currentTime + 0.4,
+                    bEnd - 2.5
+                  );
+                } catch {
+                  // ignore seek error on live buffer
+                }
+              }
+            }
+            if (video.paused) {
+              void safeAutoPlay();
+            }
+          } else if (frozenCycles >= 6) {
+            frozenCycles = 0;
+            const activeReloadUrl = triedCloudProxyFallback
+              ? cloudFallbackProxiedUrl
+              : proxiedUrl;
+            if (liveReconnectCount < 2) {
+              liveReconnectCount += 1;
+              hlsRef.current?.loadSource(activeReloadUrl);
+              hlsRef.current?.startLoad();
+            } else if (streamIndex + 1 < candidateStreams.length) {
+              cleanupHls();
+              setStreamIndex((prev) => prev + 1);
+            } else {
+              liveReconnectCount = 0;
+              hlsRef.current?.loadSource(activeReloadUrl);
+              hlsRef.current?.startLoad();
+            }
+          }
+        }
+      }, 3500);
+
+      let hasAppliedInitialProfileTracks = false;
+      const syncTracks = () => {
         if (cancelled) return;
-        if (!triedDirectNative && targetUrl !== directUrl && canTryDirectHttp) {
-          triedDirectNative = true;
-          video.src = directUrl;
+        const profilePrefs = getActiveProfileMediaPrefs();
+        const aTracks = (hls.audioTracks || []).map((trk, idx) => ({
+          id: idx,
+          name: trk.name || trk.lang || `Audio ${idx + 1}`,
+          lang: trk.lang,
+        }));
+        setAudioTracks(aTracks);
+        if (!hasAppliedInitialProfileTracks && aTracks.length > 1) {
+          const prefIdx = resolveAudioTrackIndexByPreference(
+            aTracks.map((t) => `${t.name} ${t.lang || ''}`),
+            profilePrefs.defaultAudioPref
+          );
+          if (prefIdx >= 0 && prefIdx < aTracks.length) {
+            hls.audioTrack = prefIdx;
+            setActiveAudioTrack(prefIdx);
+          } else if (hls.audioTrack >= 0) {
+            setActiveAudioTrack(hls.audioTrack);
+          }
+        } else if (hls.audioTrack >= 0) {
+          setActiveAudioTrack(hls.audioTrack);
+        }
+
+        const sTracks = (hls.subtitleTracks || []).map((trk, idx) => ({
+          id: idx,
+          name: trk.name || trk.lang || `Subtitrare ${idx + 1}`,
+          lang: trk.lang,
+        }));
+        setSubtitleTracks(sTracks);
+        if (!hasAppliedInitialProfileTracks && sTracks.length > 0) {
+          if (profilePrefs.defaultSubLang === 'off') {
+            hls.subtitleDisplay = false;
+            hls.subtitleTrack = -1;
+            setActiveSubtitleTrack(-1);
+          } else {
+            const targetLang = profilePrefs.defaultSubLang || 'ro';
+            const matchIdx = sTracks.findIndex((t) => {
+              const hay = `${t.name} ${t.lang || ''}`.toLowerCase();
+              if (targetLang === 'ro') return /ro|rum|ron|român/i.test(hay);
+              if (targetLang === 'ru') return /ru|rus|рус/i.test(hay);
+              if (targetLang === 'en') return /en|eng|english/i.test(hay);
+              return hay.includes(targetLang);
+            });
+            if (matchIdx >= 0) {
+              hls.subtitleDisplay = true;
+              hls.subtitleTrack = matchIdx;
+              setActiveSubtitleTrack(matchIdx);
+            } else {
+              setActiveSubtitleTrack(hls.subtitleTrack);
+            }
+          }
+        } else {
+          setActiveSubtitleTrack(hls.subtitleTrack);
+        }
+        if (aTracks.length > 0 || sTracks.length > 0) {
+          hasAppliedInitialProfileTracks = true;
+        }
+      };
+
+      // Start fetching .m3u8 immediately IN PARALLEL with attachMedia (overlaps MediaSource init
+      // with network fetch -> saves 150-300 ms on every LG Smart TV channel switch!).
+      hls.loadSource(initialHlsUrl);
+      hls.attachMedia(video);
+
+      let lastFragActivityMs = Date.now();
+      const markFragActivity = () => {
+        lastFragActivityMs = Date.now();
+      };
+      hls.on(Hls.Events.FRAG_LOADING, markFragActivity);
+      hls.on(Hls.Events.BUFFER_APPENDING, markFragActivity);
+      hls.on(Hls.Events.FRAG_LOADED, markFragActivity);
+
+      let triggeredFirstChunkPlay = false;
+      hls.on(Hls.Events.BUFFER_APPENDED, () => {
+        markFragActivity();
+        if (cancelled || triggeredFirstChunkPlay) return;
+        triggeredFirstChunkPlay = true;
+        if (video.paused && !userPausedTvRef.current) {
+          void safeAutoPlay();
+        }
+      });
+
+      hls.on(Hls.Events.FRAG_BUFFERED, () => {
+        markFragActivity();
+        clearWatchdog();
+      });
+
+      hls.on(Hls.Events.MANIFEST_PARSED, () => {
+        if (cancelled) return;
+        syncTracks();
+        void safeAutoPlay();
+        clearWatchdog();
+        frameWatchdogTimer = window.setTimeout(() => {
+          if (cancelled) return;
+          if (
+            video.videoWidth === 0 &&
+            video.readyState === 0 &&
+            (!video.buffered || video.buffered.length === 0)
+          ) {
+            if (allowNativeFallback && canVideoPlayNativeHls && !switchedToNativeHls) {
+              switchToNativeVideoHls(
+                triedCloudProxyFallback ? cloudFallbackProxiedUrl : proxiedUrl
+              );
+              return;
+            }
+            if (streamIndex + 1 < candidateStreams.length) {
+              cleanupHls();
+              setStreamIndex((prev) => prev + 1);
+              return;
+            }
+          }
+        }, 12000);
+      });
+
+      hls.on(Hls.Events.AUDIO_TRACKS_UPDATED, syncTracks);
+      hls.on(Hls.Events.SUBTITLE_TRACKS_UPDATED, syncTracks);
+
+      hls.on(Hls.Events.ERROR, (_event, data) => {
+        if (cancelled) return;
+        if (!data.fatal) {
+          if (
+            data.details === Hls.ErrorDetails.BUFFER_STALLED_ERROR ||
+            data.details === Hls.ErrorDetails.BUFFER_NUDGE_ON_STALL
+          ) {
+            // Never call hls.startLoad() while a live .ts fragment is actively streaming/parsing:
+            // hls.startLoad() triggers streamController.stopLoad() and aborts the in-flight .ts segment (net::ERR_ABORTED),
+            // causing 6-12s black-screen startup delays and rebuffer loops on Netlify/cloud proxy streams.
+            const sc = (
+              hls as unknown as {
+                streamController?: { state?: string; fragCurrent?: unknown };
+              }
+            ).streamController;
+            const isActivelyLoadingFrag =
+              Boolean(sc?.fragCurrent) ||
+              sc?.state === 'FRAG_LOADING' ||
+              sc?.state === 'PARSING' ||
+              Date.now() - lastFragActivityMs < 12000;
+            if (!isActivelyLoadingFrag) {
+              hls.startLoad();
+            }
+            if (video.paused && !userPausedTvRef.current) {
+              void safeAutoPlay();
+            }
+          }
+          return;
+        }
+        if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+          if (!triedCloudProxyFallback && proxiedUrl !== cloudFallbackProxiedUrl) {
+            triedCloudProxyFallback = true;
+            hls.loadSource(cloudFallbackProxiedUrl);
+            hls.startLoad();
+            return;
+          }
+          if (networkRetryCount < 3) {
+            networkRetryCount += 1;
+            if (networkRetryCount >= 2) {
+              // Fresh manifest reload recovers 1-2h IPTV upstream session rotations on the exact same paid channel
+              hls.loadSource(
+                triedCloudProxyFallback ? cloudFallbackProxiedUrl : proxiedUrl
+              );
+            }
+            hls.startLoad();
+            return;
+          }
+          if (
+            !triedDirectFallback &&
+            canTryDirectHttp &&
+            !/(rossteleccom\.net|iedem\.com|jmeekos\.com)/i.test(directUrl)
+          ) {
+            triedDirectFallback = true;
+            hls.loadSource(directUrl);
+            hls.startLoad();
+            return;
+          }
+        }
+        if (
+          data.type === Hls.ErrorTypes.MEDIA_ERROR &&
+          mediaRecoveryCount < 3
+        ) {
+          mediaRecoveryCount += 1;
+          if (mediaRecoveryCount === 2) {
+            hls.swapAudioCodec();
+          }
+          hls.recoverMediaError();
           void safeAutoPlay();
           return;
         }
+        if (allowNativeFallback && canVideoPlayNativeHls && !switchedToNativeHls) {
+          switchToNativeVideoHls(
+            triedCloudProxyFallback ? cloudFallbackProxiedUrl : proxiedUrl
+          );
+          return;
+        }
         if (streamIndex + 1 < candidateStreams.length) {
+          cleanupHls();
           setStreamIndex((prev) => prev + 1);
           return;
         }
+        cleanupHls();
         setVideoStatus('error');
-      };
-      void safeAutoPlay();
+      });
     };
 
     const startPlayback = async () => {
@@ -1328,289 +1793,25 @@ export const TvPlayerModal: React.FC<TvPlayerModalProps> = ({
 
         if (cancelled) return;
 
-        // On iOS / iPadOS (Safari & Chrome CriOS), ALWAYS prefer native WebKit HLS (<video src>)
-        // over Hls.js ManagedMediaSource so MPEG-TS (.ts) live TV streams decode in hardware without hanging.
-        if (isIosMobile && video.canPlayType('application/vnd.apple.mpegurl')) {
-          switchToNativeVideoHls(proxiedUrl);
+        // On Apple Safari (macOS Safari + iOS/iPadOS Safari & CriOS), prefer native AVFoundation HLS
+        // (<video src>) over Hls.js ManagedMediaSource so MPEG-TS live streams decode in hardware without hanging,
+        // with automatic QNAP bridge -> filmio.my cloud proxy failover and hls.js fallback if needed.
+        if (preferNativeAppleHls) {
+          switchToNativeVideoHls(
+            proxiedUrl,
+            Hls.isSupported()
+              ? () => startHlsJsPlayback(cloudFallbackProxiedUrl, false)
+              : undefined
+          );
           return;
         }
 
         if (Hls.isSupported()) {
-          // Required by Apple WebKit if ManagedMediaSource is used
-          if ('ManagedMediaSource' in window && !('MediaSource' in window)) {
-            video.disableRemotePlayback = true;
-          }
-          let triedDirectFallback = false;
-          let triedCloudProxyFallback = false;
-          let networkRetryCount = 0;
-          let mediaRecoveryCount = 0;
-          let liveReconnectCount = 0;
-          let lastProgressTime = -1;
-          let healthyTicksSinceReset = 0;
-          let frozenCycles = 0;
-
-          const hls = new Hls({
-            enableWorker: !isHardwareSmartTv,
-            lowLatencyMode: false,
-            progressive: true,
-            startFragPrefetch: true,
-            liveSyncDurationCount: 1.5,
-            liveMaxLatencyDurationCount: 5,
-            maxLiveSyncPlaybackRate: 1.05,
-            backBufferLength: 10,
-            maxBufferLength: 20,
-            maxMaxBufferLength: 45,
-            maxBufferSize: 40 * 1000 * 1000,
-            maxBufferHole: 0.8,
-            highBufferWatchdogPeriod: 2,
-            nudgeOffset: 0.25,
-            nudgeMaxRetry: 10,
-            manifestLoadingTimeOut: 12000,
-            manifestLoadingMaxRetry: 4,
-            manifestLoadingRetryDelay: 400,
-            levelLoadingTimeOut: 12000,
-            levelLoadingMaxRetry: 4,
-            levelLoadingRetryDelay: 400,
-            fragLoadingTimeOut: 22000,
-            fragLoadingMaxRetry: 6,
-            fragLoadingRetryDelay: 400,
-          });
-          hlsRef.current = hls;
-
-          stallWatchdogInterval = window.setInterval(() => {
-            if (cancelled || userPausedTvRef.current || activeArchiveProg) return;
-            if (video.readyState >= 2 || video.currentTime > 0) {
-              if (Math.abs(video.currentTime - lastProgressTime) > 0.05) {
-                lastProgressTime = video.currentTime;
-                frozenCycles = 0;
-                healthyTicksSinceReset += 1;
-                // After ~35s of healthy continuous playback, reset retry budgets so 1-2h session rotations reconnect cleanly on the paid stream!
-                if (healthyTicksSinceReset >= 10) {
-                  networkRetryCount = 0;
-                  mediaRecoveryCount = 0;
-                  liveReconnectCount = 0;
-                }
-                return;
-              }
-              healthyTicksSinceReset = 0;
-              frozenCycles += 1;
-              if (frozenCycles === 3) {
-                hlsRef.current?.startLoad();
-                if (video.buffered && video.buffered.length > 0) {
-                  const bEnd = video.buffered.end(video.buffered.length - 1);
-                  if (bEnd > video.currentTime + 1.2) {
-                    try {
-                      video.currentTime = Math.max(
-                        video.currentTime + 0.4,
-                        bEnd - 2.5
-                      );
-                    } catch {
-                      // ignore seek error on live buffer
-                    }
-                  }
-                }
-                if (video.paused) {
-                  void safeAutoPlay();
-                }
-              } else if (frozenCycles >= 6) {
-                frozenCycles = 0;
-                const activeReloadUrl = triedCloudProxyFallback
-                  ? cloudFallbackProxiedUrl
-                  : proxiedUrl;
-                if (liveReconnectCount < 2) {
-                  liveReconnectCount += 1;
-                  hlsRef.current?.loadSource(activeReloadUrl);
-                  hlsRef.current?.startLoad();
-                } else if (streamIndex + 1 < candidateStreams.length) {
-                  cleanupHls();
-                  setStreamIndex((prev) => prev + 1);
-                } else {
-                  liveReconnectCount = 0;
-                  hlsRef.current?.loadSource(activeReloadUrl);
-                  hlsRef.current?.startLoad();
-                }
-              }
-            }
-          }, 3500);
-
-          let hasAppliedInitialProfileTracks = false;
-          const syncTracks = () => {
-            if (cancelled) return;
-            const profilePrefs = getActiveProfileMediaPrefs();
-            const aTracks = (hls.audioTracks || []).map((trk, idx) => ({
-              id: idx,
-              name: trk.name || trk.lang || `Audio ${idx + 1}`,
-              lang: trk.lang,
-            }));
-            setAudioTracks(aTracks);
-            if (!hasAppliedInitialProfileTracks && aTracks.length > 1) {
-              const prefIdx = resolveAudioTrackIndexByPreference(
-                aTracks.map((t) => `${t.name} ${t.lang || ''}`),
-                profilePrefs.defaultAudioPref
-              );
-              if (prefIdx >= 0 && prefIdx < aTracks.length) {
-                hls.audioTrack = prefIdx;
-                setActiveAudioTrack(prefIdx);
-              } else if (hls.audioTrack >= 0) {
-                setActiveAudioTrack(hls.audioTrack);
-              }
-            } else if (hls.audioTrack >= 0) {
-              setActiveAudioTrack(hls.audioTrack);
-            }
-
-            const sTracks = (hls.subtitleTracks || []).map((trk, idx) => ({
-              id: idx,
-              name: trk.name || trk.lang || `Subtitrare ${idx + 1}`,
-              lang: trk.lang,
-            }));
-            setSubtitleTracks(sTracks);
-            if (!hasAppliedInitialProfileTracks && sTracks.length > 0) {
-              if (profilePrefs.defaultSubLang === 'off') {
-                hls.subtitleDisplay = false;
-                hls.subtitleTrack = -1;
-                setActiveSubtitleTrack(-1);
-              } else {
-                const targetLang = profilePrefs.defaultSubLang || 'ro';
-                const matchIdx = sTracks.findIndex((t) => {
-                  const hay = `${t.name} ${t.lang || ''}`.toLowerCase();
-                  if (targetLang === 'ro') return /ro|rum|ron|român/i.test(hay);
-                  if (targetLang === 'ru') return /ru|rus|рус/i.test(hay);
-                  if (targetLang === 'en') return /en|eng|english/i.test(hay);
-                  return hay.includes(targetLang);
-                });
-                if (matchIdx >= 0) {
-                  hls.subtitleDisplay = true;
-                  hls.subtitleTrack = matchIdx;
-                  setActiveSubtitleTrack(matchIdx);
-                } else {
-                  setActiveSubtitleTrack(hls.subtitleTrack);
-                }
-              }
-            } else {
-              setActiveSubtitleTrack(hls.subtitleTrack);
-            }
-            if (aTracks.length > 0 || sTracks.length > 0) {
-              hasAppliedInitialProfileTracks = true;
-            }
-          };
-
-          // Start fetching .m3u8 immediately IN PARALLEL with attachMedia (overlaps MediaSource init
-          // with network fetch -> saves 150-300 ms on every LG Smart TV channel switch!).
-          hls.loadSource(proxiedUrl);
-          hls.attachMedia(video);
-
-          let triggeredFirstChunkPlay = false;
-          hls.on(Hls.Events.BUFFER_APPENDED, () => {
-            if (cancelled || triggeredFirstChunkPlay) return;
-            triggeredFirstChunkPlay = true;
-            if (video.paused && !userPausedTvRef.current) {
-              void safeAutoPlay();
-            }
-          });
-
-          hls.on(Hls.Events.FRAG_BUFFERED, () => {
-            clearWatchdog();
-          });
-
-          hls.on(Hls.Events.MANIFEST_PARSED, () => {
-            if (cancelled) return;
-            syncTracks();
-            void safeAutoPlay();
-            clearWatchdog();
-            frameWatchdogTimer = window.setTimeout(() => {
-              if (cancelled) return;
-              if (
-                video.videoWidth === 0 &&
-                video.readyState === 0 &&
-                (!video.buffered || video.buffered.length === 0)
-              ) {
-                if (streamIndex + 1 < candidateStreams.length) {
-                  cleanupHls();
-                  setStreamIndex((prev) => prev + 1);
-                  return;
-                }
-                if (isIosMobile && canVideoPlayNativeHls) {
-                  switchToNativeVideoHls(proxiedUrl);
-                  return;
-                }
-              }
-            }, 15000);
-          });
-
-          hls.on(Hls.Events.AUDIO_TRACKS_UPDATED, syncTracks);
-          hls.on(Hls.Events.SUBTITLE_TRACKS_UPDATED, syncTracks);
-
-          hls.on(Hls.Events.ERROR, (_event, data) => {
-            if (cancelled) return;
-            if (!data.fatal) {
-              if (
-                data.details === Hls.ErrorDetails.BUFFER_STALLED_ERROR ||
-                data.details === Hls.ErrorDetails.BUFFER_NUDGE_ON_STALL
-              ) {
-                hls.startLoad();
-                if (video.paused && !userPausedTvRef.current) {
-                  void safeAutoPlay();
-                }
-              }
-              return;
-            }
-            if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
-              if (!triedCloudProxyFallback && proxiedUrl !== cloudFallbackProxiedUrl) {
-                triedCloudProxyFallback = true;
-                hls.loadSource(cloudFallbackProxiedUrl);
-                hls.startLoad();
-                return;
-              }
-              if (networkRetryCount < 3) {
-                networkRetryCount += 1;
-                if (networkRetryCount >= 2) {
-                  // Fresh manifest reload recovers 1-2h IPTV upstream session rotations on the exact same paid channel
-                  hls.loadSource(
-                    triedCloudProxyFallback ? cloudFallbackProxiedUrl : proxiedUrl
-                  );
-                }
-                hls.startLoad();
-                return;
-              }
-              if (
-                !triedDirectFallback &&
-                canTryDirectHttp &&
-                !/(rossteleccom\.net|iedem\.com|jmeekos\.com)/i.test(directUrl)
-              ) {
-                triedDirectFallback = true;
-                hls.loadSource(directUrl);
-                hls.startLoad();
-                return;
-              }
-            }
-            if (
-              data.type === Hls.ErrorTypes.MEDIA_ERROR &&
-              mediaRecoveryCount < 3
-            ) {
-              mediaRecoveryCount += 1;
-              if (mediaRecoveryCount === 2) {
-                hls.swapAudioCodec();
-              }
-              hls.recoverMediaError();
-              void safeAutoPlay();
-              return;
-            }
-            if (streamIndex + 1 < candidateStreams.length) {
-              cleanupHls();
-              setStreamIndex((prev) => prev + 1);
-              return;
-            }
-            if (isIosMobile && canVideoPlayNativeHls) {
-              switchToNativeVideoHls(proxiedUrl);
-              return;
-            }
-            cleanupHls();
-            setVideoStatus('error');
-          });
+          startHlsJsPlayback(proxiedUrl, canVideoPlayNativeHls);
           return;
         }
 
-        // Native HLS fallback (iOS Safari / Smart TV WebKit)
+        // Native HLS fallback (Safari / Smart TV WebKit)
         switchToNativeVideoHls(proxiedUrl);
       } catch {
         if (!cancelled) {
@@ -2143,6 +2344,30 @@ export const TvPlayerModal: React.FC<TvPlayerModalProps> = ({
             </div>
 
             <div className="flex items-center gap-1 sm:gap-2 shrink-0">
+              <button
+                type="button"
+                data-tv-archive-btn="true"
+                onClick={() => {
+                  if (effectiveTvFullMode || !showSideColumn) {
+                    setOsdViewMode('epg');
+                    setIsOsdOverlayOpen(true);
+                  } else {
+                    setSidePanelTab((prev) =>
+                      prev === 'archive' ? 'channels' : 'archive'
+                    );
+                  }
+                }}
+                title="Arhivă TV (7 zile)"
+                aria-label="Arhivă TV"
+                className={`min-w-[34px] min-h-[34px] sm:min-h-[40px] px-2 sm:px-3 flex items-center justify-center gap-1.5 rounded-full text-xs font-bold transition-all focus:outline-none focus:ring-4 focus:ring-white cursor-pointer ${activeArchiveProg || sidePanelTab === 'archive'
+                  ? 'bg-amber-500 text-zinc-950'
+                  : 'text-zinc-200 bg-zinc-800/80 hover:text-white hover:bg-amber-500/20'
+                  }`}
+              >
+                <History className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span className="hidden sm:inline">Arhivă</span>
+              </button>
+
               <button
                 type="button"
                 onClick={() => toggleFavoriteTvChannel(currentTvChannel)}
@@ -3342,9 +3567,16 @@ export const TvPlayerModal: React.FC<TvPlayerModalProps> = ({
                 <div className="flex-1 min-h-0 p-3 sm:p-4 flex flex-col gap-3 overflow-hidden">
                   <div className="shrink-0 space-y-2">
                     <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <button
+                          type="button"
+                          onClick={() => setSidePanelTab('channels')}
+                          className="min-h-[28px] px-2.5 py-0.5 rounded-full bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-[11px] font-bold shrink-0 cursor-pointer"
+                        >
+                          ← Canale
+                        </button>
                         <History
-                          className="w-4 h-4 text-blue-400"
+                          className="w-4 h-4 text-blue-400 shrink-0"
                           aria-hidden="true"
                         />
                         <h3 className="text-xs sm:text-sm font-bold text-white truncate">

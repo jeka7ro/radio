@@ -85,7 +85,10 @@ test('4K HEVC on QNAP uses full GPU VA-API decode+scale+encode without CPU hwupl
   assert.ok(plan.ffArgs.includes('-hwaccel_output_format'));
   assert.equal(plan.ffArgs.includes('-vaapi_device'), false);
   const vf = plan.ffArgs[plan.ffArgs.indexOf('-vf') + 1];
-  assert.equal(vf, "scale_vaapi=w='min(1920,iw)':h=-2:format=nv12");
+  assert.equal(
+    vf,
+    "scale_vaapi=w='min(1920,iw)':h=-2:format=nv12:mode=hq:out_color_matrix=bt709:out_color_primaries=bt709:out_color_transfer=bt709"
+  );
   assert.equal(vf.includes('hwupload'), false);
 });
 
@@ -186,8 +189,11 @@ test('HLS drift bug #4 fixed: capTo1080p caps 4K HEVC scale to 1920 on HLS', () 
     },
   });
   const vf = plan.ffArgs[plan.ffArgs.indexOf('-vf') + 1];
-  assert.equal(vf, "scale_vaapi=w='min(1920,iw)':h=-2:format=nv12");
-  assert.equal(plan.ffArgs[plan.ffArgs.indexOf('-b:v') + 1], '8M');
+  assert.equal(
+    vf,
+    "scale_vaapi=w='min(1920,iw)':h=-2:format=nv12:mode=hq:out_color_matrix=bt709:out_color_primaries=bt709:out_color_transfer=bt709"
+  );
+  assert.equal(plan.ffArgs[plan.ffArgs.indexOf('-b:v') + 1], '10M');
 });
 
 test('Seek on uncached MKV requires range server; seek on uncached MPEG-TS uses 188-byte aligned direct pipe', () => {
@@ -303,9 +309,9 @@ test('Uncached MP4/M4V/MOV at startSec=0 uses HTTP range server so FFmpeg can se
   assert.ok(mp4Seek.ffArgs.includes('http://127.0.0.1:45555/raw?id=-1&fileIdx=0'));
 });
 
-test('QNAP Intel VA-API enables -low_power 1 -bf 0 (VDENC fast path >1.5x realtime) and falls back cleanly to -bf 0 when lowPower unavailable', () => {
-  const lpPlan = planMediaTranscode({
-    fileName: 'The.Murder.of.JonBenet.Ramsey.S01E01.2160p.NF.WEB-DL.H.265-XEBEC.mkv',
+test('QNAP Intel VA-API uses clean VME High@L4.1 (no -low_power) for 1080p, VDENC -low_power 1 High@L5.1 for full 4K, and procamp SDR polish on DoVi/HDR', () => {
+  const tv1080Plan = planMediaTranscode({
+    fileName: 'The.Gentlemen.S02E08.2160p.NF.WEB-DL.DD+5.1.Atmos.H.265-playWEB.mkv',
     fileLength: 17_000_000_000,
     startSec: 1502,
     audioIdx: 0,
@@ -313,27 +319,48 @@ test('QNAP Intel VA-API enables -low_power 1 -bf 0 (VDENC fast path >1.5x realti
     wantOrigAudio: true,
     capTo1080p: true,
     forceVideoTranscode: false,
-    rangeUrl: 'http://127.0.0.1:39485/raw?id=985653&fileIdx=0',
+    rangeUrl: 'http://127.0.0.1:39485/raw?id=974434&fileIdx=7',
     host: { ...QNAP_HOST, vaapiLowPower: true },
     output: { format: 'fmp4' },
   });
-  assert.equal(lpPlan.useVaapi, true);
-  assert.equal(lpPlan.ffArgs[lpPlan.ffArgs.indexOf('-low_power') + 1], '1');
-  assert.equal(lpPlan.ffArgs[lpPlan.ffArgs.indexOf('-bf') + 1], '0');
+  assert.equal(tv1080Plan.useVaapi, true);
+  assert.equal(tv1080Plan.ffArgs.includes('-low_power'), false);
+  assert.equal(tv1080Plan.ffArgs[tv1080Plan.ffArgs.indexOf('-profile:v') + 1], 'high');
+  assert.equal(tv1080Plan.ffArgs[tv1080Plan.ffArgs.indexOf('-level') + 1], '41');
+  assert.equal(tv1080Plan.ffArgs[tv1080Plan.ffArgs.indexOf('-bf') + 1], '0');
+  assert.equal(tv1080Plan.ffArgs[tv1080Plan.ffArgs.indexOf('-vf') + 1].includes('procamp_vaapi'), false);
 
-  const noLpPlan = planMediaTranscode({
-    fileName: 'The.Murder.of.JonBenet.Ramsey.S01E01.2160p.NF.WEB-DL.H.265-XEBEC.mkv',
+  const full4kPlan = planMediaTranscode({
+    fileName: 'The.Gentlemen.S02E08.2160p.NF.WEB-DL.DD+5.1.Atmos.DoVi.HDR.H.265-playWEB.mkv',
+    fileLength: 17_000_000_000,
+    startSec: 94,
+    audioIdx: 0,
+    hasExplicitAudioParam: false,
+    wantOrigAudio: true,
+    capTo1080p: false,
+    forceVideoTranscode: false,
+    rangeUrl: 'http://127.0.0.1:39485/raw?id=974426&fileIdx=7',
+    host: { ...QNAP_HOST, vaapiLowPower: true },
+    output: { format: 'fmp4' },
+  });
+  assert.equal(full4kPlan.useVaapi, true);
+  assert.equal(full4kPlan.ffArgs[full4kPlan.ffArgs.indexOf('-low_power') + 1], '1');
+  assert.equal(full4kPlan.ffArgs[full4kPlan.ffArgs.indexOf('-level') + 1], '51');
+  assert.ok(full4kPlan.ffArgs[full4kPlan.ffArgs.indexOf('-vf') + 1].includes('procamp_vaapi=c=1.35:s=1.35:b=-4'));
+
+  const noLp4kPlan = planMediaTranscode({
+    fileName: 'The.Gentlemen.S02E08.2160p.NF.WEB-DL.DD+5.1.Atmos.H.265-playWEB.mkv',
     fileLength: 17_000_000_000,
     startSec: 0,
     audioIdx: 0,
     hasExplicitAudioParam: false,
     wantOrigAudio: true,
-    capTo1080p: true,
+    capTo1080p: false,
     forceVideoTranscode: false,
     host: { ...QNAP_HOST, vaapiLowPower: false },
     output: { format: 'fmp4' },
   });
-  assert.equal(noLpPlan.useVaapi, true);
-  assert.equal(noLpPlan.ffArgs.includes('-low_power'), false);
-  assert.equal(noLpPlan.ffArgs[noLpPlan.ffArgs.indexOf('-bf') + 1], '0');
+  assert.equal(noLp4kPlan.useVaapi, true);
+  assert.equal(noLp4kPlan.ffArgs.includes('-low_power'), false);
+  assert.equal(noLp4kPlan.ffArgs[noLp4kPlan.ffArgs.indexOf('-bf') + 1], '0');
 });

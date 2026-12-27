@@ -3,7 +3,6 @@ import {
   buildAppleMediaSessionSnapshot,
   buildSilentPcmWavBytes,
   readAppleControlCenterAutoPref,
-  shouldForwardAppleMediaSessionPause,
   writeAppleControlCenterAutoPref,
 } from '../utils/appleControlCenterHelpers';
 import type {
@@ -184,65 +183,20 @@ export function useAppleControlCenterBridge({
     };
 
     safeSet('play', () => {
+      // Never toggle TV playback from OS MediaSession 'play' (can fire automatically after phone call / Mac wake)
       cancelPendingMediaPause();
-      const now = Date.now();
-      const msSinceInterruption =
-        lastAudioInterruptionAtRef.current > 0
-          ? now - lastAudioInterruptionAtRef.current
-          : -1;
       const el = audioRef.current;
       if (el && el.paused) {
         void el.play().catch(() => {});
       }
-      // Never auto-unpause a manually paused TV simply because an iPhone phone call ended
-      if (
-        !snapshotRef.current.isPlaying &&
-        !(msSinceInterruption >= 0 && msSinceInterruption < 2500)
-      ) {
-        void onSendCommandRef.current('play_pause');
-      }
-      try {
-        ms.playbackState = 'playing';
-      } catch {
-        // ignore
-      }
     });
 
     safeSet('pause', () => {
+      // NEVER pause the Living Room TV from OS MediaSession 'pause'!
+      // Chrome/Safari/macOS/iPadOS/iOS fire 'pause' on incoming Phone/FaceTime/Continuity calls,
+      // closing the tab/browser, closing laptop lid, locking iPad, or AirPods disconnect.
       cancelPendingMediaPause();
-      // Coalesce 280ms so iOS AVAudioSession phone-call / Siri / app interruptions
-      // (which fire mediaSession.pause alongside el.onpause + audioSession.state='interrupted')
-      // are detected and NEVER pause the Living Room TV!
-      pendingMediaPauseTimerRef.current = window.setTimeout(() => {
-        pendingMediaPauseTimerRef.current = null;
-        const now = Date.now();
-        const el = audioRef.current;
-        const navWithAudioSession = navigator as Navigator & {
-          audioSession?: { state?: string };
-        };
-        const allowPause = shouldForwardAppleMediaSessionPause({
-          snapshotIsPlaying: snapshotRef.current.isPlaying,
-          isBridgeActive: isActiveRef.current,
-          audioElementPaused: Boolean(!el || el.paused),
-          wasInterruptedExternally: wasInterruptedExternallyRef.current,
-          audioSessionState: navWithAudioSession.audioSession?.state ?? null,
-          msSinceLastAudioPause:
-            lastAudioPauseAtRef.current > 0 ? now - lastAudioPauseAtRef.current : -1,
-          msSinceAudioInterruption:
-            lastAudioInterruptionAtRef.current > 0
-              ? now - lastAudioInterruptionAtRef.current
-              : -1,
-        });
-        if (!allowPause) {
-          return;
-        }
-        void onSendCommandRef.current('play_pause');
-        try {
-          ms.playbackState = 'paused';
-        } catch {
-          // ignore
-        }
-      }, 280);
+      stopBridge(true);
     });
 
     safeSet('seekbackward', (details) => {
@@ -454,6 +408,22 @@ export function useAppleControlCenterBridge({
       }
     }
 
+    // Tear down local keepalive silently before browser unload/tab-close so OS never fires teardown mediaSession events
+    const onUnloadSilence = () => {
+      cancelPendingMediaPause();
+      activationInFlightRef.current = false;
+      isActiveRef.current = false;
+      internalPauseGuardRef.current = true;
+      try {
+        el.pause();
+      } catch {
+        // ignore
+      }
+      clearMediaSessionHandlers();
+    };
+    window.addEventListener('pagehide', onUnloadSilence);
+    window.addEventListener('beforeunload', onUnloadSilence);
+
     el.addEventListener('playing', onPlaying);
     el.addEventListener('loadedmetadata', onLoadedMetadata);
     el.addEventListener('timeupdate', onTimeUpdate);
@@ -464,6 +434,8 @@ export function useAppleControlCenterBridge({
 
     return () => {
       cancelPendingMediaPause();
+      window.removeEventListener('pagehide', onUnloadSilence);
+      window.removeEventListener('beforeunload', onUnloadSilence);
       if (navAudioSession && typeof navAudioSession.removeEventListener === 'function') {
         try {
           navAudioSession.removeEventListener('statechange', onAudioSessionStateChange);
@@ -627,49 +599,14 @@ export function useAppleControlCenterBridge({
     tryActivate({ fromUserGesture: true, showFeedback: true });
   }, [isSupported, stopBridge, tryActivate]);
 
-  // Automatic activation: try silently once on media start + unlock synchronously on ANY first touch/tap in /remote
+  // Strict manual opt-in only: NEVER auto-arm hidden <audio> or hijack OS MediaSession
+  // on page load or random taps in /remote (prevents Mac/PC/iPad/iPhone calls, lid close, or tab close from interfering).
   useEffect(() => {
     if (!snapshot.hasMedia) {
       autoAttemptedRef.current = false;
       wasInterruptedExternallyRef.current = false;
-      return;
     }
-    if (!isSupported || !isAutoEnabled || isActive) return;
-
-    const isVisible =
-      typeof document === 'undefined' || document.visibilityState === 'visible';
-    if (isVisible && !autoAttemptedRef.current && !wasInterruptedExternallyRef.current) {
-      autoAttemptedRef.current = true;
-      tryActivate({ fromUserGesture: false, showFeedback: false });
-    }
-
-    const onFirstUserGesture = (ev: Event) => {
-      if (isActiveRef.current || activationInFlightRef.current) return;
-      if (!isAutoEnabledRef.current || !snapshotRef.current.hasMedia) return;
-      const target = ev.target as Element | null;
-      if (
-        target &&
-        typeof target.closest === 'function' &&
-        target.closest('[data-control-center-toggle="true"]')
-      ) {
-        return;
-      }
-      wasInterruptedExternallyRef.current = false;
-      tryActivate({ fromUserGesture: true, showFeedback: false });
-    };
-
-    const gestureEvents: Array<keyof WindowEventMap> = ['touchend', 'click', 'keydown'];
-    const listenerOpts: AddEventListenerOptions = { capture: true, passive: true };
-    for (const evt of gestureEvents) {
-      window.addEventListener(evt, onFirstUserGesture, listenerOpts);
-    }
-
-    return () => {
-      for (const evt of gestureEvents) {
-        window.removeEventListener(evt, onFirstUserGesture, listenerOpts);
-      }
-    };
-  }, [isSupported, isAutoEnabled, isActive, snapshot.hasMedia, tryActivate]);
+  }, [snapshot.hasMedia]);
 
   // Keep Apple Control Center synced when TV state updates; auto-stop when TV goes idle
   useEffect(() => {

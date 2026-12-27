@@ -1,3 +1,5 @@
+import { rankOnlineSubtitlesForRelease } from '../utils/subtitleSyncEngine';
+
 export interface OnlineSubtitleTrack {
   id: string;
   url: string;
@@ -6,6 +8,9 @@ export interface OnlineSubtitleTrack {
   langLabel: string; // e.g. 'Română', 'Русский', 'English'
   fileName: string;
   releaseName: string;
+  releaseGroup?: string;
+  releaseFormat?: string;
+  fpsMilli?: number;
   encoding?: string;
 }
 
@@ -110,6 +115,7 @@ export async function fetchOnlineSubtitlesByImdb(params: {
   type: 'movie' | 'series';
   season?: number;
   episode?: number;
+  releaseHint?: string;
 }): Promise<OnlineSubtitleTrack[]> {
   const cleanImdb = (params.imdbId || '').trim();
   if (!cleanImdb.startsWith('tt')) return [];
@@ -132,47 +138,58 @@ export async function fetchOnlineSubtitlesByImdb(params: {
         SubEncoding?: string;
         subtitleFileName?: string;
         movieReleaseName?: string;
+        releaseGroup?: string;
+        releaseFormat?: string;
+        fpsMilli?: number;
       }>;
     };
 
     const rawList = data.subtitles || [];
-    const langCounter: Record<string, number> = {};
 
     const mapped: OnlineSubtitleTrack[] = rawList
       .filter((s) => s && s.url && s.lang)
       .map((s, idx) => {
         const mappedLang = mapSubtitleLang(s.lang);
-        langCounter[mappedLang.code2] = (langCounter[mappedLang.code2] || 0) + 1;
-        const versionNum = langCounter[mappedLang.code2];
-
         const fileName =
           s.subtitleFileName ||
-          `${cleanImdb}_${mappedLang.code2}_v${versionNum}.srt`;
+          `${cleanImdb}_${mappedLang.code2}_v${idx + 1}.srt`;
         const releaseName =
           s.movieReleaseName ||
           s.subtitleFileName?.replace(/\.srt$/i, '') ||
-          `OpenSubtitles #${versionNum}`;
+          `OpenSubtitles #${idx + 1}`;
 
         return {
           id: `${s.id || idx}_${s.lang}`,
           url: s.url,
           langCode3: s.lang.toLowerCase(),
           langCode2: mappedLang.code2,
-          langLabel: `${mappedLang.label} #${versionNum}`,
+          langLabel: mappedLang.label,
           fileName,
           releaseName,
+          releaseGroup: s.releaseGroup,
+          releaseFormat: s.releaseFormat,
+          fpsMilli: typeof s.fpsMilli === 'number' ? s.fpsMilli : undefined,
           encoding: s.SubEncoding,
         };
       });
 
-    // Sort so RO, RU, EN, ES, FR, DE appear at the top
-    return mapped.sort((a, b) => {
-      const idxA = PRIORITY_LANGS.indexOf(a.langCode2);
-      const idxB = PRIORITY_LANGS.indexOf(b.langCode2);
-      const rankA = idxA >= 0 ? idxA : 999;
-      const rankB = idxB >= 0 ? idxB : 999;
-      if (rankA !== rankB) return rankA - rankB;
-      return a.langLabel.localeCompare(b.langLabel);
+    // Rank candidates by language priority AND release/FPS match score (WEB-DL/NF/AMZN/BluRay/group/23.976fps first!)
+    const ranked = rankOnlineSubtitlesForRelease(
+      mapped,
+      params.releaseHint,
+      PRIORITY_LANGS
+    );
+
+    // Number versions AFTER release ranking so "#1" is always the best synced match for this release!
+    const langCounter: Record<string, number> = {};
+    return ranked.map((track) => {
+      const baseLabel = track.langLabel;
+      langCounter[track.langCode2] = (langCounter[track.langCode2] || 0) + 1;
+      const versionNum = langCounter[track.langCode2];
+      return {
+        ...track,
+        langLabel: `${baseLabel} #${versionNum}`,
+      };
     });
   } catch {
     return [];
@@ -594,6 +611,7 @@ export async function autoResolveAndFetchBestRoRuSubtitle(params: {
   season?: number;
   episode?: number;
   preferredLang?: string;
+  releaseHint?: string;
 }): Promise<{
   resolvedImdbId: string;
   track: OnlineSubtitleTrack;
@@ -634,6 +652,7 @@ export async function autoResolveAndFetchBestRoRuSubtitle(params: {
     type: params.type,
     season: params.season || 1,
     episode: params.episode || 1,
+    releaseHint: params.releaseHint,
   });
 
   if (tracks.length === 0) return null;

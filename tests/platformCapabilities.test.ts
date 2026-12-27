@@ -4,6 +4,7 @@ import {
   classifyPlatform,
   isSmartTvUserAgent,
   shouldPrewarmYoutubeMusicIframe,
+  shouldPreferNativeLiveHls,
 } from '../src/utils/platformCapabilities.ts';
 
 test('LG webOS Smart TV 1080p classifies as hardware-tv with 32px subtitles and no backdrop blur', () => {
@@ -249,5 +250,72 @@ test('shouldPrewarmYoutubeMusicIframe skips heavy YouTube iframe on QNAP LAN and
   assert.equal(
     shouldPrewarmYoutubeMusicIframe({ canUseDirectAudio: false, isHardwareTv: false }),
     true
+  );
+});
+
+test('shouldPreferNativeLiveHls enables native Apple HLS on macOS Safari and iOS/iPadOS while keeping hls.js on Chrome/Smart TVs', () => {
+  // macOS Desktop Safari 17+/18+/27+ -> native Apple AVFoundation HLS (avoids hls.js MMS + progressive stalls)
+  assert.equal(
+    shouldPreferNativeLiveHls({
+      userAgent:
+        'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.3.1 Safari/605.1.15',
+      platform: 'MacIntel',
+      maxTouchPoints: 0,
+      isRealIosWebKit: false,
+      canPlayNativeHls: true,
+    }),
+    true
+  );
+
+  // iPhone Safari
+  assert.equal(
+    shouldPreferNativeLiveHls({
+      userAgent:
+        'Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Mobile/15E148 Safari/604.1',
+      platform: 'iPhone',
+      maxTouchPoints: 5,
+      isRealIosWebKit: true,
+      canPlayNativeHls: true,
+    }),
+    true
+  );
+
+  // iPhone Chrome (CriOS -> still WebKit under the hood)
+  assert.equal(
+    shouldPreferNativeLiveHls({
+      userAgent:
+        'Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/131.0.0.0 Mobile/15E148 Safari/604.1',
+      platform: 'iPhone',
+      maxTouchPoints: 5,
+      isRealIosWebKit: true,
+      canPlayNativeHls: true,
+    }),
+    true
+  );
+
+  // macOS Chrome -> hls.js (never native)
+  assert.equal(
+    shouldPreferNativeLiveHls({
+      userAgent:
+        'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/151.0.0.0 Safari/537.36',
+      platform: 'MacIntel',
+      maxTouchPoints: 0,
+      isRealIosWebKit: false,
+      canPlayNativeHls: false,
+    }),
+    false
+  );
+
+  // LG webOS Smart TV -> hls.js (even if canPlayNativeHls were truthy)
+  assert.equal(
+    shouldPreferNativeLiveHls({
+      userAgent:
+        'Mozilla/5.0 (Web0S; Linux/SmartTV) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/68.0.3440.106 Safari/537.36 WebAppManager',
+      platform: 'Linux',
+      maxTouchPoints: 0,
+      isRealIosWebKit: false,
+      canPlayNativeHls: true,
+    }),
+    false
   );
 });

@@ -33,6 +33,8 @@ import {
   type CinemetaItem,
 } from '../../views/smartTvLampaHelpers';
 import {
+  buildEpisodePageChunks,
+  findEpisodeChunkIndex,
   resolveRemoteAvailableSeasons,
   resolveRemoteSeriesSortDesc,
   resolveSeriesContinueTarget,
@@ -200,6 +202,7 @@ export const RemoteVodDetailModal: React.FC<RemoteVodDetailModalProps> = ({
   const [isLoadingMeta, setIsLoadingMeta] = useState(false);
   const [selectedSeason, setSelectedSeason] = useState<number>(1);
   const [sortDesc, setSortDesc] = useState<boolean>(false);
+  const [episodePageIdx, setEpisodePageIdx] = useState<number>(0);
   const [isLaunching, setIsLaunching] = useState<boolean>(false);
   const [isSavingFav, setIsSavingFav] = useState<boolean>(false);
   const [isAboutExpanded, setIsAboutExpanded] = useState<boolean>(false);
@@ -251,6 +254,7 @@ export const RemoteVodDetailModal: React.FC<RemoteVodDetailModalProps> = ({
       totalEpisodesInSeason: resumeProgress?.totalEpisodesInSeason ?? item.totalEpisodesInSeason,
       totalSeasons: resumeProgress?.totalSeasons ?? item.totalSeasons,
       episodesBySeason: Object.keys(episodesBySeason).length > 0 ? episodesBySeason : undefined,
+      seasonsCount: Object.keys(episodesBySeason).length > 0 ? Object.keys(episodesBySeason).length : undefined,
       isWatched: resumeProgress?.watched ?? item.watched,
     });
   }, [item, isCurrentlyPlayingThis, resumeProgress, meta?.seasons]);
@@ -574,6 +578,58 @@ export const RemoteVodDetailModal: React.FC<RemoteVodDetailModalProps> = ({
           result.seasons = seasons;
         }
 
+        // 4. For curated VK/Russian TV shows (e.g. Кстати 126+ episodes, Звёзды, Большое шоу, Шоу Воли, Натальная карта),
+        // Kinopoisk/Cinemeta lag way behind (e.g. KP stops at 85). Fetch authoritative VK episode list from /api/vod-stream!
+        if (
+          item.type === 'series' &&
+          isRussianTvShowItem(item as unknown as Partial<CinemetaItem>)
+        ) {
+          const qs = new URLSearchParams({
+            type: 'series',
+            season: '1',
+            episode: '1',
+          });
+          const kpForVod = result.resolvedKpId || item.kpId;
+          if (kpForVod) qs.set('kp', String(kpForVod));
+          if (imdbId) qs.set('imdb', imdbId);
+          if (result.title || item.name) qs.set('title', result.title || item.name);
+          const vodData = await fetch(`/api/vod-stream?${qs.toString()}`)
+            .then((r) => (r.ok ? r.json() : null))
+            .catch(() => null);
+          if (Array.isArray(vodData?.seasons) && vodData.seasons.length > 0) {
+            const vkSeasons: Record<number, RemoteDetailEpisode[]> = {};
+            for (const sObj of vodData.seasons) {
+              const sNum = Number(sObj?.season) || 1;
+              const rawEps = Array.isArray(sObj?.episodes) ? sObj.episodes : [];
+              if (sNum <= 0 || rawEps.length === 0) continue;
+              const existingByEp = new Map(
+                (result.seasons[sNum] || []).map((e) => [e.episode, e])
+              );
+              vkSeasons[sNum] = rawEps
+                .map((ep: { episode?: number; title?: string; thumbnail?: string }) => {
+                  const epNum = Number(ep?.episode || 0);
+                  if (epNum <= 0) return null;
+                  const prev = existingByEp.get(epNum);
+                  return {
+                    season: sNum,
+                    episode: epNum,
+                    title: String(ep?.title || '').trim() || prev?.title,
+                    thumbnail: ep?.thumbnail || prev?.thumbnail,
+                    overview: prev?.overview,
+                    released: prev?.released,
+                  } as RemoteDetailEpisode;
+                })
+                .filter((e: RemoteDetailEpisode | null): e is RemoteDetailEpisode => Boolean(e))
+                .sort((a: RemoteDetailEpisode, b: RemoteDetailEpisode) => a.episode - b.episode);
+            }
+            const vkTotal = Object.values(vkSeasons).reduce((sum, arr) => sum + arr.length, 0);
+            const curTotal = Object.values(result.seasons).reduce((sum, arr) => sum + arr.length, 0);
+            if (vkTotal > 0 && vkTotal >= curTotal) {
+              result.seasons = vkSeasons;
+            }
+          }
+        }
+
         if (cancelled) return;
         metaMemoryCache.set(cacheKey, result);
         setMeta(result);
@@ -686,6 +742,19 @@ export const RemoteVodDetailModal: React.FC<RemoteVodDetailModalProps> = ({
       ? [...merged].sort((a, b) => b.episode - a.episode)
       : [...merged].sort((a, b) => a.episode - b.episode);
   }, [item, meta, selectedSeason, isCurrentlyPlayingThis, activeVod, sortDesc]);
+
+  const episodeChunks = useMemo(
+    () => buildEpisodePageChunks(displayedEpisodes, 24, 30),
+    [displayedEpisodes]
+  );
+
+  useEffect(() => {
+    setEpisodePageIdx(findEpisodeChunkIndex(episodeChunks, effectiveEpisode));
+  }, [itemIdentityKey, selectedSeason, sortDesc, displayedEpisodes.length]);
+
+  const safeEpisodePageIdx =
+    episodePageIdx >= 0 && episodePageIdx < episodeChunks.length ? episodePageIdx : 0;
+  const visibleEpisodes = episodeChunks[safeEpisodePageIdx]?.episodes || displayedEpisodes;
 
   const effectiveEpisodeProgressMap = useMemo(() => {
     const merged: Record<string, RemoteEpisodeProgressEntry> = {
@@ -809,9 +878,20 @@ export const RemoteVodDetailModal: React.FC<RemoteVodDetailModalProps> = ({
         aria-modal="true"
         aria-label={`Detalii ${item.name}`}
         onClick={(e) => e.stopPropagation()}
-        className="w-full sm:max-w-2xl max-h-[92dvh] rounded-t-[28px] sm:rounded-[28px] bg-[#121318] border border-white/[0.12] shadow-[0_24px_80px_rgba(0,0,0,0.85)] overflow-hidden flex flex-col"
+        className="relative w-full sm:max-w-2xl max-h-[92dvh] rounded-t-[28px] sm:rounded-[28px] bg-[#121318] border border-white/[0.12] shadow-[0_24px_80px_rgba(0,0,0,0.85)] overflow-hidden flex flex-col"
         style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}
       >
+        {/* Pinned Top-Right Close Button (stays always accessible even when scrolling long episode lists) */}
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="Închide detalii"
+          style={{ touchAction: 'manipulation' }}
+          className="absolute top-3.5 right-3.5 z-30 w-11 h-11 min-w-[44px] min-h-[44px] rounded-full bg-black/75 hover:bg-black/90 text-white border border-white/20 backdrop-blur-md shadow-lg flex items-center justify-center cursor-pointer transition active:scale-95"
+        >
+          <X className="w-5 h-5" />
+        </button>
+
         {/* Scrollable Content */}
         <div className="overflow-y-auto overflow-x-hidden flex-1">
           {/* Hero Backdrop Header */}
@@ -829,17 +909,6 @@ export const RemoteVodDetailModal: React.FC<RemoteVodDetailModalProps> = ({
               aria-hidden="true"
               className="absolute inset-0 bg-gradient-to-t from-[#121318] via-[#121318]/70 to-black/35"
             />
-
-            {/* Top-Right Close Button */}
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="Închide detalii"
-              style={{ touchAction: 'manipulation' }}
-              className="absolute top-3.5 right-3.5 z-20 w-11 h-11 min-w-[44px] min-h-[44px] rounded-full bg-black/60 hover:bg-black/80 text-white border border-white/15 flex items-center justify-center cursor-pointer transition active:scale-95"
-            >
-              <X className="w-5 h-5" />
-            </button>
 
             {/* Poster + Title Hero Cluster (always dark cinema scrim so text stays high-contrast in both Dark & Light modes) */}
             <div className="relative z-10 flex items-end gap-4 w-full pt-8 min-w-0">
@@ -1208,6 +1277,31 @@ export const RemoteVodDetailModal: React.FC<RemoteVodDetailModalProps> = ({
                   </div>
                 )}
 
+                {episodeChunks.length > 1 && (
+                  <div
+                    data-episode-chunks-bar="remote"
+                    className="flex items-center gap-1.5 overflow-x-auto pb-1"
+                  >
+                    {episodeChunks.map((chunk) => {
+                      const active = safeEpisodePageIdx === chunk.index;
+                      return (
+                        <button
+                          key={`rem_ep_chunk_${chunk.index}`}
+                          type="button"
+                          onClick={() => setEpisodePageIdx(chunk.index)}
+                          className={`shrink-0 min-h-[36px] px-3 rounded-full text-xs font-semibold border tabular-nums transition cursor-pointer ${
+                            active
+                              ? 'bg-[#E2BE74] text-black border-[#E2BE74]'
+                              : 'bg-white/[0.06] hover:bg-white/[0.12] text-white/80 border-white/[0.08]'
+                          }`}
+                        >
+                          Ep. {chunk.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
                 {isLoadingMeta && displayedEpisodes.length === 0 ? (
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     {[0, 1, 2, 3].map((i) => (
@@ -1217,9 +1311,9 @@ export const RemoteVodDetailModal: React.FC<RemoteVodDetailModalProps> = ({
                       />
                     ))}
                   </div>
-                ) : displayedEpisodes.length > 0 ? (
+                ) : visibleEpisodes.length > 0 ? (
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                    {displayedEpisodes.map((ep) => {
+                    {visibleEpisodes.map((ep) => {
                       const isCurEp =
                         isCurrentlyPlayingThis &&
                         activeVod?.season === selectedSeason &&

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import tvProxyHandler, {
   resolveVkStreamWindowConfig,
   createBackpressuredSliceStream,
+  createCombinedLiveTsStream,
   isAllowedProxyCaller,
   isBlockedUpstreamSlateUrl,
   pickLivePrewarmSegmentUrl,
@@ -377,4 +378,124 @@ test('pickLivePrewarmSegmentUrl selects segs[len-2] (matching liveSyncDurationCo
     pickLivePrewarmSegmentUrl(masterM3u8, 'http://example.com/master.m3u8'),
     null
   );
+});
+
+test('isAllowedProxyCaller allows Safari/iOS no-referrer <video> cross-site requests to QNAP Cloudflare tunnel while keeping Netlify hotlink block', () => {
+  // filmio.my sets Referrer-Policy: no-referrer, so Safari/iOS native <video src="https://...trycloudflare.com/api/tv-proxy?...">
+  // sends Sec-Fetch-Site: cross-site with NO Origin and NO Referer.
+  assert.equal(
+    isAllowedProxyCaller(
+      new Request(
+        'https://tongue-william-spare-which.trycloudflare.com/api/tv-proxy?url=http://example.com/live.m3u8',
+        {
+          headers: {
+            host: 'tongue-william-spare-which.trycloudflare.com',
+            'sec-fetch-site': 'cross-site',
+            'sec-fetch-dest': 'video',
+            'user-agent':
+              'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.3.1 Safari/605.1.15',
+          },
+        }
+      ),
+      'tongue-william-spare-which.trycloudflare.com'
+    ),
+    true
+  );
+
+  // Explicit foreign Origin or Referer MUST still be blocked even on QNAP tunnel
+  assert.equal(
+    isAllowedProxyCaller(
+      new Request(
+        'https://tongue-william-spare-which.trycloudflare.com/api/tv-proxy?url=http://example.com/live.m3u8',
+        {
+          headers: {
+            host: 'tongue-william-spare-which.trycloudflare.com',
+            origin: 'https://evil-hotlinker.example',
+            'sec-fetch-site': 'cross-site',
+          },
+        }
+      ),
+      'tongue-william-spare-which.trycloudflare.com'
+    ),
+    false
+  );
+
+  // Public Netlify host MUST still block cross-site no-referrer hotlinking
+  assert.equal(
+    isAllowedProxyCaller(
+      new Request('https://filmio.my/api/tv-proxy?url=http://example.com/live.m3u8', {
+        headers: {
+          host: 'filmio.my',
+          'sec-fetch-site': 'cross-site',
+          'sec-fetch-dest': 'video',
+        },
+      }),
+      'filmio.my'
+    ),
+    false
+  );
+});
+
+test('createCombinedLiveTsStream streams firstChunk + restStream in order and cancels mid-stream without ReadableStream locked rejection', async () => {
+  const ac = new AbortController();
+  const restChunks = [new Uint8Array([4, 5]), new Uint8Array([6, 7, 8])];
+  let idx = 0;
+  const restStream = new ReadableStream({
+    pull(ctrl) {
+      if (idx < restChunks.length) {
+        ctrl.enqueue(restChunks[idx++]);
+      } else {
+        ctrl.close();
+      }
+    },
+  });
+  const combined = createCombinedLiveTsStream(
+    new Uint8Array([1, 2, 3]),
+    restStream,
+    ac
+  );
+  const reader = combined.getReader();
+  const out = [];
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    out.push(...value);
+  }
+  assert.deepEqual(out, [1, 2, 3, 4, 5, 6, 7, 8]);
+
+  // Now test abort/cancel mid-stream while restStream reader is actively locked
+  const ac2 = new AbortController();
+  let unhandled = null;
+  const onUnhandled = (err) => {
+    unhandled = err;
+  };
+  process.once('unhandledRejection', onUnhandled);
+  try {
+    let emitted = 0;
+    const slowRest = new ReadableStream({
+      async pull(ctrl) {
+        emitted += 1;
+        await new Promise((r) => setTimeout(r, 15));
+        if (!ac2.signal.aborted) {
+          ctrl.enqueue(new Uint8Array([emitted]));
+        }
+      },
+    });
+    const stream2 = createCombinedLiveTsStream(
+      new Uint8Array([0x47, 0x40]),
+      slowRest,
+      ac2
+    );
+    const r2 = stream2.getReader();
+    const first = await r2.read();
+    assert.deepEqual(Array.from(first.value), [0x47, 0x40]);
+    const second = await r2.read();
+    assert.deepEqual(Array.from(second.value), [1]);
+    await r2.cancel('channel switched');
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(ac2.signal.aborted, true);
+    assert.equal(unhandled, null, `Unexpected unhandled rejection: ${unhandled}`);
+  } finally {
+    process.removeListener('unhandledRejection', onUnhandled);
+  }
 });

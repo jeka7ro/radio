@@ -69,6 +69,17 @@ import {
   isIpadTabletDevice,
 } from '../../utils/platformCapabilities';
 import {
+  autoAlignSubtitleCuesToReference,
+  buildShiftedWebVttFromCues,
+  buildSubtitleCalibrationStorageKey,
+  computeSnapToCueCalibration,
+  getActiveSubtitleTextAtTime,
+  getNearbyDialogueCuesForSnap,
+  loadSavedSubtitleCalibration,
+  saveSubtitleCalibration,
+  type SubtitleSnapAnchor,
+} from '../../utils/subtitleSyncEngine';
+import {
   normalizeVodMediaKey,
   buildFileListSeekUrl,
   replaceUrlQueryParams,
@@ -216,6 +227,8 @@ interface VodNativeHlsPlayerProps {
   subtitleLabel?: string;
   subtitleCues?: SubtitleCue[];
   embeddedSubtitleTracks?: EmbeddedSubtitleTrack[];
+  releaseHint?: string;
+  subReferenceUrl?: string;
   onSelectEmbeddedSubtitle?: (track: EmbeddedSubtitleTrack) => void;
   onApplyAutoSubtitle?: (payload: {
     vttBlobUrl: string;
@@ -318,6 +331,8 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
   subtitleLabel,
   subtitleCues = [],
   embeddedSubtitleTracks = [],
+  releaseHint,
+  subReferenceUrl,
   onSelectEmbeddedSubtitle,
   onApplyAutoSubtitle,
   onOpenSubtitleFinder,
@@ -472,7 +487,45 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
     pct: number;
   } | null>(null);
   const [streamOffsetSec, setStreamOffsetSec] = useState<number>(0);
+  const [isActualStartReady, setIsActualStartReady] = useState<boolean>(true);
   const [subOffsetSec, setSubOffsetSec] = useState<number>(0);
+  const [subRateRatio, setSubRateRatio] = useState<number>(1);
+  const [subAnchorSec, setSubAnchorSec] = useState<number>(0);
+  const [subAutoSyncBadge, setSubAutoSyncBadge] = useState<string | null>(null);
+  const snapAnchorRef = useRef<SubtitleSnapAnchor | null>(null);
+  const autoSyncedTrackKeyRef = useRef<string>('');
+  const subOffsetSecRef = useRef<number>(0);
+  subOffsetSecRef.current = subOffsetSec;
+  const subRateRatioRef = useRef<number>(1);
+  subRateRatioRef.current = subRateRatio;
+  const subAnchorSecRef = useRef<number>(0);
+  subAnchorSecRef.current = subAnchorSec;
+
+  const isMkvNativeSyncedSub = Boolean(
+    subtitleLabel && /\(Sincron\)|MKV\s*•/i.test(subtitleLabel)
+  );
+  const subCalStorageKey = useMemo(
+    () =>
+      buildSubtitleCalibrationStorageKey({
+        imdbId,
+        title,
+        releaseHint,
+        subtitleLabel,
+      }),
+    [imdbId, title, releaseHint, subtitleLabel]
+  );
+
+  const persistSubCalibration = (
+    nextOffset: number,
+    nextRatio: number,
+    nextAnchor: number
+  ) => {
+    saveSubtitleCalibration(subCalStorageKey, {
+      offsetSec: nextOffset,
+      rateRatio: nextRatio,
+      anchorSec: nextAnchor,
+    });
+  };
   const [subFontSize, setSubFontSize] = useState<TvSubFontSize>(() => {
     const profilePrefs = getActiveProfileMediaPrefs();
     if (profilePrefs.defaultSubFontSize) return profilePrefs.defaultSubFontSize;
@@ -1582,6 +1635,12 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
                 // ignore
               }
             }, 24000);
+            const flStartParam = Number(
+              new URL(flStreamUrl, window.location.origin).searchParams.get('start') || 0
+            );
+            if (flStartParam > 1) {
+              setIsActualStartReady(false);
+            }
             const res = await fetch(flStreamUrl, {
               signal: controller.signal,
             });
@@ -1593,6 +1652,17 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
             if (durHeader > 5) {
               setVideoDurationSec(durHeader);
             }
+            let hasCalibratedActualStart = flStartParam <= 1;
+            const rawActualStart = res.headers.get('X-Actual-Start-Sec');
+            if (rawActualStart !== null && rawActualStart.trim() !== '') {
+              const parsedActualStart = Number(rawActualStart);
+              if (Number.isFinite(parsedActualStart) && parsedActualStart >= 0) {
+                streamOffsetRef.current = parsedActualStart;
+                setStreamOffsetSec(parsedActualStart);
+                hasCalibratedActualStart = true;
+              }
+            }
+            setIsActualStartReady(true);
             if (res.status >= 500) {
               isSeekingFileListRef.current = false;
               setIsSeekBuffering(false);
@@ -2039,6 +2109,32 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
 
               bytesAppendedSinceOpen += value.byteLength;
               if (bytesAppendedSinceOpen > 4096) {
+                if (!receivedFirstChunk && !hasCalibratedActualStart && flStartParam > 1) {
+                  hasCalibratedActualStart = true;
+                  try {
+                    const parsedFl = new URL(flStreamUrl, window.location.origin);
+                    const qId = parsedFl.searchParams.get('id') || '';
+                    const qFidx = parsedFl.searchParams.get('fileIdx') || '0';
+                    if (qId) {
+                      const retryActualUrl = `${parsedFl.origin}/api/filelist/actual-start?id=${encodeURIComponent(qId)}&fileIdx=${encodeURIComponent(qFidx)}&start=${Math.floor(flStartParam)}`;
+                      void fetch(retryActualUrl, { signal: controller.signal })
+                        .then((r) => (r.ok ? r.json() : null))
+                        .then((data) => {
+                          if (controller.signal.aborted || videoRef.current !== video) return;
+                          const val = Number(data?.actualStartSec);
+                          if (Number.isFinite(val) && val >= 0) {
+                            streamOffsetRef.current = val;
+                            setStreamOffsetSec(val);
+                          }
+                        })
+                        .catch(() => {
+                          // ignore retry probe failure
+                        });
+                    }
+                  } catch {
+                    // ignore
+                  }
+                }
                 receivedFirstChunk = true;
               }
               if (bytesAppendedSinceOpen >= 1024 * 1024 && hasFiredPlaying) {
@@ -2139,11 +2235,62 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
     };
     video.addEventListener('playing', clearSafariSeekOverlays, { once: true });
     video.addEventListener('canplay', clearSafariSeekOverlays, { once: true });
+    // Calibrate exact MKV/MP4 keyframe start PTS for iPad/iPhone Safari HLS so Super Sync is frame-exact (±30ms instead of ±8s GOP offset)
+    if (effectiveFlUrl.includes('/api/filelist/hls.m3u8')) {
+      try {
+        const parsedEff = new URL(effectiveFlUrl, window.location.origin);
+        const reqStart = Number(parsedEff.searchParams.get('start') || 0);
+        const reqId = parsedEff.searchParams.get('id') || '';
+        const reqFileIdx = parsedEff.searchParams.get('fileIdx') || '0';
+        if (reqId && reqStart > 1) {
+          setIsActualStartReady(false);
+          const actualUrl = `${parsedEff.origin}/api/filelist/actual-start?id=${encodeURIComponent(reqId)}&fileIdx=${encodeURIComponent(reqFileIdx)}&start=${Math.floor(reqStart)}`;
+          const fallbackTimer = window.setTimeout(() => {
+            if (videoRef.current === video) setIsActualStartReady(true);
+          }, 1800);
+          void fetch(actualUrl)
+            .then((r) => (r.ok ? r.json() : null))
+            .then((data) => {
+              window.clearTimeout(fallbackTimer);
+              if (videoRef.current !== video) return;
+              const val = Number(data?.actualStartSec);
+              if (Number.isFinite(val) && val >= 0) {
+                streamOffsetRef.current = val;
+                setStreamOffsetSec(val);
+              }
+              setIsActualStartReady(true);
+            })
+            .catch(() => {
+              window.clearTimeout(fallbackTimer);
+              if (videoRef.current === video) setIsActualStartReady(true);
+            });
+        } else {
+          setIsActualStartReady(true);
+        }
+      } catch {
+        setIsActualStartReady(true);
+      }
+    } else {
+      setIsActualStartReady(true);
+    }
     video.src = effectiveFlUrl;
     video.onloadedmetadata = () => {
       isSeekingFileListRef.current = false;
       appliedStartRef.current = true;
       lastTimeUpdateWallMsRef.current = Date.now();
+      const bStart =
+        video.buffered && video.buffered.length > 0
+          ? video.buffered.start(0)
+          : video.currentTime || 0;
+      const expectedMinAbs =
+        streamOffsetRef.current >= 20
+          ? Math.max(10, streamOffsetRef.current * 0.5)
+          : Math.max(5, streamOffsetRef.current - 12);
+      if (streamOffsetRef.current >= 10 && bStart >= expectedMinAbs) {
+        // Guard against doubling if native HLS preserved absolute container PTS
+        streamOffsetRef.current = 0;
+        setStreamOffsetSec(0);
+      }
       syncVideoDims(video);
       ensureAutoPlay(video);
       setStatus('playing');
@@ -2240,6 +2387,7 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
       type: mediaType,
       season,
       episode,
+      releaseHint,
     })
       .then(async (list) => {
         if (cancelled) return;
@@ -2301,7 +2449,7 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [imdbId, mediaType, season, episode]);
+  }, [imdbId, mediaType, season, episode, releaseHint]);
 
   const handleSelectQuickSubTrack = async (track: OnlineSubtitleTrack) => {
     setLoadingSubTrackId(track.id);
@@ -3633,9 +3781,33 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
     }
   }, [startAtSeconds, status, hlsUrl, forcedAudioIdx, streamOffsetSec]);
 
-  // When a subtitle track changes (URL or label), reset timing offset (never on incremental live SSE cue updates)
+  // When a subtitle track changes (URL or label), restore saved series/release calibration for online subs
+  // or lock cleanly to 0s for native MKV (Sincron) tracks (never reset on incremental live SSE cue updates)
   useEffect(() => {
-    setSubOffsetSec(0);
+    snapAnchorRef.current = null;
+    autoSyncedTrackKeyRef.current = '';
+    setSubAutoSyncBadge(null);
+    if (isMkvNativeSyncedSub) {
+      setSubOffsetSec(0);
+      setSubRateRatio(1);
+      setSubAnchorSec(0);
+    } else {
+      const saved = loadSavedSubtitleCalibration(subCalStorageKey);
+      if (saved) {
+        setSubOffsetSec(saved.offsetSec);
+        setSubRateRatio(saved.rateRatio);
+        setSubAnchorSec(saved.anchorSec);
+        setSubAutoSyncBadge(
+          Math.abs(saved.rateRatio - 1) > 0.0005
+            ? `Memorie (${saved.offsetSec >= 0 ? '+' : ''}${saved.offsetSec.toFixed(1)}s · FPS)`
+            : `Memorie (${saved.offsetSec >= 0 ? '+' : ''}${saved.offsetSec.toFixed(1)}s)`
+        );
+      } else {
+        setSubOffsetSec(0);
+        setSubRateRatio(1);
+        setSubAnchorSec(0);
+      }
+    }
     const video = videoRef.current;
     if (!video) return;
     if (subtitleVttUrl || subtitleLabel) {
@@ -3644,26 +3816,196 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [subtitleVttUrl, subtitleLabel]);
+  }, [subtitleVttUrl, subtitleLabel, subCalStorageKey, isMkvNativeSyncedSub]);
 
-  // Compute active subtitle text for current timestamp (supports simultaneous dual-speaker cues + temporary "Ce a zis?" cues)
+  // Smart Zero-Click Auto-Sync: when an ONLINE subtitle is loaded alongside an MKV that has ANY embedded
+  // text track (e.g. EN/RU), correlate speech cadences automatically to fix recap offsets (±120s) & 25↔23.976fps drift!
+  useEffect(() => {
+    if (
+      isMkvNativeSyncedSub ||
+      !subReferenceUrl ||
+      !subtitleCues ||
+      subtitleCues.length < 12
+    ) {
+      return;
+    }
+    const trackKey = `${subtitleVttUrl || ''}|${subtitleLabel || ''}|${subtitleCues.length}|${subReferenceUrl}`;
+    if (autoSyncedTrackKeyRef.current === trackKey) return;
+
+    let cancelled = false;
+    let retryTimer: number | null = null;
+
+    const runAutoSyncAttempt = async (attempt: number) => {
+      try {
+        const res = await fetch(subReferenceUrl);
+        if (cancelled || !res.ok) return;
+        const data = (await res.json()) as {
+          ok?: boolean;
+          cues?: SubtitleCue[];
+        };
+        if (cancelled) return;
+        const refCues = Array.isArray(data?.cues) ? data.cues : [];
+        if (refCues.length < 15) {
+          // On a brand-new uncached torrent, pipe:3 reference cues stream in over the first ~15s -> 1 gentle retry only!
+          if (attempt === 0) {
+            retryTimer = window.setTimeout(() => {
+              if (!cancelled) void runAutoSyncAttempt(1);
+            }, 14_000);
+          }
+          return;
+        }
+        autoSyncedTrackKeyRef.current = trackKey;
+        const alignment = autoAlignSubtitleCuesToReference(subtitleCues, refCues);
+        if (cancelled || !alignment.applied) return;
+        setSubOffsetSec(alignment.offsetSec);
+        setSubRateRatio(alignment.rateRatio);
+        setSubAnchorSec(0);
+        setSubAutoSyncBadge(`Auto-Sync ${alignment.summaryLabel || ''}`.trim());
+        showTransportToast(`⚡ Subtitrare auto-sincronizată: ${alignment.summaryLabel}`);
+      } catch {
+        // Non-fatal: online subtitle remains usable manually
+      }
+    };
+
+    void runAutoSyncAttempt(0);
+
+    return () => {
+      cancelled = true;
+      if (retryTimer !== null) window.clearTimeout(retryTimer);
+    };
+  }, [isMkvNativeSyncedSub, subReferenceUrl, subtitleVttUrl, subtitleLabel, subtitleCues]);
+
+  // Compute active subtitle text for current timestamp (supports simultaneous dual-speaker cues + FPS calibration + "Ce a zis?" cues)
   const effectiveDisplaySubtitleCues =
     subtitleCues && subtitleCues.length > 0 ? subtitleCues : tempSubCues;
 
-  const activeSubtitleText = useMemo(() => {
-    if (!effectiveDisplaySubtitleCues || effectiveDisplaySubtitleCues.length === 0) return null;
-    const effectiveTime = currentTimeSec - subOffsetSec;
-    const activeLines: string[] = [];
-    for (let i = 0; i < effectiveDisplaySubtitleCues.length; i++) {
-      const c = effectiveDisplaySubtitleCues[i];
-      if (effectiveTime >= c.start && effectiveTime <= c.end) {
-        if (c.text && !activeLines.includes(c.text)) {
-          activeLines.push(c.text);
-        }
-      }
+  const activeSubtitleText = useMemo(
+    () =>
+      getActiveSubtitleTextAtTime(
+        effectiveDisplaySubtitleCues,
+        currentTimeSec,
+        subOffsetSec,
+        subRateRatio,
+        subAnchorSec
+      ),
+    [effectiveDisplaySubtitleCues, currentTimeSec, subOffsetSec, subRateRatio, subAnchorSec]
+  );
+
+  // Crisp <100ms RAM-only subtitle cue-boundary ticker while playing with active subtitles
+  // (eliminates LG webOS / Safari 300-400ms onTimeUpdate jitter with ZERO wasted renders between cues!)
+  const activeSubtitleTextRef = useRef<string | null>(null);
+  activeSubtitleTextRef.current = activeSubtitleText;
+  const effectiveSubCuesRef = useRef<SubtitleCue[] | null | undefined>(null);
+  effectiveSubCuesRef.current = effectiveDisplaySubtitleCues;
+
+  useEffect(() => {
+    if (
+      status !== 'playing' ||
+      isPaused ||
+      !effectiveDisplaySubtitleCues ||
+      effectiveDisplaySubtitleCues.length === 0
+    ) {
+      return;
     }
-    return activeLines.length > 0 ? activeLines.join('\n') : null;
-  }, [effectiveDisplaySubtitleCues, currentTimeSec, subOffsetSec]);
+    const timer = window.setInterval(() => {
+      const v = videoRef.current;
+      if (!v || v.paused || v.seeking || isSeekingFileListRef.current) return;
+      const cues = effectiveSubCuesRef.current;
+      if (!cues || cues.length === 0) return;
+      const nowEff = streamOffsetRef.current + (v.currentTime || 0);
+      const nextText = getActiveSubtitleTextAtTime(
+        cues,
+        nowEff,
+        subOffsetSecRef.current,
+        subRateRatioRef.current,
+        subAnchorSecRef.current
+      );
+      if (nextText !== activeSubtitleTextRef.current) {
+        setCurrentTimeSec(nowEff);
+      }
+    }, 100);
+    return () => window.clearInterval(timer);
+  }, [status, isPaused, effectiveDisplaySubtitleCues]);
+
+  const handleSnapSubtitleToCue = (cueStartSec: number) => {
+    const v = videoRef.current;
+    const nowMediaSec = v
+      ? streamOffsetRef.current + (Number.isFinite(v.currentTime) ? v.currentTime : 0)
+      : currentTimeSec;
+    const { calibration, nextAnchor, detectedFpsLabel } = computeSnapToCueCalibration({
+      cueStartSec,
+      currentMediaTimeSec: nowMediaSec,
+      prevAnchor: snapAnchorRef.current,
+    });
+    snapAnchorRef.current = nextAnchor;
+    setSubOffsetSec(calibration.offsetSec);
+    setSubRateRatio(calibration.rateRatio);
+    setSubAnchorSec(calibration.anchorSec);
+    persistSubCalibration(
+      calibration.offsetSec,
+      calibration.rateRatio,
+      calibration.anchorSec
+    );
+    if (detectedFpsLabel) {
+      setSubAutoSyncBadge(`Auto-FPS ${detectedFpsLabel}`);
+      showTransportToast(`⚡ Drift FPS corectat automat: ${detectedFpsLabel}`);
+    } else {
+      const sign = calibration.offsetSec >= 0 ? '+' : '';
+      setSubAutoSyncBadge(`Sincronizat (${sign}${calibration.offsetSec.toFixed(1)}s)`);
+      showTransportToast(`⚡ Subtitrare sincronizată (${sign}${calibration.offsetSec.toFixed(1)}s)`);
+    }
+  };
+
+  const handleQuickSnapNow = () => {
+    const cues = effectiveSubCuesRef.current;
+    if (!cues || cues.length === 0) {
+      showTransportToast('Nicio subtitrare activă');
+      return;
+    }
+    const v = videoRef.current;
+    const nowMediaSec = v
+      ? streamOffsetRef.current + (Number.isFinite(v.currentTime) ? v.currentTime : 0)
+      : currentTimeSec;
+    const nearby = getNearbyDialogueCuesForSnap(
+      cues,
+      nowMediaSec,
+      subOffsetSecRef.current,
+      subRateRatioRef.current,
+      subAnchorSecRef.current,
+      1,
+      90
+    );
+    if (nearby.length > 0) {
+      handleSnapSubtitleToCue(nearby[0].startSec);
+    } else {
+      showTransportToast('Nicio replică în ±90s');
+    }
+  };
+
+  const handleResetSubSync = () => {
+    snapAnchorRef.current = null;
+    setSubOffsetSec(0);
+    setSubRateRatio(1);
+    setSubAnchorSec(0);
+    setSubAutoSyncBadge(null);
+    persistSubCalibration(0, 1, 0);
+    showTransportToast('Sincronizare subtitrare: 0s');
+  };
+
+  const nearbySnapCueOptions = useMemo(() => {
+    if (openMenu !== 'subtitles' || !effectiveDisplaySubtitleCues || effectiveDisplaySubtitleCues.length === 0) {
+      return [];
+    }
+    return getNearbyDialogueCuesForSnap(
+      effectiveDisplaySubtitleCues,
+      currentTimeSec,
+      subOffsetSec,
+      subRateRatio,
+      subAnchorSec,
+      3,
+      75
+    );
+  }, [openMenu, effectiveDisplaySubtitleCues, currentTimeSec, subOffsetSec, subRateRatio, subAnchorSec]);
 
   const hasActiveSubtitle =
     (subtitleCues && subtitleCues.length > 0) ||
@@ -5695,6 +6037,9 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
     embeddedSubtitleTracks,
     onSelectEmbeddedSubtitle,
     handleSelectQuickSubTrack,
+    handleQuickSnapNow,
+    handleResetSubSync,
+    persistSubCalibration,
     activeSkipSegment,
     isSkipIntroVisible,
     subFontPx,
@@ -5705,11 +6050,15 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
     mediaType,
     season,
     episode,
+    releaseHint,
   });
   remoteSubStateRef.current = {
     embeddedSubtitleTracks,
     onSelectEmbeddedSubtitle,
     handleSelectQuickSubTrack,
+    handleQuickSnapNow,
+    handleResetSubSync,
+    persistSubCalibration,
     activeSkipSegment,
     isSkipIntroVisible,
     subFontPx,
@@ -5720,6 +6069,7 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
     mediaType,
     season,
     episode,
+    releaseHint,
   };
 
   // Super Smart Remote (/remote) live command bridge for VodNativeHlsPlayer
@@ -5845,6 +6195,7 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
                 type: s.mediaType,
                 season: s.season,
                 episode: s.episode,
+                releaseHint: s.releaseHint,
               });
               if (list.length > 0) setAvailableSubs(list);
             }
@@ -5885,10 +6236,21 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
         if (deltaSec !== 0) {
           setSubOffsetSec((prev) => {
             const next = Math.round((prev + deltaSec) * 10) / 10;
+            s.persistSubCalibration(next, subRateRatioRef.current, subAnchorSecRef.current);
             showTransportToast(`Sincron subtitrare: ${next >= 0 ? '+' : ''}${next.toFixed(1)}s`);
             return next;
           });
         }
+        return;
+      }
+
+      if (type === 'sub_offset_reset') {
+        s.handleResetSubSync();
+        return;
+      }
+
+      if (type === 'sub_snap_now') {
+        s.handleQuickSnapNow();
         return;
       }
 
@@ -6591,6 +6953,51 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
     };
   }, []);
 
+  // Build a calibrated local-time WebVTT Blob URL for iOS/iPadOS Safari native fullscreen (<track>),
+  // shifting cues by streamOffsetSec + subOffsetSec + subRateRatio so AirPlay/native fullscreen stays 100% in sync after seek!
+  const [iosSyncedTrackUrl, setIosSyncedTrackUrl] = useState<string | null>(null);
+  useEffect(() => {
+    if (
+      !isIosNativeFullscreen ||
+      !effectiveDisplaySubtitleCues ||
+      effectiveDisplaySubtitleCues.length === 0
+    ) {
+      setIosSyncedTrackUrl(null);
+      return;
+    }
+    const localShiftStreamOffset =
+      hlsUrl && (hlsUrl.includes('/api/filelist/') || hlsUrl.includes('/api/youtube/stream'))
+        ? streamOffsetSec
+        : 0;
+    const vttText = buildShiftedWebVttFromCues(effectiveDisplaySubtitleCues, {
+      streamOffsetSec: localShiftStreamOffset,
+      subOffsetSec,
+      rateRatio: subRateRatio,
+      anchorSec: subAnchorSec,
+    });
+    const blobUrl = URL.createObjectURL(
+      new Blob([vttText], { type: 'text/vtt;charset=utf-8' })
+    );
+    setIosSyncedTrackUrl(blobUrl);
+    return () => {
+      try {
+        URL.revokeObjectURL(blobUrl);
+      } catch {
+        // ignore
+      }
+    };
+  }, [
+    isIosNativeFullscreen,
+    effectiveDisplaySubtitleCues,
+    hlsUrl,
+    streamOffsetSec,
+    subOffsetSec,
+    subRateRatio,
+    subAnchorSec,
+  ]);
+
+  const effectiveNativeTrackUrl = iosSyncedTrackUrl || subtitleVttUrl;
+
   // Keep native <video> textTracks disabled during inline playback so only the custom Filmio subtitle box renders (never double subtitles).
   // Only enable our custom Romanian <track> while iOS native fullscreen (webkitDisplayingFullscreen) is active.
   useEffect(() => {
@@ -6607,7 +7014,7 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
           const track = v.textTracks[i];
           const isOurRoTrack =
             inIosFs &&
-            Boolean(subtitleVttUrl && hasActiveSubtitle) &&
+            Boolean(effectiveNativeTrackUrl && hasActiveSubtitle) &&
             (track.language === 'ro' ||
               track.label === (subtitleLabel || 'Română'));
           const desiredMode = isOurRoTrack ? 'showing' : 'disabled';
@@ -6644,7 +7051,7 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
       v.removeEventListener('webkitbeginfullscreen', onWebkitBeginFs);
       v.removeEventListener('webkitendfullscreen', onWebkitEndFs);
     };
-  }, [hlsUrl, subtitleVttUrl, hasActiveSubtitle, subtitleLabel, onHideOsd]);
+  }, [hlsUrl, effectiveNativeTrackUrl, hasActiveSubtitle, subtitleLabel, onHideOsd]);
 
   // Focus floating Skip Intro / Auto-Next button when visible, WITHOUT hijacking focus onto
   // Play/OSD buttons on passive OSD wake (video start, mouse hover, pause) so ArrowLeft/ArrowRight
@@ -6870,6 +7277,15 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
       >
         <video
           ref={videoRef}
+          data-vod-player-video="true"
+          data-stream-offset-sec={String(streamOffsetSec)}
+          data-actual-start-ready={isActualStartReady ? '1' : '0'}
+          data-is-filelist-stream={
+            isFileListStream || Boolean(hlsUrl?.includes('/api/filelist/hls.m3u8'))
+              ? '1'
+              : '0'
+          }
+          data-vod-duration-sec={String(Math.floor(effectiveDurationSec || 0))}
           controls={false}
           playsInline
           webkit-playsinline="true"
@@ -7260,27 +7676,27 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
               );
             }
             setCurrentTimeSec((prev) => {
-              if (isOsdVisible || openMenu !== 'none' || showNextEpisodePrompt) {
-                return Math.abs(prev - effectiveTime) < 0.5 ? prev : effectiveTime;
-              }
               if (effectiveDisplaySubtitleCues && effectiveDisplaySubtitleCues.length > 0) {
-                const prevSubT = prev - subOffsetSec;
-                const nextSubT = effectiveTime - subOffsetSec;
-                let prevText: string | null = null;
-                let nextText: string | null = null;
-                for (let i = 0; i < effectiveDisplaySubtitleCues.length; i++) {
-                  const c = effectiveDisplaySubtitleCues[i];
-                  if (prevText === null && prevSubT >= c.start && prevSubT <= c.end) {
-                    prevText = c.text;
-                  }
-                  if (nextText === null && nextSubT >= c.start && nextSubT <= c.end) {
-                    nextText = c.text;
-                  }
-                  if (prevText !== null && nextText !== null) break;
-                }
+                const prevText = getActiveSubtitleTextAtTime(
+                  effectiveDisplaySubtitleCues,
+                  prev,
+                  subOffsetSec,
+                  subRateRatio,
+                  subAnchorSec
+                );
+                const nextText = getActiveSubtitleTextAtTime(
+                  effectiveDisplaySubtitleCues,
+                  effectiveTime,
+                  subOffsetSec,
+                  subRateRatio,
+                  subAnchorSec
+                );
                 if (prevText !== nextText) {
                   return effectiveTime;
                 }
+              }
+              if (isOsdVisible || openMenu !== 'none' || showNextEpisodePrompt) {
+                return Math.abs(prev - effectiveTime) < 0.5 ? prev : effectiveTime;
               }
               return Math.abs(prev - effectiveTime) < 2.5 ? prev : effectiveTime;
             });
@@ -7377,11 +7793,11 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
           }}
           className={`relative z-10 w-full h-full transition-transform duration-200 ease-out ${resolvedVideoFitClass} bg-black`}
         >
-          {subtitleVttUrl && hasActiveSubtitle && (
+          {effectiveNativeTrackUrl && hasActiveSubtitle && (
             <track
-              key={subtitleVttUrl}
+              key={effectiveNativeTrackUrl}
               kind="subtitles"
-              src={subtitleVttUrl}
+              src={effectiveNativeTrackUrl}
               srcLang="ro"
               label={subtitleLabel || 'Română'}
             />
@@ -7968,6 +8384,7 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
                           : poster
                       }
                       alt={title || ''}
+                      referrerPolicy="no-referrer"
                       onError={(e) => {
                         const target = e.currentTarget;
                         const zvyozdyCdn = 'https://avatars.mds.yandex.net/get-kinopoisk-image/4486454/c06e5be9-ca78-479e-bfae-0f24e43bb452/360';
@@ -7983,13 +8400,15 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
                         }
                         if (
                           backdropUrl &&
+                          !target.dataset.triedBackdrop &&
                           target.src !== backdropUrl &&
                           !backdropUrl.includes('tt31712367') &&
                           !backdropUrl.includes('5508530')
                         ) {
+                          target.dataset.triedBackdrop = '1';
                           target.src = backdropUrl;
-                        } else if (!target.src.includes('/posters/zvyozdy.jpg')) {
-                          target.src = '/posters/zvyozdy.jpg';
+                        } else {
+                          target.style.display = 'none';
                         }
                       }}
                       className="w-full h-full object-cover"
@@ -9005,36 +9424,71 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
                           </div>
                         </div>
 
-                        {/* Subtitle Timing Offset (-0.5s / 0s / +0.5s) */}
+                        {/* Smart Subtitle Timing Sync: 1-Tap "A vorbit acum" + Auto-FPS Drift + Fine Offset */}
                         <div className="pt-2 border-t border-white/10 space-y-1.5">
                           <div className="flex items-center justify-between text-[11px] font-medium text-white/75">
                             <span className="inline-flex items-center gap-1">
                               <Clock className="w-3.5 h-3.5" />
-                              Sincronizare Timp:
+                              Sincronizare Smart:
                             </span>
                             <span className="tabular-nums text-white font-bold">
                               {subOffsetSec > 0
                                 ? `+${subOffsetSec}s`
                                 : `${subOffsetSec}s`}
+                              {Math.abs(subRateRatio - 1) > 0.0005 && (
+                                <span className="ml-1 text-[10px] text-emerald-300 font-semibold">
+                                  · FPS
+                                </span>
+                              )}
                             </span>
                           </div>
+                          {subAutoSyncBadge && (
+                            <div className="px-2 py-1 rounded-lg bg-emerald-500/15 border border-emerald-400/30 text-[10px] font-semibold text-emerald-200 flex items-center gap-1">
+                              <Sparkles className="w-3 h-3 shrink-0" />
+                              <span className="truncate">{subAutoSyncBadge}</span>
+                            </div>
+                          )}
+                          {nearbySnapCueOptions.length > 0 && (
+                            <div className="space-y-1">
+                              <div className="text-[10px] font-semibold uppercase tracking-wider text-emerald-300/90">
+                                A vorbit acum — apasă replica auzită:
+                              </div>
+                              {nearbySnapCueOptions.map((opt) => (
+                                <div key={`snap_cue_${opt.index}`} data-vod-popover-row="true">
+                                  <button
+                                    type="button"
+                                    onFocus={() => onWakeOsd?.()}
+                                    onClick={() => handleSnapSubtitleToCue(opt.startSec)}
+                                    className="w-full px-2.5 py-1.5 rounded-xl bg-emerald-500/14 hover:bg-emerald-500/24 border border-emerald-400/30 text-left text-[11px] text-white flex items-center justify-between gap-2 transition-all focus:outline-none focus:bg-white focus:text-zinc-950 focus:ring-2 focus:ring-white cursor-pointer"
+                                  >
+                                    <span className="truncate font-medium">
+                                      „{opt.previewText}”
+                                    </span>
+                                    <span className="tabular-nums text-[10px] font-bold text-emerald-300 shrink-0">
+                                      {opt.deltaSec > 0 ? `+${opt.deltaSec}s` : `${opt.deltaSec}s`}
+                                    </span>
+                                  </button>
+                                </div>
+                              ))}
+                            </div>
+                          )}
                           <div
                             data-vod-popover-row="true"
                             className="grid grid-cols-5 gap-1"
                           >
-                            {([-10, -1, 0, 1, 10] as const).map((delta) => (
+                            {([-5, -1, 0, 1, 5] as const).map((delta) => (
                               <button
                                 key={`sub_sync_${delta}`}
                                 type="button"
                                 onFocus={() => onWakeOsd?.()}
                                 onClick={() => {
                                   if (delta === 0) {
-                                    setSubOffsetSec(0);
-                                    showTransportToast('Sincronizare subtitrare: 0s');
+                                    handleResetSubSync();
                                     return;
                                   }
                                   setSubOffsetSec((prev) => {
                                     const next = Number((prev + delta).toFixed(1));
+                                    persistSubCalibration(next, subRateRatio, subAnchorSec);
                                     showTransportToast(
                                       `Sincronizare subtitrare: ${next > 0 ? `+${next}s` : `${next}s`}`
                                     );
@@ -9049,9 +9503,9 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
                           </div>
                           <div
                             data-vod-popover-row="true"
-                            className="grid grid-cols-2 gap-1.5"
+                            className="grid grid-cols-4 gap-1"
                           >
-                            {([-0.5, 0.5] as const).map((delta) => (
+                            {([-0.5, -0.2, 0.2, 0.5] as const).map((delta) => (
                               <button
                                 key={`sub_sync_fine_${delta}`}
                                 type="button"
@@ -9059,6 +9513,7 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
                                 onClick={() => {
                                   setSubOffsetSec((prev) => {
                                     const next = Number((prev + delta).toFixed(1));
+                                    persistSubCalibration(next, subRateRatio, subAnchorSec);
                                     showTransportToast(
                                       `Sincronizare subtitrare: ${next > 0 ? `+${next}s` : `${next}s`}`
                                     );
@@ -9067,7 +9522,7 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
                                 }}
                                 className="py-1 rounded-full bg-white/10 hover:bg-white/20 text-white/90 text-[11px] tabular-nums font-semibold transition-all focus:outline-none focus:bg-white focus:text-zinc-950 focus:ring-2 focus:ring-white focus:scale-[1.03] cursor-pointer"
                               >
-                                {delta > 0 ? `+${delta}s (fin)` : `${delta}s (fin)`}
+                                {delta > 0 ? `+${delta}s` : `${delta}s`}
                               </button>
                             ))}
                           </div>

@@ -116,7 +116,8 @@ export function normalizeEpgLookupKey(
     .replace(/\([^+)]*\)/g, ' ')
     .split('/')[0]
     .replace(/\.(ro|ru|md|uk|gb|us|de|fr|it|es|ua|by|kz)(@\w+)?$/i, '')
-    .replace(/\b(hd|fhd|uhd|4k|sd|live|orig|50fps|архив)\b/gi, ' ');
+    .replace(/\b(hd|fhd|uhd|4k|sd|live|orig|50fps|архив)\b/gi, ' ')
+    .replace(/\s+(ro|md|ru|ua|uk|gb|us|de|fr|it|es|by|kz)\s*$/i, ' ');
 
   const cleanBase = base.replace(/[^a-z0-9а-яё+]+/gi, '').trim();
   if (!stripGenericWords) {
@@ -124,7 +125,7 @@ export function normalizeEpgLookupKey(
   }
 
   const stripped = base
-    .replace(/\b(tv|тв|канал|channel|телеканал|romania|russia|moldova)\b/gi, ' ')
+    .replace(/\b(tv|тв|канал|channel|телеканал|romania|russia|moldova|chisinau)\b/gi, ' ')
     .replace(/[^a-z0-9а-яё+]+/gi, '')
     .trim();
 

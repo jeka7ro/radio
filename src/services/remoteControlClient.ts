@@ -8,7 +8,14 @@ import type {
   RemoteCommandType,
   RemoteDeviceState,
   RemoteProfileSummary,
+  RemoteSyncTickEvent,
 } from '../utils/remoteControlProtocol';
+import {
+  estimateClockOffsetFromSamples,
+  type ClockCalibrationResult,
+  type ClockPingSample,
+  type WatchSyncAnchor,
+} from '../utils/watchSyncEngine';
 
 export type RemoteTransportKind = 'lan-sse' | 'bridge-sse' | 'cloud-fallback';
 
@@ -175,6 +182,71 @@ export async function sendRemoteCommand(
   }
 }
 
+export async function calibrateRemoteServerClock(
+  endpoint?: ResolvedRemoteEndpoint
+): Promise<ClockCalibrationResult> {
+  const ep = endpoint || getSyncRemoteApiEndpoint();
+  // Never hit Netlify serverless for clock pings — Watch Sync clock runs strictly on local QNAP LAN/Bridge SSE
+  if (!ep.supportsSse) {
+    return { offsetMs: 0, bestRttMs: 0 };
+  }
+  const url = `${ep.baseOrigin}/api/remote/clock`;
+  const samples: ClockPingSample[] = [];
+  for (let i = 0; i < 3; i += 1) {
+    const clientSentMs = Date.now();
+    try {
+      const res = await fetch(url, { cache: 'no-store' });
+      const clientRecvMs = Date.now();
+      if (!res.ok) continue;
+      const data = (await res.json().catch(() => null)) as { serverTime?: number } | null;
+      if (typeof data?.serverTime === 'number' && data.serverTime > 0) {
+        samples.push({ clientSentMs, serverTimeMs: data.serverTime, clientRecvMs });
+      }
+    } catch {
+      // ignore transient LAN hiccup
+    }
+  }
+  return estimateClockOffsetFromSamples(samples);
+}
+
+export async function publishRemoteSyncTick(
+  payload: {
+    profileId: string;
+    deviceId: string;
+    mode: 'vod' | 'live_tv';
+    syncAnchor: WatchSyncAnchor;
+  },
+  endpoint?: ResolvedRemoteEndpoint
+): Promise<{ ok: boolean; watcherCount: number; serverTime: number }> {
+  const ep = endpoint || getSyncRemoteApiEndpoint();
+  // Strict zero-Netlify-egress guard: only publish sub-second sync ticks over local QNAP LAN/Bridge SSE!
+  if (!ep.supportsSse) {
+    return { ok: false, watcherCount: 0, serverTime: Date.now() };
+  }
+  const url = `${ep.baseOrigin}/api/remote/sync-tick`;
+  try {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      cache: 'no-store',
+    });
+    if (!res.ok) return { ok: false, watcherCount: 0, serverTime: Date.now() };
+    const data = (await res.json().catch(() => null)) as {
+      ok?: boolean;
+      watcherCount?: number;
+      serverTime?: number;
+    } | null;
+    return {
+      ok: Boolean(data?.ok),
+      watcherCount: Number(data?.watcherCount || 0),
+      serverTime: Number(data?.serverTime || Date.now()),
+    };
+  } catch {
+    return { ok: false, watcherCount: 0, serverTime: Date.now() };
+  }
+}
+
 export interface RemoteSubscriptionHandle {
   close: () => void;
 }
@@ -188,6 +260,7 @@ export function subscribeRemoteDevices(
       profiles: RemoteProfileSummary[];
       serverTime: number;
     }) => void;
+    onSyncTick?: (tick: RemoteSyncTickEvent) => void;
     onConnectionChange?: (connected: boolean) => void;
   }
 ): RemoteSubscriptionHandle {
@@ -230,6 +303,18 @@ export function subscribeRemoteDevices(
 
     es.addEventListener('snapshot', handlePayload as EventListener);
     es.addEventListener('devices', handlePayload as EventListener);
+    if (callbacks.onSyncTick) {
+      es.addEventListener('sync_tick', ((ev: MessageEvent) => {
+        try {
+          const parsed = JSON.parse(String(ev.data || '{}')) as RemoteSyncTickEvent;
+          if (parsed && parsed.deviceId && parsed.syncAnchor) {
+            callbacks.onSyncTick?.(parsed);
+          }
+        } catch {
+          // ignore malformed sync_tick
+        }
+      }) as EventListener);
+    }
     es.onopen = () => {
       callbacks.onConnectionChange?.(true);
     };

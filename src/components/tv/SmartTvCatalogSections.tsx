@@ -1117,14 +1117,22 @@ export const SmartTvCatalogSections: React.FC<any> = React.memo(({
             fetch('https://v3-cinemeta.strem.io/catalog/series/top.json').then((r) =>
               r.ok ? r.json() : { metas: [] }
             ),
-            fetch(
-              'https://kinopoiskapiunofficial.tech/api/v2.2/films?type=ALL&order=NUM_VOTE&yearFrom=2025&yearTo=2026&page=1',
-              {
-                headers: {
-                  'X-API-KEY': '8c8e1a50-6322-4135-8875-5d40a5420d86',
-                },
-              }
-            ).then((r) => (r.ok ? r.json() : { items: [] })),
+            (() => {
+              const kpCtrl = new AbortController();
+              const kpTimer = window.setTimeout(() => kpCtrl.abort(), 4000);
+              return fetch(
+                'https://kinopoiskapiunofficial.tech/api/v2.2/films?countries=34&type=ALL&order=NUM_VOTE&yearFrom=2025&yearTo=2026&page=1',
+                {
+                  headers: {
+                    'X-API-KEY': '8c8e1a50-6322-4135-8875-5d40a5420d86',
+                  },
+                  signal: kpCtrl.signal,
+                }
+              )
+                .then((r) => (r.ok ? r.json() : { items: [] }))
+                .catch(() => ({ items: [] }))
+                .finally(() => window.clearTimeout(kpTimer));
+            })(),
           ]);
 
         if (cancelled) return;
@@ -1193,6 +1201,7 @@ export const SmartTvCatalogSections: React.FC<any> = React.memo(({
               nameOriginal: f.nameOriginal || f.nameEn,
               kpId: String(f.kinopoiskId),
             });
+            if (!isRuKp) continue;
             const cardFields = pickKinopoiskCardFields({
               isRussian: isRuKp,
               uiLang: 'ro',

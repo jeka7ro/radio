@@ -12,51 +12,46 @@ export default async (req) => {
     const name = (reqUrl.searchParams.get('name') || '').trim();
 
     const feedUrls = getEpgFeedUrlsForCountry(country);
-    const results = await Promise.allSettled(
-      feedUrls.map((u) => fetchAndParseXmltvFeed(u, { includeArchive: true }))
-    );
 
-    const mergedArchive = {};
-    const mergedKeyMap = {};
-
-    for (const r of results) {
-      if (r.status !== 'fulfilled') continue;
-      for (const [cid, entry] of Object.entries(r.value.archiveChannels || {})) {
-        const prev = mergedArchive[cid];
-        if (!prev || (entry?.programmes?.length || 0) > (prev?.programmes?.length || 0)) {
-          mergedArchive[cid] = entry;
-        }
+    const lookupInFeed = (feed) => {
+      const arch = feed?.archiveChannels || {};
+      const km = feed?.keyMap || {};
+      let found;
+      if (tvgId) {
+        const cleanId = tvgId.replace(/@\w+$/, '');
+        found =
+          arch[tvgId] ||
+          arch[cleanId] ||
+          arch[km[normalizeEpgKey(cleanId, false)]] ||
+          arch[km[normalizeEpgKey(cleanId, true)]];
       }
-      for (const [k, v] of Object.entries(r.value.keyMap || {})) {
-        const prevId = mergedKeyMap[k];
-        if (
-          !prevId ||
-          ((mergedArchive[prevId]?.programmes?.length || 0) === 0 &&
-            (mergedArchive[v]?.programmes?.length || 0) > 0)
-        ) {
-          mergedKeyMap[k] = v;
-        }
+      if ((!found || !found.programmes?.length) && name) {
+        const nk1 = normalizeEpgKey(name, false);
+        const nk2 = normalizeEpgKey(name, true);
+        found =
+          (nk1 && arch[km[nk1]]) ||
+          (nk2 && arch[km[nk2]]) ||
+          found;
       }
-    }
+      return found;
+    };
 
+    // Query primary feed FIRST (avoids parsing two massive 20MB+ gzipped 7-day XMLTV feeds in parallel
+    // which caused 10s Netlify serverless timeouts); only fall back to secondary feed if primary misses.
     let matchedEntry;
-
-    if (tvgId) {
-      const cleanId = tvgId.replace(/@\w+$/, '');
-      matchedEntry =
-        mergedArchive[tvgId] ||
-        mergedArchive[cleanId] ||
-        mergedArchive[mergedKeyMap[normalizeEpgKey(cleanId, false)]] ||
-        mergedArchive[mergedKeyMap[normalizeEpgKey(cleanId, true)]];
-    }
-
-    if (!matchedEntry && name) {
-      const nk1 = normalizeEpgKey(name, false);
-      const nk2 = normalizeEpgKey(name, true);
-      matchedEntry =
-        (nk1 && mergedArchive[mergedKeyMap[nk1]]) ||
-        (nk2 && mergedArchive[mergedKeyMap[nk2]]) ||
-        undefined;
+    for (const u of feedUrls) {
+      try {
+        const feed = await fetchAndParseXmltvFeed(u, { includeArchive: true });
+        const cand = lookupInFeed(feed);
+        if (cand && (cand.programmes?.length || 0) > (matchedEntry?.programmes?.length || 0)) {
+          matchedEntry = cand;
+        }
+        if ((matchedEntry?.programmes?.length || 0) > 0) {
+          break;
+        }
+      } catch {
+        // try next fallback feed
+      }
     }
 
     return new Response(

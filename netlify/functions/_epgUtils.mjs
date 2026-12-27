@@ -59,13 +59,15 @@ export function normalizeEpgKey(raw, stripGenericWords = false) {
       ' '
     )
     .replace(/\[[^\]]*\]/g, ' ')
-    .replace(/\b(hd|fhd|uhd|4k|sd|live|orig|50fps|romania|russia)\b/gi, ' ');
+    .replace(/\b(hd|fhd|uhd|4k|sd|live|orig|50fps|romania|russia|moldova)\b/gi, ' ')
+    .replace(/\s+(ro|md|ru|ua|uk|gb|us|de|fr|it|es|by|kz)\s*$/i, ' ');
 
   if (stripGenericWords) {
-    s = s.replace(/\b(tv|тв|канал|channel|телеканал)\b/gi, ' ');
+    s = s.replace(/\b(tv|тв|канал|channel|телеканал|chisinau|chișinău)\b/gi, ' ');
   }
 
-  return s.replace(/[^a-z0-9а-яё+]+/gi, '').trim();
+  const cleaned = s.replace(/[^a-z0-9а-яё+]+/gi, '').trim();
+  return cleaned;
 }
 
 function toYmdIntUtc(ms) {

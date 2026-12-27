@@ -376,22 +376,47 @@ export function preloadAllPlatformCatalogIds(): void {
   const baseAddonUrl =
     'https://7a82163c306e-stremio-netflix-catalog-addon.baby-beamup.club/catalog';
 
+  const tasks: Array<{ platId: StreamingPlatformId; url: string }> = [];
   for (const plat of STREAMING_PLATFORMS) {
     for (const mType of ['series', 'movie'] as const) {
-      fetch(`${baseAddonUrl}/${mType}/${plat.addonCode}.json`)
-        .then((r) => (r.ok ? r.json() : null))
-        .then((data) => {
-          if (Array.isArray(data?.metas)) {
-            for (const m of data.metas) {
-              if (m?.id && !platformByImdbMap.has(m.id)) {
-                platformByImdbMap.set(m.id, plat.id);
-              }
-            }
-          }
-        })
-        .catch(() => {});
+      tasks.push({
+        platId: plat.id,
+        url: `${baseAddonUrl}/${mType}/${plat.addonCode}.json`,
+      });
     }
   }
+
+  void (async () => {
+    const batchSize = 3;
+    for (let i = 0; i < tasks.length; i += batchSize) {
+      const batch = tasks.slice(i, i + batchSize);
+      await Promise.all(
+        batch.map(async ({ platId, url }) => {
+          const ctrl = new AbortController();
+          const timer =
+            typeof window !== 'undefined'
+              ? window.setTimeout(() => ctrl.abort(), 6000)
+              : null;
+          try {
+            const r = await fetch(url, { signal: ctrl.signal });
+            if (!r.ok) return;
+            const data = await r.json();
+            if (Array.isArray(data?.metas)) {
+              for (const m of data.metas) {
+                if (m?.id && !platformByImdbMap.has(m.id)) {
+                  platformByImdbMap.set(m.id, platId);
+                }
+              }
+            }
+          } catch {
+            // ignore
+          } finally {
+            if (timer !== null) window.clearTimeout(timer);
+          }
+        })
+      );
+    }
+  })();
 }
 
 export function matchKnownStudioKey(rawName: string): KnownStudioKey | undefined {

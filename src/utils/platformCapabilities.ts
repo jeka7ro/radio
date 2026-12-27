@@ -297,3 +297,31 @@ export function shouldPrewarmYoutubeMusicIframe(params: {
   }
   return true;
 }
+
+/**
+ * Determines whether Live TV should prefer Apple's native AVFoundation HLS engine
+ * (`<video src>`) instead of `hls.js` ManagedMediaSource + progressive FetchLoader.
+ * Covers iOS/iPadOS Safari & CriOS as well as macOS Desktop Safari (17+/18+/27+),
+ * while keeping `hls.js` on Chromium/Chrome/Edge/Firefox and Smart TVs (webOS/Tizen).
+ */
+export function shouldPreferNativeLiveHls(facts: {
+  userAgent: string;
+  platform?: string;
+  maxTouchPoints?: number;
+  isRealIosWebKit?: boolean;
+  canPlayNativeHls: boolean;
+}): boolean {
+  if (!facts.canPlayNativeHls) return false;
+  const ua = String(facts.userAgent || '');
+  const isIosMobile =
+    Boolean(facts.isRealIosWebKit) &&
+    (/iPhone|iPad|iPod/i.test(ua) ||
+      (facts.platform === 'MacIntel' && Number(facts.maxTouchPoints || 0) > 1));
+  if (isIosMobile) return true;
+  const isAppleSafari =
+    /Safari/i.test(ua) &&
+    !/Chrome|Chromium|CriOS|FxiOS|Edg|OPR|Firefox|Android|Web0S|WebOS|Tizen|SmartTV|SMART-TV/i.test(
+      ua
+    );
+  return isAppleSafari;
+}

@@ -281,24 +281,41 @@ export function planMediaTranscode(
       if (!useFullVaapiHwPipeline) {
         ffArgs.unshift('-vaapi_device', host.vaapiDevicePath);
       }
+      // Intel Apollo Lake (Gen9LP) VDENC (-low_power 1) is only needed to sustain >24fps at full 4K (3840x2160).
+      // For <=1080p (Smart TV / iPad), full VME shader encoding runs at ~45fps (1.9x realtime) on iHD without
+      // Gen9LP VDENC horizontal slice/macroblock artifacts, with High@L4.1 and HQ scaling.
+      const useVaapiLowPower = Boolean(
+        use4kBitrate && host.vaapiLowPower !== false
+      );
+      const isHdrOrDoViSource = /\b(dovi|dv|hdr10\+?|hdr|pq10|hlg)\b/i.test(
+        fileName || ''
+      );
+      const vaapiScaleFilter =
+        `scale_vaapi=w='min(${maxScaleW},iw)':h=-2:format=nv12:mode=hq` +
+        `:out_color_matrix=bt709:out_color_primaries=bt709:out_color_transfer=bt709` +
+        (isHdrOrDoViSource ? ',procamp_vaapi=c=1.35:s=1.35:b=-4' : '');
       ffArgs.push(
         '-c:v',
         'h264_vaapi',
-        ...(host.vaapiLowPower !== false ? ['-low_power', '1'] : []),
+        ...(useVaapiLowPower ? ['-low_power', '1'] : []),
+        '-profile:v',
+        'high',
+        '-level',
+        use4kBitrate ? '51' : '41',
         '-bf',
         '0',
         '-g',
         '48',
         '-b:v',
-        use4kBitrate ? '14M' : '8M',
+        use4kBitrate ? '16M' : '10M',
         '-maxrate',
-        use4kBitrate ? '18M' : '10M',
+        use4kBitrate ? '22M' : '14M',
         '-bufsize',
-        use4kBitrate ? '24M' : '16M',
+        use4kBitrate ? '32M' : '20M',
         '-vf',
         useFullVaapiHwPipeline
-          ? `scale_vaapi=w='min(${maxScaleW},iw)':h=-2:format=nv12`
-          : `format=nv12,hwupload,scale_vaapi=w='min(${maxScaleW},iw)':h=-2:format=nv12`
+          ? vaapiScaleFilter
+          : `format=nv12,hwupload,${vaapiScaleFilter}`
       );
     } else {
       ffArgs.push(

@@ -4,6 +4,7 @@ import zlib from 'node:zlib';
 import {
   getEpgFeedUrlsForCountry,
   mergeEpgFeedResults,
+  normalizeEpgKey,
   parseXmltvStreamChunks,
   parseXmltvTimestampFast,
 } from '../netlify/functions/_epgUtils.mjs';
@@ -135,4 +136,39 @@ test('parseXmltvTimestampFast matches Date.parse across UTC, +0300, -0500 and re
   );
   assert.equal(parseXmltvTimestampFast('bad'), 0);
   assert.equal(parseXmltvTimestampFast(''), 0);
+});
+
+test('normalizeEpgKey strips trailing RO/MD country suffixes so Romanian/Moldovan TV archive & EPG match cleanly', async () => {
+  assert.equal(normalizeEpgKey('Pro TV RO', false), 'protv');
+  assert.equal(normalizeEpgKey('DIGI 24 HD RO', false), 'digi24');
+  assert.equal(normalizeEpgKey('Antena 1 HD RO', false), 'antena1');
+  assert.equal(normalizeEpgKey('HBO HD RO', false), 'hbo');
+  assert.equal(normalizeEpgKey('Pro TV Chisinau HD MD', true), 'pro');
+  // Preserve leading country tokens like "RU TV"
+  assert.equal(normalizeEpgKey('RU TV', false), 'rutv');
+
+  // Verify end-to-end XMLTV archive parsing matches "Pro TV RO" / "DIGI 24 HD RO"
+  const nowMs = Date.parse('2026-12-24T19:00:00Z');
+  const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<tv>
+  <channel id="protv.ro"><display-name>PRO TV HD</display-name></channel>
+  <channel id="digi24.ro"><display-name>Digi 24 HD</display-name></channel>
+  <programme start="20261224160000 +0200" stop="20261224170000 +0200" channel="protv.ro">
+    <title>Știrile PRO TV</title>
+  </programme>
+  <programme start="20261224150000 +0200" stop="20261224160000 +0200" channel="digi24.ro">
+    <title>Jurnal Digi24</title>
+  </programme>
+</tv>`;
+  const parsed = await parseXmltvStreamChunks([Buffer.from(xml, 'utf8')], {
+    isGzip: false,
+    includeArchive: true,
+    now: nowMs,
+  });
+  const proId = parsed.keyMap[normalizeEpgKey('Pro TV RO', false)];
+  const digiId = parsed.keyMap[normalizeEpgKey('DIGI 24 HD RO', false)];
+  assert.equal(proId, 'protv.ro');
+  assert.equal(digiId, 'digi24.ro');
+  assert.equal(parsed.archiveChannels[proId].programmes.length, 1);
+  assert.equal(parsed.archiveChannels[digiId].programmes.length, 1);
 });

@@ -5,12 +5,12 @@ import type {
   RemoteVodState,
 } from './remoteControlProtocol';
 
-export const APPLE_CONTROL_CENTER_AUTO_STORAGE_KEY = 'filmio_apple_cc_auto_v1';
+export const APPLE_CONTROL_CENTER_AUTO_STORAGE_KEY = 'filmio_apple_cc_auto_v2';
 
 /**
- * Reads the persisted auto-activation preference for Apple Control Center.
- * Defaults to `true` (auto-arm on load + first touch anywhere in /remote) unless the user
- * explicitly toggled it OFF (`'0'` / `'false'`).
+ * Reads the persisted opt-in preference for Apple Control Center display.
+ * STRICTLY defaults to `false` (disabled) so opening `/remote` on PC, Mac, iPad, or iPhone
+ * NEVER silently plays background audio or hijacks OS MediaSession / calls / lid-close events.
  */
 export function readAppleControlCenterAutoPref(
   storage?: Pick<Storage, 'getItem'> | null
@@ -22,26 +22,22 @@ export function readAppleControlCenterAutoPref(
         : typeof window !== 'undefined'
           ? window.localStorage
           : null;
-    if (!store) return true;
+    if (!store) return false;
     const raw = store.getItem(APPLE_CONTROL_CENTER_AUTO_STORAGE_KEY);
-    if (raw === '0' || raw === 'false') return false;
-    return true;
+    return raw === '1' || raw === 'true';
   } catch {
-    return true;
+    return false;
   }
 }
 
 /**
- * Decides whether an iOS/iPadOS/macOS `navigator.mediaSession` `'pause'` callback
- * was an intentional user tap on Lock Screen / Control Center vs an OS audio-focus
- * interruption (incoming phone call, FaceTime, Siri, WhatsApp voice note, Instagram/YouTube).
- *
- * When a phone call rings on iPhone, iOS interrupts `AVAudioSession`, pauses the silent
- * keepalive `<audio>` element (`audioElementPaused = true`, `wasInterruptedExternally = true`,
- * `audioSessionState = 'interrupted'`), and ALSO dispatches `mediaSession.pause`.
- * In that case we MUST NOT forward `play_pause` to the Living Room TV!
+ * OS `navigator.mediaSession` `'pause'` events carry NO `isUserInitiated` flag in Web APIs:
+ * macOS/Chrome/Safari/iPadOS/iOS fire `'pause'` identically on incoming Phone/FaceTime/Continuity
+ * calls, closing a tab/window, closing a laptop lid, locking iPad, or disconnecting AirPods.
+ * Therefore `/remote` MUST NEVER forward OS `mediaSession.pause` to the TV — users pause explicitly
+ * via the Play/Pause button inside `/remote`!
  */
-export function shouldForwardAppleMediaSessionPause(input: {
+export function shouldForwardAppleMediaSessionPause(_input: {
   snapshotIsPlaying: boolean;
   isBridgeActive: boolean;
   audioElementPaused: boolean;
@@ -50,26 +46,7 @@ export function shouldForwardAppleMediaSessionPause(input: {
   msSinceLastAudioPause: number;
   msSinceAudioInterruption: number;
 }): boolean {
-  if (!input.snapshotIsPlaying) return false;
-  if (!input.isBridgeActive) return false;
-  if (input.audioElementPaused) return false;
-  if (input.wasInterruptedExternally) return false;
-  if (
-    input.audioSessionState === 'interrupted' ||
-    input.audioSessionState === 'inactive'
-  ) {
-    return false;
-  }
-  if (input.msSinceLastAudioPause >= 0 && input.msSinceLastAudioPause < 1500) {
-    return false;
-  }
-  if (
-    input.msSinceAudioInterruption >= 0 &&
-    input.msSinceAudioInterruption < 2000
-  ) {
-    return false;
-  }
-  return true;
+  return false;
 }
 
 export function writeAppleControlCenterAutoPref(

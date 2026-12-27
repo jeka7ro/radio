@@ -163,6 +163,7 @@ interface RelatedVodSuggestionsSectionProps {
   director?: string[];
   cast?: string[];
   uiLang?: 'ro' | 'en' | 'ru';
+  isRussianContent?: boolean;
   onSelectVodItem: (item: RelatedVodSuggestionItem) => void;
 }
 
@@ -178,6 +179,7 @@ export const RelatedVodSuggestionsSection: React.FC<
   director,
   cast,
   uiLang = 'ro',
+  isRussianContent = false,
   onSelectVodItem,
 }) => {
   const [suggestions, setSuggestions] = useState<RelatedVodSuggestionItem[]>(
@@ -212,6 +214,7 @@ export const RelatedVodSuggestionsSection: React.FC<
       director,
       cast,
       lang: uiLang,
+      isRussianContent,
     })
       .then((list) => {
         if (!cancelled) {
