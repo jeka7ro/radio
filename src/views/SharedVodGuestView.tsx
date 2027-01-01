@@ -1,9 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
-  Calendar,
   Check,
-  Clock,
   Download,
   FileText,
   Film,
@@ -84,6 +82,18 @@ const SUB_LANG_OPTIONS = [
   { id: 'off', label: 'Fără' },
 ] as const;
 
+interface EnrichedGuestMeta {
+  description?: string;
+  background?: string;
+  poster?: string;
+  runtime?: string;
+  imdbRating?: string;
+  year?: string;
+  genres?: string[];
+  director?: string[];
+  cast?: string[];
+}
+
 function readGuestResume(
   token: string,
   itemId: string,
@@ -141,7 +151,9 @@ async function saveBlobToDeviceWithIosSupport(
     /iPhone|iPad|iPod/i.test(navigator.userAgent);
   if (isIos && typeof navigator.share === 'function' && typeof File !== 'undefined') {
     try {
-      const fileObj = new File([blob], filename, { type: blob.type || 'application/octet-stream' });
+      const fileObj = new File([blob], filename, {
+        type: blob.type || 'application/octet-stream',
+      });
       if (!navigator.canShare || navigator.canShare({ files: [fileObj] })) {
         await navigator.share({
           title: shareTitle,
@@ -158,10 +170,13 @@ async function saveBlobToDeviceWithIosSupport(
   triggerBrowserBlobDownload(blob, filename);
 }
 
-function appendDownloadQueryFlag(rawUrl: string): string {
+function appendQueryParam(rawUrl: string, key: string, value: string): string {
   if (!rawUrl) return rawUrl;
-  if (/[?&]download=1\b/.test(rawUrl)) return rawUrl;
-  return `${rawUrl}${rawUrl.includes('?') ? '&' : '?'}download=1`;
+  const re = new RegExp(`([?&])${key}=[^&]*`);
+  if (re.test(rawUrl)) {
+    return rawUrl.replace(re, `$1${key}=${encodeURIComponent(value)}`);
+  }
+  return `${rawUrl}${rawUrl.includes('?') ? '&' : '?'}${key}=${encodeURIComponent(value)}`;
 }
 
 export const SharedVodGuestView: React.FC<SharedVodGuestViewProps> = ({ token }) => {
@@ -173,6 +188,7 @@ export const SharedVodGuestView: React.FC<SharedVodGuestViewProps> = ({ token })
   const [expiresAt, setExpiresAt] = useState<number>(0);
   const [primaryItem, setPrimaryItem] = useState<SharedVodItemSnapshot | null>(null);
   const [activeItem, setActiveItem] = useState<SharedVodItemSnapshot | null>(null);
+  const [enrichedMeta, setEnrichedMeta] = useState<EnrichedGuestMeta | null>(null);
   const [scope, setScope] = useState<SharedVodScope>({ mode: 'full' });
   const [allowDownload, setAllowDownload] = useState<boolean>(true);
   const [allowSearch, setAllowSearch] = useState<boolean>(false);
@@ -212,6 +228,11 @@ export const SharedVodGuestView: React.FC<SharedVodGuestViewProps> = ({ token })
   const [subVttUrl, setSubVttUrl] = useState<string | null>(null);
   const [subLabel, setSubLabel] = useState<string>('');
   const [subCues, setSubCues] = useState<SubtitleCue[]>([]);
+  const [mkvLiveCues, setMkvLiveCues] = useState<SubtitleCue[]>([]);
+  const [mkvLiveLabel, setMkvLiveLabel] = useState<string>('');
+  const [liveDiscoveredMkvTracks, setLiveDiscoveredMkvTracks] = useState<EmbeddedSubtitleTrack[]>([]);
+  const [selectedMkvSubIdx, setSelectedMkvSubIdx] = useState<number | null>(null);
+  const [useManualOnlineSub, setUseManualOnlineSub] = useState<boolean>(false);
   const [isSubLoading, setIsSubLoading] = useState<boolean>(false);
   const [preferredSubLang, setPreferredSubLang] = useState<string>('ro');
   const [audioTrackIdx, setAudioTrackIdx] = useState<number>(-1);
@@ -253,7 +274,6 @@ export const SharedVodGuestView: React.FC<SharedVodGuestViewProps> = ({ token })
     setIsOsdVisible(false);
   }, []);
 
-  // Cleanup any active download/search abort controllers on unmount
   useEffect(() => {
     return () => {
       try {
@@ -281,6 +301,7 @@ export const SharedVodGuestView: React.FC<SharedVodGuestViewProps> = ({ token })
     setSearchQuery('');
     setSearchResults([]);
     setHasSearchedOnce(false);
+    setEnrichedMeta(null);
 
     const load = async () => {
       const prevRes = await fetchVodSharePreview(token);
@@ -296,7 +317,6 @@ export const SharedVodGuestView: React.FC<SharedVodGuestViewProps> = ({ token })
       setAllowDownload(prevRes.preview?.allowDownload !== false);
       setAllowSearch(prevRes.preview?.allowSearch === true);
 
-      // Check if this browser tab already unlocked this token with PIN
       try {
         const savedRaw = window.sessionStorage.getItem(`${SESSION_UNLOCK_PREFIX}${token}`);
         if (savedRaw) {
@@ -334,11 +354,101 @@ export const SharedVodGuestView: React.FC<SharedVodGuestViewProps> = ({ token })
     };
   }, [token]);
 
-  // Document title reflects ONLY the shared title (never leaks platform menus)
   useEffect(() => {
     const title = activeItem?.name || preview?.name;
     document.title = title ? `${title} — Proiecție privată` : 'Proiecție privată';
   }, [activeItem?.name, preview?.name]);
+
+  // Hydrate full metadata (description, rating, runtime, backdrop, cast, director + series episodes) directly from Cinemeta (0 KB Netlify!)
+  useEffect(() => {
+    if (stage !== 'unlocked' || !activeItem) {
+      setEnrichedMeta(null);
+      setSeriesEpisodesBySeason({});
+      return;
+    }
+    const imdb =
+      activeItem.imdbId || (activeItem.id.startsWith('tt') ? activeItem.id.split(':')[0] : '');
+    if (!imdb) {
+      setEnrichedMeta(null);
+      setSeriesEpisodesBySeason({});
+      return;
+    }
+    let cancelled = false;
+    const metaType = activeItem.type === 'series' ? 'series' : 'movie';
+    void fetch(`https://v3-cinemeta.strem.io/meta/${metaType}/${encodeURIComponent(imdb)}.json`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (cancelled || !d?.meta) return;
+        const m = d.meta;
+        setEnrichedMeta({
+          description: typeof m.description === 'string' ? m.description : undefined,
+          background: typeof m.background === 'string' ? m.background : undefined,
+          poster: typeof m.poster === 'string' ? m.poster : undefined,
+          runtime: typeof m.runtime === 'string' ? m.runtime : undefined,
+          imdbRating:
+            typeof m.imdbRating === 'string' || typeof m.imdbRating === 'number'
+              ? String(m.imdbRating)
+              : undefined,
+          year:
+            typeof m.year === 'string' || typeof m.year === 'number'
+              ? String(m.year).slice(0, 4)
+              : typeof m.releaseInfo === 'string'
+                ? m.releaseInfo.slice(0, 4)
+                : undefined,
+          genres: Array.isArray(m.genres)
+            ? m.genres.map((g: unknown) => String(g || '').trim()).filter(Boolean)
+            : undefined,
+          director: Array.isArray(m.director)
+            ? m.director.map((x: unknown) => String(x || '').trim()).filter(Boolean).slice(0, 2)
+            : undefined,
+          cast: Array.isArray(m.cast)
+            ? m.cast.map((x: unknown) => String(x || '').trim()).filter(Boolean).slice(0, 4)
+            : undefined,
+        });
+
+        if (activeItem.type === 'series' && Array.isArray(m.videos)) {
+          const bySeason: Record<number, SeriesEpisode[]> = {};
+          for (const v of m.videos) {
+            const s = Number(v.season || 0);
+            const e = Number(v.episode ?? v.number ?? 0);
+            if (s <= 0 || e <= 0) continue;
+            if (
+              effectiveScope.mode === 'season' &&
+              effectiveScope.season &&
+              s !== effectiveScope.season
+            ) {
+              continue;
+            }
+            if (
+              effectiveScope.mode === 'episode' &&
+              effectiveScope.season &&
+              effectiveScope.episode &&
+              (s !== effectiveScope.season || e !== effectiveScope.episode)
+            ) {
+              continue;
+            }
+            if (!bySeason[s]) bySeason[s] = [];
+            bySeason[s].push({
+              id: v.id || `s${s}e${e}`,
+              name: v.name || v.title || `Episodul ${e}`,
+              season: s,
+              episode: e,
+              overview: v.overview || v.description,
+              thumbnail: v.thumbnail,
+              released: v.released,
+            });
+          }
+          for (const sKey of Object.keys(bySeason)) {
+            bySeason[Number(sKey)].sort((a, b) => a.episode - b.episode);
+          }
+          setSeriesEpisodesBySeason(bySeason);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [stage, activeItem, effectiveScope.mode, effectiveScope.season, effectiveScope.episode]);
 
   // Load existing guest offline copy for current title + S/E
   useEffect(() => {
@@ -519,66 +629,20 @@ export const SharedVodGuestView: React.FC<SharedVodGuestViewProps> = ({ token })
     setSeriesEpisodesBySeason({});
     setSelectedSeason(1);
     setSelectedEpisode(1);
+    setSelectedMkvSubIdx(null);
+    setUseManualOnlineSub(false);
+    setMkvLiveCues([]);
+    setMkvLiveLabel('');
+    setLiveDiscoveredMkvTracks([]);
     setAudioTrackIdx(-1);
+    setEnrichedMeta(null);
     setActiveItem(nextItem);
     setSearchResults([]);
     setHasSearchedOnce(false);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, []);
 
-  // Load series episodes metadata strictly for the active series (honoring primary scope!)
-  useEffect(() => {
-    if (stage !== 'unlocked' || !activeItem || activeItem.type !== 'series') {
-      setSeriesEpisodesBySeason({});
-      return;
-    }
-    const imdb =
-      activeItem.imdbId || (activeItem.id.startsWith('tt') ? activeItem.id.split(':')[0] : '');
-    if (!imdb) return;
-    let cancelled = false;
-    void fetch(`https://v3-cinemeta.strem.io/meta/series/${encodeURIComponent(imdb)}.json`)
-      .then((r) => (r.ok ? r.json() : null))
-      .then((d) => {
-        if (cancelled || !Array.isArray(d?.meta?.videos)) return;
-        const bySeason: Record<number, SeriesEpisode[]> = {};
-        for (const v of d.meta.videos) {
-          const s = Number(v.season || 0);
-          const e = Number(v.episode ?? v.number ?? 0);
-          if (s <= 0 || e <= 0) continue;
-          if (effectiveScope.mode === 'season' && effectiveScope.season && s !== effectiveScope.season) {
-            continue;
-          }
-          if (
-            effectiveScope.mode === 'episode' &&
-            effectiveScope.season &&
-            effectiveScope.episode &&
-            (s !== effectiveScope.season || e !== effectiveScope.episode)
-          ) {
-            continue;
-          }
-          if (!bySeason[s]) bySeason[s] = [];
-          bySeason[s].push({
-            id: v.id || `s${s}e${e}`,
-            name: v.name || v.title || `Episodul ${e}`,
-            season: s,
-            episode: e,
-            overview: v.overview || v.description,
-            thumbnail: v.thumbnail,
-            released: v.released,
-          });
-        }
-        for (const sKey of Object.keys(bySeason)) {
-          bySeason[Number(sKey)].sort((a, b) => a.episode - b.episode);
-        }
-        setSeriesEpisodesBySeason(bySeason);
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, [stage, activeItem, effectiveScope.mode, effectiveScope.season, effectiveScope.episode]);
-
-  // Resolve stream ONLY when unlocked (QNAP Cloudflare bridge 1080p/4K first -> Direct Cloud 1080p fallback, 0 MB Netlify egress!)
+  // Resolve stream ONLY when unlocked (QNAP Cloudflare bridge FileList Original Audio first -> Direct Cloud fallback)
   useEffect(() => {
     if (stage !== 'unlocked' || !activeItem) return;
     let cancelled = false;
@@ -586,6 +650,11 @@ export const SharedVodGuestView: React.FC<SharedVodGuestViewProps> = ({ token })
     setStreamError(false);
     setFlStream(null);
     setDirectStream(null);
+    setSelectedMkvSubIdx(null);
+    setUseManualOnlineSub(false);
+    setMkvLiveCues([]);
+    setMkvLiveLabel('');
+    setLiveDiscoveredMkvTracks([]);
 
     const isRu = isRussianVodItem(activeItem);
     const isForeign = !isRu;
@@ -600,22 +669,23 @@ export const SharedVodGuestView: React.FC<SharedVodGuestViewProps> = ({ token })
       activeItem.year || (activeItem.releaseInfo ? String(activeItem.releaseInfo).slice(0, 4) : '');
 
     const resolveStreams = async () => {
-      await waitForLocalBridgeProbe(2200).catch(() => false);
+      await waitForLocalBridgeProbe(3200).catch(() => false);
       if (cancelled) return;
 
       const flPromise: Promise<ResolvedFileListStream | null> = isLocalHomeServer()
         ? (async () => {
             try {
               const qs = new URLSearchParams({
-                title: queryTitle,
+                q: queryTitle,
                 type: activeItem.type,
                 year: yearStr,
+                ru: isForeign ? '0' : '1',
                 maxQ: '1080p',
               });
               if (cleanImdb) qs.set('imdb', cleanImdb);
               if (activeItem.type === 'series') {
-                qs.set('season', String(selectedSeason));
-                qs.set('episode', String(selectedEpisode));
+                qs.set('s', String(selectedSeason));
+                qs.set('e', String(selectedEpisode));
               }
               const res = await fetch(buildFileListApiUrl(`/api/filelist/resolve?${qs.toString()}`));
               if (!res.ok) return null;
@@ -737,7 +807,7 @@ export const SharedVodGuestView: React.FC<SharedVodGuestViewProps> = ({ token })
     effectiveScope.episode,
   ]);
 
-  // Auto-load Romanian / English / Russian subtitles for active title
+  // Auto-load best RO / EN / RU online subtitles (used for .SRT download & Cloud/fallback playback)
   useEffect(() => {
     if (stage !== 'unlocked' || !activeItem || preferredSubLang === 'off') {
       setSubVttUrl(null);
@@ -750,7 +820,15 @@ export const SharedVodGuestView: React.FC<SharedVodGuestViewProps> = ({ token })
     setIsSubLoading(true);
     const cleanImdb =
       activeItem.imdbId || (activeItem.id.startsWith('tt') ? activeItem.id.split(':')[0] : '');
-    const releaseHint = flStream?.selectedFileName || flStream?.selectedTorrent?.releaseTitle || '';
+    const releaseHint =
+      `${flStream?.selectedFileName || ''} ${flStream?.selectedTorrent?.releaseTitle || ''}`.trim();
+    const parsedRuntimeMin = Number(
+      String(activeItem.runtime || enrichedMeta?.runtime || '').match(/\d+/)?.[0] || 0
+    );
+    const expectedDurationSec =
+      (flStream?.durationSec && flStream.durationSec > 600 ? flStream.durationSec : 0) ||
+      (directStream?.duration && directStream.duration > 600 ? directStream.duration : 0) ||
+      (parsedRuntimeMin >= 60 ? parsedRuntimeMin * 60 : undefined);
     void autoResolveAndFetchBestRoRuSubtitle({
       imdbId: cleanImdb || undefined,
       title: activeItem.name,
@@ -760,6 +838,7 @@ export const SharedVodGuestView: React.FC<SharedVodGuestViewProps> = ({ token })
       episode: selectedEpisode,
       preferredLang: preferredSubLang,
       releaseHint,
+      expectedDurationSec,
     })
       .then((res) => {
         if (cancelled) return;
@@ -793,9 +872,135 @@ export const SharedVodGuestView: React.FC<SharedVodGuestViewProps> = ({ token })
     selectedEpisode,
     preferredSubLang,
     flStream?.selectedFileName,
+    flStream?.selectedTorrent?.releaseTitle,
+    flStream?.durationSec,
+    directStream?.duration,
+    enrichedMeta?.runtime,
   ]);
 
-  // Escape exits fullscreen player back to the single shared title screen (NEVER leaves /share/)
+  // Live Embedded MKV Subtitles (/api/filelist/live-sub directly on QNAP = 100% frame-exact sync, 0 MB Netlify traffic!)
+  useEffect(() => {
+    if (
+      !isPlaying ||
+      playOfflineMode ||
+      activeSource !== 'filelist' ||
+      !flStream?.ok ||
+      !flStream.torrentId ||
+      useManualOnlineSub ||
+      preferredSubLang === 'off'
+    ) {
+      setMkvLiveCues([]);
+      setMkvLiveLabel('');
+      return;
+    }
+    const tid = flStream.torrentId;
+    const fIdx = typeof flStream.selectedFileIdx === 'number' ? flStream.selectedFileIdx : 0;
+    const subLang = preferredSubLang || 'ro';
+    let closed = false;
+    let activeCtrl: AbortController | null = null;
+    const liveCues: SubtitleCue[] = [];
+    const seenKeys = new Set<string>();
+    let serverTotal = 0;
+    let initializedTrack = false;
+
+    const runLoop = async () => {
+      let consecutiveErrors = 0;
+      let probeRetries = 0;
+      while (!closed) {
+        const qs = new URLSearchParams({
+          id: String(tid),
+          fileIdx: String(fIdx),
+          subLang,
+          since: String(serverTotal),
+          wait: initializedTrack ? '15' : '4',
+          ...(selectedMkvSubIdx !== null ? { subIdx: String(selectedMkvSubIdx) } : {}),
+        });
+        const url = buildFileListApiUrl(`/api/filelist/live-sub?${qs.toString()}`);
+        activeCtrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        try {
+          const res = await fetch(url, activeCtrl ? { signal: activeCtrl.signal } : undefined);
+          if (closed) return;
+          if (!res.ok) {
+            consecutiveErrors += 1;
+            if (consecutiveErrors >= 4) return;
+            await new Promise((r) => window.setTimeout(r, 1500));
+            continue;
+          }
+          const msg = (await res.json()) as {
+            ok?: boolean;
+            probing?: boolean;
+            track?: EmbeddedSubtitleTrack;
+            tracks?: EmbeddedSubtitleTrack[];
+            total?: number;
+            cues?: SubtitleCue[];
+          };
+          consecutiveErrors = 0;
+          if (closed) return;
+          if (Array.isArray(msg.tracks) && msg.tracks.length > 0) {
+            setLiveDiscoveredMkvTracks(msg.tracks.filter((t) => t && t.isText));
+          }
+          if (!msg.ok || !msg.track) {
+            if (msg.probing && probeRetries < 6) {
+              probeRetries += 1;
+              await new Promise((r) => window.setTimeout(r, 900));
+              continue;
+            }
+            return;
+          }
+          if (!initializedTrack) {
+            initializedTrack = true;
+            setMkvLiveLabel(`${msg.track.label} (Sincron)`);
+          }
+          let added = false;
+          if (Array.isArray(msg.cues)) {
+            for (const c of msg.cues) {
+              const k = `${Math.round(c.start * 10)}|${Math.round(c.end * 10)}|${c.text}`;
+              if (!seenKeys.has(k)) {
+                seenKeys.add(k);
+                liveCues.push(c);
+                added = true;
+              }
+            }
+          }
+          if (typeof msg.total === 'number' && msg.total > serverTotal) {
+            serverTotal = msg.total;
+          } else if (liveCues.length > serverTotal) {
+            serverTotal = liveCues.length;
+          }
+          if (added && liveCues.length > 0) {
+            setMkvLiveCues([...liveCues]);
+          }
+        } catch {
+          if (closed) return;
+          consecutiveErrors += 1;
+          if (consecutiveErrors >= 4) return;
+          await new Promise((r) => window.setTimeout(r, 1500));
+        }
+      }
+    };
+
+    void runLoop();
+    return () => {
+      closed = true;
+      try {
+        activeCtrl?.abort();
+      } catch {
+        // ignore
+      }
+    };
+  }, [
+    isPlaying,
+    playOfflineMode,
+    activeSource,
+    flStream?.ok,
+    flStream?.torrentId,
+    flStream?.selectedFileIdx,
+    preferredSubLang,
+    selectedMkvSubIdx,
+    useManualOnlineSub,
+  ]);
+
+  // Escape exits fullscreen player back to the screening room (NEVER leaves /share/)
   useEffect(() => {
     if (!isPlaying) return;
     const onKey = (e: KeyboardEvent) => {
@@ -835,10 +1040,42 @@ export const SharedVodGuestView: React.FC<SharedVodGuestViewProps> = ({ token })
 
   const visibleEpisodes = episodeChunks[episodePageIdx]?.episodes || episodesForSeason;
 
-  const activePlaybackUrl =
-    activeSource === 'filelist'
-      ? flStream?.streamUrl
-      : directStream?.hlsUrl || directStream?.proxyHlsUrl;
+  const mkvSubtitleTracks = useMemo(() => {
+    if (activeSource !== 'filelist') return [];
+    const fromResolve = (flStream?.subtitleTracks || []).filter(
+      (t) => t && t.isText
+    ) as EmbeddedSubtitleTrack[];
+    return fromResolve.length > 0 ? fromResolve : liveDiscoveredMkvTracks;
+  }, [activeSource, flStream?.subtitleTracks, liveDiscoveredMkvTracks]);
+
+  const subReferenceUrl = useMemo(() => {
+    if (
+      activeSource !== 'filelist' ||
+      !flStream?.torrentId ||
+      mkvSubtitleTracks.length === 0
+    ) {
+      return undefined;
+    }
+    const fIdx = typeof flStream.selectedFileIdx === 'number' ? flStream.selectedFileIdx : 0;
+    return buildFileListApiUrl(
+      `/api/filelist/live-sub?id=${flStream.torrentId}&fileIdx=${fIdx}&subLang=any&ref=1&since=0&wait=1`
+    );
+  }, [activeSource, flStream?.torrentId, flStream?.selectedFileIdx, mkvSubtitleTracks.length]);
+
+  const activePlaybackUrl = useMemo(() => {
+    if (activeSource === 'filelist' && flStream?.streamUrl) {
+      let url = flStream.streamUrl;
+      if (preferredSubLang && preferredSubLang !== 'off') {
+        url = appendQueryParam(url, 'subLang', preferredSubLang);
+      }
+      if (selectedMkvSubIdx !== null) {
+        url = appendQueryParam(url, 'subIdx', String(selectedMkvSubIdx));
+      }
+      return url;
+    }
+    return directStream?.hlsUrl || directStream?.proxyHlsUrl;
+  }, [activeSource, flStream?.streamUrl, directStream?.hlsUrl, directStream?.proxyHlsUrl, preferredSubLang, selectedMkvSubIdx]);
+
   const activeDashUrl = activeSource === 'direct' ? directStream?.dashUrl : undefined;
   const activeAudioLabels =
     activeSource === 'filelist' ? flStream?.audioNames : directStream?.audioNames;
@@ -849,7 +1086,7 @@ export const SharedVodGuestView: React.FC<SharedVodGuestViewProps> = ({ token })
   const downloadSourceInfo = useMemo(() => {
     if (flStream?.ok && flStream.streamUrl) {
       return {
-        url: appendDownloadQueryFlag(flStream.streamUrl),
+        url: appendQueryParam(flStream.streamUrl, 'download', '1'),
         forceDirectVideo: true,
         sourceLabel: 'Original HD · MP4',
       };
@@ -864,20 +1101,34 @@ export const SharedVodGuestView: React.FC<SharedVodGuestViewProps> = ({ token })
     return null;
   }, [flStream, directStream, downloadQualityHeight]);
 
+  const displayYear =
+    activeItem?.year ||
+    enrichedMeta?.year ||
+    (activeItem?.releaseInfo ? String(activeItem.releaseInfo).slice(0, 4) : undefined);
+  const displayRuntime = activeItem?.runtime || enrichedMeta?.runtime;
+  const displayRating =
+    activeItem?.imdbRating || activeItem?.ratingKinopoisk || enrichedMeta?.imdbRating;
+  const displayGenres =
+    (activeItem?.genres && activeItem.genres.length > 0 ? activeItem.genres : enrichedMeta?.genres) ||
+    [];
+  const displayDescription = activeItem?.description || enrichedMeta?.description;
+  const displayPoster = activeItem?.poster || enrichedMeta?.poster;
+  const displayBackdrop = activeItem?.background || enrichedMeta?.background || displayPoster;
+
   const downloadFilenames = useMemo(() => {
     if (!activeItem) {
       return { baseName: 'Film', videoFilename: 'Film.mp4', subtitleFilename: 'Film.ro.srt' };
     }
     return buildDownloadFilenames({
       title: activeItem.name,
-      year: activeItem.year || activeItem.releaseInfo,
+      year: displayYear || activeItem.releaseInfo,
       type: activeItem.type,
       season: selectedSeason,
       episode: selectedEpisode,
       subLang: preferredSubLang,
       videoExt: 'mp4',
     });
-  }, [activeItem, selectedSeason, selectedEpisode, preferredSubLang]);
+  }, [activeItem, displayYear, selectedSeason, selectedEpisode, preferredSubLang]);
 
   const startPlayback = (
     season = selectedSeason,
@@ -893,7 +1144,6 @@ export const SharedVodGuestView: React.FC<SharedVodGuestViewProps> = ({ token })
     setIsPlaying(true);
   };
 
-  // Export saved offline video + matching .srt subtitle file to user's device Downloads / iPhone Files
   const exportSavedVideoAndSubtitles = useCallback(
     async (savedItem: OfflineMediaItem, cuesForExport: SubtitleCue[]) => {
       if (!activeItem) return;
@@ -916,7 +1166,7 @@ export const SharedVodGuestView: React.FC<SharedVodGuestViewProps> = ({ token })
 
         const names = buildDownloadFilenames({
           title: activeItem.name,
-          year: activeItem.year || activeItem.releaseInfo,
+          year: displayYear || activeItem.releaseInfo,
           type: activeItem.type,
           season: selectedSeason,
           episode: selectedEpisode,
@@ -949,7 +1199,7 @@ export const SharedVodGuestView: React.FC<SharedVodGuestViewProps> = ({ token })
         setIsExportingFiles(false);
       }
     },
-    [activeItem, selectedSeason, selectedEpisode, preferredSubLang]
+    [activeItem, displayYear, selectedSeason, selectedEpisode, preferredSubLang]
   );
 
   const handleDownloadSubtitleOnly = () => {
@@ -991,9 +1241,9 @@ export const SharedVodGuestView: React.FC<SharedVodGuestViewProps> = ({ token })
         subtitleLabel:
           activeItem.type === 'series'
             ? `Sezonul ${selectedSeason} · Ep. ${selectedEpisode}`
-            : activeItem.year || activeItem.releaseInfo,
-        poster: activeItem.poster,
-        backdrop: activeItem.background,
+            : displayYear || activeItem.releaseInfo,
+        poster: displayPoster,
+        backdrop: displayBackdrop,
         masterM3u8Url: downloadSourceInfo.url,
         forceDirectVideo: downloadSourceInfo.forceDirectVideo,
         preferredHeight: downloadQualityHeight,
@@ -1005,9 +1255,9 @@ export const SharedVodGuestView: React.FC<SharedVodGuestViewProps> = ({ token })
         mediaKind: activeItem.type,
         season: activeItem.type === 'series' ? selectedSeason : undefined,
         episode: activeItem.type === 'series' ? selectedEpisode : undefined,
-        overview: activeItem.description,
-        releaseYear: activeItem.year,
-        rating: activeItem.imdbRating,
+        overview: displayDescription,
+        releaseYear: displayYear,
+        rating: displayRating,
         profileId: `share_${token}`,
         signal: ctrl.signal,
         onProgress: (p) => setDownloadProgress(p),
@@ -1062,6 +1312,11 @@ export const SharedVodGuestView: React.FC<SharedVodGuestViewProps> = ({ token })
     return opts;
   }, [flStream, directStream]);
 
+  const appleFontStyle: React.CSSProperties = {
+    fontFamily:
+      '-apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Inter", system-ui, sans-serif',
+  };
+
   // ===== ERROR / EXPIRED / REVOKED / LOCKED SCREEN =====
   if (stage === 'error') {
     const isLocked = errorCode === 'locked';
@@ -1081,14 +1336,15 @@ export const SharedVodGuestView: React.FC<SharedVodGuestViewProps> = ({ token })
       <div
         data-share-guest-root="true"
         data-share-state="error"
-        className="min-h-[100dvh] w-full bg-[#06070A] text-[#F7F7F5] flex items-center justify-center p-6"
+        style={appleFontStyle}
+        className="min-h-[100dvh] w-full bg-black text-white flex items-center justify-center p-6"
       >
-        <div className="w-full max-w-md rounded-[28px] bg-[#111319] border border-white/10 p-7 sm:p-8 text-center space-y-4 shadow-[0_24px_80px_rgba(0,0,0,0.85)]">
-          <div className="w-14 h-14 rounded-2xl bg-rose-500/12 border border-rose-400/25 text-rose-300 mx-auto flex items-center justify-center">
+        <div className="w-full max-w-[400px] rounded-[28px] bg-[#141418] border border-white/[0.1] p-8 text-center space-y-4 shadow-[0_32px_90px_rgba(0,0,0,0.85)]">
+          <div className="w-14 h-14 rounded-2xl bg-rose-500/15 border border-rose-400/25 text-rose-400 mx-auto flex items-center justify-center">
             <ShieldAlert className="w-7 h-7" />
           </div>
-          <h1 className="text-xl sm:text-2xl font-bold tracking-tight">{headline}</h1>
-          <p className="text-sm text-[#98A0B2] leading-relaxed">{detail}</p>
+          <h1 className="text-xl font-semibold tracking-tight text-white">{headline}</h1>
+          <p className="text-sm text-white/60 leading-relaxed">{detail}</p>
         </div>
       </div>
     );
@@ -1100,26 +1356,28 @@ export const SharedVodGuestView: React.FC<SharedVodGuestViewProps> = ({ token })
       <div
         data-share-guest-root="true"
         data-share-state="loading"
-        className="min-h-[100dvh] w-full bg-[#06070A] text-[#F7F7F5] flex flex-col items-center justify-center gap-3 p-6"
+        style={appleFontStyle}
+        className="min-h-[100dvh] w-full bg-black text-white flex flex-col items-center justify-center gap-3 p-6"
       >
-        <Loader2 className="w-8 h-8 text-[#E2BE74] animate-spin" />
-        <p className="text-sm text-[#98A0B2]">Se verifică invitația privată…</p>
+        <Loader2 className="w-7 h-7 text-white/80 animate-spin" />
+        <p className="text-sm text-white/55">Se verifică invitația privată…</p>
       </div>
     );
   }
 
-  // ===== STAGE 1: PRIVATE SCREENING PIN GATE =====
+  // ===== STAGE 1: APPLE-STYLE PRIVATE SCREENING PIN GATE =====
   if (stage === 'pin') {
     const bgImg = preview?.background || preview?.poster;
     return (
       <div
         data-share-guest-root="true"
         data-share-state="pin"
-        className="relative min-h-[100dvh] w-full bg-[#06070A] text-[#F7F7F5] flex items-center justify-center p-5 overflow-hidden"
         style={{
-          paddingTop: 'max(20px, env(safe-area-inset-top))',
-          paddingBottom: 'max(20px, env(safe-area-inset-bottom))',
+          ...appleFontStyle,
+          paddingTop: 'max(24px, env(safe-area-inset-top))',
+          paddingBottom: 'max(24px, env(safe-area-inset-bottom))',
         }}
+        className="relative min-h-[100dvh] w-full bg-black text-white flex items-center justify-center p-5 overflow-hidden"
       >
         {bgImg && (
           <img
@@ -1127,18 +1385,21 @@ export const SharedVodGuestView: React.FC<SharedVodGuestViewProps> = ({ token })
             alt=""
             aria-hidden="true"
             referrerPolicy="no-referrer"
-            className="pointer-events-none absolute inset-0 w-full h-full object-cover opacity-25 scale-110 blur-2xl"
+            className="pointer-events-none absolute inset-0 w-full h-full object-cover opacity-30 scale-110 blur-3xl"
           />
         )}
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute inset-0 bg-gradient-to-b from-[#06070A]/75 via-[#06070A]/85 to-[#06070A]"
+          className="pointer-events-none absolute inset-0 bg-gradient-to-b from-black/60 via-black/75 to-black"
         />
 
-        <div className="relative z-10 w-full max-w-[400px] rounded-[30px] bg-[#111319]/92 border border-white/12 backdrop-blur-2xl p-6 sm:p-8 shadow-[0_32px_100px_rgba(0,0,0,0.88)] space-y-6">
-          <div className="flex flex-col items-center text-center space-y-3.5">
+        <div className="relative z-10 w-full max-w-[384px] rounded-[28px] bg-[#16161B]/90 border border-white/[0.14] backdrop-blur-2xl p-7 sm:p-8 shadow-[0_32px_100px_rgba(0,0,0,0.88)] space-y-6">
+          <div className="flex flex-col items-center text-center space-y-4">
             {preview?.poster ? (
-              <div className="w-28 h-[168px] rounded-2xl overflow-hidden border border-white/20 shadow-[0_18px_48px_rgba(0,0,0,0.75)] bg-zinc-900">
+              <div
+                style={{ width: 116, height: 174 }}
+                className="rounded-[18px] overflow-hidden ring-1 ring-white/20 shadow-[0_18px_48px_rgba(0,0,0,0.8)] bg-zinc-900 shrink-0"
+              >
                 <img
                   src={preview.poster}
                   alt={preview.name}
@@ -1147,16 +1408,19 @@ export const SharedVodGuestView: React.FC<SharedVodGuestViewProps> = ({ token })
                 />
               </div>
             ) : (
-              <div className="w-16 h-16 rounded-2xl bg-[#E2BE74]/15 border border-[#E2BE74]/35 text-[#E2BE74] flex items-center justify-center">
+              <div className="w-16 h-16 rounded-2xl bg-white/10 border border-white/15 text-white flex items-center justify-center">
                 <Film className="w-8 h-8" />
               </div>
             )}
 
             <div className="space-y-1">
-              <h1 className="text-2xl font-bold tracking-tight text-[#F7F7F5]">
+              <div className="text-[11px] font-semibold uppercase tracking-[0.14em] text-white/50">
+                Proiecție privată
+              </div>
+              <h1 className="text-2xl font-bold tracking-tight text-white">
                 {preview?.name || 'Proiecție privată'}
               </h1>
-              <p className="text-xs sm:text-sm text-[#98A0B2] tabular-nums">
+              <p className="text-xs text-white/55 tabular-nums">
                 {[
                   preview?.year,
                   preview?.type === 'series' ? 'Serial' : 'Film',
@@ -1178,12 +1442,12 @@ export const SharedVodGuestView: React.FC<SharedVodGuestViewProps> = ({ token })
             <div className="space-y-2">
               <label
                 htmlFor="guest-share-pin-input"
-                className="block text-center text-xs font-medium text-[#98A0B2]"
+                className="block text-center text-xs font-medium text-white/60"
               >
-                Introdu codul PIN primit pentru a viziona
+                Introdu codul PIN pentru a continua
               </label>
               <div className="relative">
-                <Lock className="w-4 h-4 text-[#E2BE74] absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <Lock className="w-4 h-4 text-white/45 absolute left-4 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   ref={pinInputRef}
                   id="guest-share-pin-input"
@@ -1199,7 +1463,7 @@ export const SharedVodGuestView: React.FC<SharedVodGuestViewProps> = ({ token })
                     setPinError(null);
                   }}
                   placeholder="••••"
-                  className="w-full h-14 pl-11 pr-4 rounded-2xl bg-black/50 border border-white/15 focus:border-[#E2BE74] text-center text-2xl font-bold tracking-[0.35em] text-white placeholder:text-zinc-600 focus:outline-none tabular-nums"
+                  className="w-full h-14 pl-11 pr-4 rounded-2xl bg-black/55 border border-white/15 focus:border-white/50 text-center text-2xl font-semibold tracking-[0.35em] text-white placeholder:text-white/25 focus:outline-none tabular-nums transition"
                 />
               </div>
             </div>
@@ -1208,7 +1472,7 @@ export const SharedVodGuestView: React.FC<SharedVodGuestViewProps> = ({ token })
               <div
                 role="alert"
                 data-guest-pin-error="true"
-                className="px-3.5 py-2.5 rounded-xl bg-rose-500/15 border border-rose-400/35 text-rose-200 text-xs font-semibold text-center"
+                className="px-3.5 py-2.5 rounded-xl bg-rose-500/15 border border-rose-400/30 text-rose-200 text-xs font-medium text-center"
               >
                 {pinError}
               </div>
@@ -1219,18 +1483,18 @@ export const SharedVodGuestView: React.FC<SharedVodGuestViewProps> = ({ token })
               data-guest-pin-submit="true"
               disabled={isVerifyingPin || pinValue.length < 4}
               style={{ touchAction: 'manipulation' }}
-              className="w-full min-h-[52px] rounded-2xl bg-[#E2BE74] hover:bg-[#ecd091] active:scale-[0.99] text-black font-bold text-base inline-flex items-center justify-center gap-2 cursor-pointer transition shadow-[0_12px_32px_rgba(226,190,116,0.28)] disabled:opacity-45"
+              className="w-full h-[52px] rounded-2xl bg-white hover:bg-white/90 active:scale-[0.985] text-black font-semibold text-[15px] inline-flex items-center justify-center gap-2 cursor-pointer transition shadow-[0_12px_32px_rgba(0,0,0,0.45)] disabled:opacity-40"
             >
               {isVerifyingPin ? (
                 <Loader2 className="w-5 h-5 animate-spin" />
               ) : (
-                <Play className="w-5 h-5 fill-current" />
+                <Play className="w-4 h-4 fill-current" />
               )}
-              <span>Deblochează filmul</span>
+              <span>Deblochează</span>
             </button>
 
             {expiresAt > 0 && (
-              <p className="text-center text-[11px] text-zinc-500 tabular-nums">
+              <p className="text-center text-[11px] text-white/40 tabular-nums">
                 {formatShareRemainingLabel(expiresAt)}
               </p>
             )}
@@ -1245,25 +1509,38 @@ export const SharedVodGuestView: React.FC<SharedVodGuestViewProps> = ({ token })
   // ===== STAGE 2A: FULLSCREEN ISOLATED CINEMA PLAYER =====
   if (isPlaying) {
     const activeOfflineItem = playOfflineMode ? offlineSavedItem : null;
-    const effectiveCues =
-      activeOfflineItem?.savedSubCues && activeOfflineItem.savedSubCues.length > 0 && subCues.length === 0
+    const useMkvSyncedSub =
+      !activeOfflineItem &&
+      !useManualOnlineSub &&
+      activeSource === 'filelist' &&
+      preferredSubLang !== 'off' &&
+      mkvLiveCues.length > 0;
+    const effectiveCues = useMkvSyncedSub
+      ? mkvLiveCues
+      : activeOfflineItem?.savedSubCues &&
+          activeOfflineItem.savedSubCues.length > 0 &&
+          subCues.length === 0
         ? activeOfflineItem.savedSubCues
         : subCues;
-    const effectiveSubLabel =
-      activeOfflineItem?.savedSubLabel && !subLabel ? activeOfflineItem.savedSubLabel : subLabel;
+    const effectiveSubLabel = useMkvSyncedSub
+      ? mkvLiveLabel
+      : activeOfflineItem?.savedSubLabel && !subLabel
+        ? activeOfflineItem.savedSubLabel
+        : subLabel;
 
     return (
       <div
         data-share-guest-root="true"
         data-share-state="playing"
+        style={appleFontStyle}
         className="fixed inset-0 z-50 bg-black flex flex-col overflow-hidden"
         onMouseMove={wakeOsd}
       >
-        {/* Minimal Back to Shared Title Card (NEVER exits to platform!) */}
+        {/* Floating Liquid Glass Back pill (NEVER leaves /share/) */}
         <div
           style={{
-            top: 'max(14px, env(safe-area-inset-top))',
-            left: 'max(14px, env(safe-area-inset-left))',
+            top: 'max(16px, env(safe-area-inset-top))',
+            left: 'max(16px, env(safe-area-inset-left))',
           }}
           className={`absolute z-[150] transition-opacity duration-300 ${
             isOsdVisible || (!hasPlayableStream && !activeOfflineItem)
@@ -1279,7 +1556,7 @@ export const SharedVodGuestView: React.FC<SharedVodGuestViewProps> = ({ token })
               setPlayOfflineMode(false);
             }}
             style={{ touchAction: 'manipulation' }}
-            className="min-h-[44px] px-4 rounded-full bg-black/70 hover:bg-black/90 text-white border border-white/20 backdrop-blur-xl text-sm font-semibold inline-flex items-center gap-2 cursor-pointer shadow-lg"
+            className="h-11 px-4 rounded-full bg-black/55 hover:bg-black/75 text-white border border-white/20 backdrop-blur-2xl text-sm font-medium inline-flex items-center gap-2 cursor-pointer shadow-lg transition"
           >
             <ArrowLeft className="w-4 h-4" />
             <span>Înapoi</span>
@@ -1288,12 +1565,12 @@ export const SharedVodGuestView: React.FC<SharedVodGuestViewProps> = ({ token })
 
         {!activeOfflineItem && isResolvingStream && !hasPlayableStream ? (
           <div className="w-full h-full flex flex-col items-center justify-center gap-3 text-white">
-            <Loader2 className="w-9 h-9 text-[#E2BE74] animate-spin" />
-            <p className="text-sm text-zinc-300">Se pregătește stream-ul HD…</p>
+            <Loader2 className="w-8 h-8 text-white/80 animate-spin" />
+            <p className="text-sm text-white/65">Se pregătește stream-ul HD…</p>
           </div>
         ) : activeOfflineItem || hasPlayableStream ? (
           <VodNativeHlsPlayer
-            key={`guest_${token}_${activeItem.id}_${activeOfflineItem ? 'offline' : activeSource}_${selectedSeason}_${selectedEpisode}`}
+            key={`guest_${token}_${activeItem.id}_${activeOfflineItem ? 'offline' : activeSource}_${selectedSeason}_${selectedEpisode}_${selectedMkvSubIdx ?? 'auto'}`}
             offlineItem={activeOfflineItem || undefined}
             hlsUrl={
               activeOfflineItem
@@ -1334,13 +1611,13 @@ export const SharedVodGuestView: React.FC<SharedVodGuestViewProps> = ({ token })
             }
             onSelectAudioTrackIndex={(idx) => setAudioTrackIdx(idx)}
             startAtSeconds={resumeStartSec}
-            poster={activeItem.poster}
-            backdropUrl={activeItem.background || activeItem.poster}
+            poster={displayPoster}
+            backdropUrl={displayBackdrop}
             title={activeItem.name}
             subtitle={
               activeItem.type === 'series'
                 ? `Sezonul ${selectedSeason} · Episodul ${selectedEpisode}`
-                : activeItem.year || activeItem.releaseInfo
+                : displayYear || activeItem.releaseInfo
             }
             imdbId={
               activeItem.imdbId || (activeItem.id.startsWith('tt') ? activeItem.id : undefined)
@@ -1349,24 +1626,39 @@ export const SharedVodGuestView: React.FC<SharedVodGuestViewProps> = ({ token })
             season={selectedSeason}
             episode={selectedEpisode}
             preferredSubLang={preferredSubLang}
-            subtitleVttUrl={subVttUrl}
-            subtitleLabel={effectiveSubLabel}
-            subtitleCues={effectiveCues}
-            embeddedSubtitleTracks={
-              !activeOfflineItem && activeSource === 'filelist'
-                ? (flStream?.subtitleTracks as EmbeddedSubtitleTrack[] | undefined)
-                : undefined
-            }
+            subtitleVttUrl={preferredSubLang === 'off' || useMkvSyncedSub ? null : subVttUrl}
+            subtitleLabel={preferredSubLang === 'off' ? '' : effectiveSubLabel}
+            subtitleCues={preferredSubLang === 'off' ? [] : effectiveCues}
+            embeddedSubtitleTracks={!activeOfflineItem ? mkvSubtitleTracks : undefined}
+            subReferenceUrl={!activeOfflineItem ? subReferenceUrl : undefined}
+            onSelectEmbeddedSubtitle={(trk) => {
+              const chosenLang = (trk.langCode2 || 'ro').toLowerCase();
+              setUseManualOnlineSub(false);
+              setPreferredSubLang(chosenLang === 'off' ? 'ro' : chosenLang);
+              setSelectedMkvSubIdx(trk.index);
+              setMkvLiveCues([]);
+              setMkvLiveLabel(`${trk.label} (Sincron)`);
+            }}
             releaseHint={
-              flStream?.selectedFileName || flStream?.selectedTorrent?.releaseTitle || ''
+              `${flStream?.selectedFileName || ''} ${flStream?.selectedTorrent?.releaseTitle || ''}`.trim()
             }
             onApplyAutoSubtitle={(payload) => {
+              setUseManualOnlineSub(Boolean(payload.isManual));
+              setSelectedMkvSubIdx(null);
+              if (payload.isManual) {
+                setMkvLiveCues([]);
+                setMkvLiveLabel('');
+              }
               setSubVttUrl(payload.vttBlobUrl);
               setSubLabel(payload.label);
               setSubCues(payload.cues);
               if (payload.langCode) setPreferredSubLang(payload.langCode);
             }}
             onClearSubtitle={() => {
+              setUseManualOnlineSub(false);
+              setSelectedMkvSubIdx(null);
+              setMkvLiveCues([]);
+              setMkvLiveLabel('');
               setPreferredSubLang('off');
               setSubVttUrl(null);
               setSubLabel('');
@@ -1378,6 +1670,7 @@ export const SharedVodGuestView: React.FC<SharedVodGuestViewProps> = ({ token })
             }
             onSelectServer={(sid) => {
               if (sid === 'filelist' || sid === 'direct') {
+                setSelectedMkvSubIdx(null);
                 setActiveSource(sid);
               }
             }}
@@ -1413,8 +1706,8 @@ export const SharedVodGuestView: React.FC<SharedVodGuestViewProps> = ({ token })
           />
         ) : (
           <div className="w-full h-full flex flex-col items-center justify-center gap-4 p-6 text-center text-white">
-            <p className="text-lg font-bold">Sursa video nu a răspuns momentan</p>
-            <p className="text-sm text-zinc-400 max-w-sm">
+            <p className="text-lg font-semibold">Sursa video nu a răspuns momentan</p>
+            <p className="text-sm text-white/55 max-w-sm">
               Încearcă să reîncarci stream-ul sau revino la pagina filmului.
             </p>
             <div className="flex items-center gap-3">
@@ -1424,7 +1717,7 @@ export const SharedVodGuestView: React.FC<SharedVodGuestViewProps> = ({ token })
                   setStreamError(false);
                   setRetryTick((n) => n + 1);
                 }}
-                className="min-h-[44px] px-5 rounded-full bg-[#E2BE74] text-black font-bold text-sm inline-flex items-center gap-2 cursor-pointer"
+                className="h-11 px-5 rounded-full bg-white text-black font-semibold text-sm inline-flex items-center gap-2 cursor-pointer"
               >
                 <RefreshCw className="w-4 h-4" />
                 <span>Reîncearcă</span>
@@ -1435,7 +1728,7 @@ export const SharedVodGuestView: React.FC<SharedVodGuestViewProps> = ({ token })
                   setIsPlaying(false);
                   setPlayOfflineMode(false);
                 }}
-                className="min-h-[44px] px-5 rounded-full bg-white/15 text-white font-semibold text-sm cursor-pointer"
+                className="h-11 px-5 rounded-full bg-white/15 text-white font-medium text-sm cursor-pointer"
               >
                 Înapoi
               </button>
@@ -1446,182 +1739,200 @@ export const SharedVodGuestView: React.FC<SharedVodGuestViewProps> = ({ token })
     );
   }
 
-  // ===== STAGE 2B: ISOLATED SCREENING PAGE (ZERO PLATFORM NAVIGATION!) =====
+  // ===== STAGE 2B: APPLE TV+ STYLE ISOLATED SCREENING ROOM =====
   const savedResume = readGuestResume(token, activeItem.id, selectedSeason, selectedEpisode);
-  const bgHero = activeItem.background || activeItem.poster;
 
   return (
     <div
       data-share-guest-root="true"
       data-share-state="unlocked"
-      className="relative min-h-[100dvh] w-full bg-[#06070A] text-[#F7F7F5] overflow-x-hidden"
       style={{
-        paddingTop: 'max(24px, env(safe-area-inset-top))',
-        paddingBottom: 'max(40px, env(safe-area-inset-bottom))',
+        ...appleFontStyle,
+        paddingTop: 'max(16px, env(safe-area-inset-top))',
+        paddingBottom: 'max(48px, env(safe-area-inset-bottom))',
       }}
+      className="relative min-h-[100dvh] w-full bg-black text-white overflow-x-hidden antialiased"
     >
-      {/* Cinematic Backdrop */}
-      {bgHero && (
-        <div className="pointer-events-none fixed inset-0 overflow-hidden">
+      {/* Full-Bleed Apple TV+ Hero Backdrop (extends seamlessly to top edge) */}
+      {displayBackdrop && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none fixed inset-x-0 top-0 h-[78vh] min-h-[520px] max-h-[820px] overflow-hidden"
+        >
           <img
-            src={bgHero}
+            src={displayBackdrop}
             alt=""
-            aria-hidden="true"
             referrerPolicy="no-referrer"
-            className="w-full h-full object-cover opacity-28 scale-105"
+            className="w-full h-full object-cover object-top opacity-45 scale-[1.02]"
           />
-          <div className="absolute inset-0 bg-gradient-to-t from-[#06070A] via-[#06070A]/82 to-[#06070A]/55" />
+          <div className="absolute inset-0 bg-gradient-to-t from-black via-black/65 to-black/30" />
+          <div className="absolute inset-0 bg-gradient-to-r from-black/80 via-black/35 to-transparent" />
         </div>
       )}
 
-      <main className="relative z-10 max-w-4xl mx-auto px-5 sm:px-8 py-5 sm:py-10 space-y-7">
-        {/* Optional Isolated Guest Search Bar (ONLY rendered if owner toggled allowSearch ON!) */}
-        {allowSearch && (
-          <section data-guest-search-bar="true" className="space-y-3">
-            <div className="flex flex-wrap items-center gap-2.5">
-              {!isViewingPrimary && primaryItem && (
-                <button
-                  type="button"
-                  data-guest-back-primary-btn="true"
-                  onClick={() => selectGuestTitle(primaryItem)}
-                  style={{ touchAction: 'manipulation' }}
-                  className="min-h-[46px] px-4 rounded-2xl bg-white/10 hover:bg-white/18 text-white border border-white/15 text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 shrink-0 cursor-pointer transition"
-                >
-                  <ArrowLeft className="w-4 h-4 text-[#E2BE74]" />
-                  <span className="truncate max-w-[180px]">{primaryItem.name}</span>
-                </button>
-              )}
-
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  void runGuestSearch(searchQuery);
-                }}
-                className="flex-1 min-w-[220px] flex items-center gap-2"
+      {/* Top Floating Liquid Glass Utility Bar (Search if enabled + subtle private badge) */}
+      <header className="relative z-20 max-w-[1040px] mx-auto px-5 sm:px-10 pt-3 pb-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            {allowSearch && !isViewingPrimary && primaryItem ? (
+              <button
+                type="button"
+                data-guest-back-primary-btn="true"
+                onClick={() => selectGuestTitle(primaryItem)}
+                style={{ touchAction: 'manipulation' }}
+                className="h-11 px-4 rounded-full bg-white/[0.12] hover:bg-white/[0.2] text-white border border-white/[0.16] backdrop-blur-2xl text-sm font-medium inline-flex items-center gap-2 shrink-0 cursor-pointer transition"
               >
-                <div className="relative flex-1 min-w-0">
-                  <Search className="w-4 h-4 text-zinc-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                  <input
-                    type="search"
-                    data-guest-search-input="true"
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="Caută alt film sau serial…"
-                    className="w-full h-12 pl-10 pr-9 rounded-2xl bg-[#111319]/90 border border-white/15 focus:border-[#E2BE74] text-base text-white placeholder:text-zinc-500 focus:outline-none backdrop-blur-xl"
-                  />
-                  {searchQuery && (
-                    <button
-                      type="button"
-                      aria-label="Șterge căutarea"
-                      onClick={() => {
-                        setSearchQuery('');
-                        setSearchResults([]);
-                        setHasSearchedOnce(false);
-                      }}
-                      className="w-8 h-8 rounded-full hover:bg-white/10 text-zinc-400 hover:text-white flex items-center justify-center absolute right-1.5 top-1/2 -translate-y-1/2 cursor-pointer"
-                    >
-                      <X className="w-4 h-4" />
-                    </button>
-                  )}
-                </div>
-                <button
-                  type="submit"
-                  data-guest-search-submit="true"
-                  disabled={isSearching || searchQuery.trim().length < 2}
-                  style={{ touchAction: 'manipulation' }}
-                  className="h-12 px-5 rounded-2xl bg-white/12 hover:bg-white/20 text-white border border-white/15 text-sm font-semibold inline-flex items-center gap-2 shrink-0 cursor-pointer disabled:opacity-45"
-                >
-                  {isSearching ? <Loader2 className="w-4 h-4 animate-spin" /> : <span>Caută</span>}
-                </button>
-              </form>
-            </div>
-
-            {hasSearchedOnce && (
-              <div
-                data-guest-search-results="true"
-                className="rounded-[24px] bg-[#111319]/95 border border-white/12 backdrop-blur-2xl p-4 space-y-3 shadow-2xl"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-semibold text-zinc-400 tabular-nums">
-                    {isSearching
-                      ? 'Se caută filme și seriale…'
-                      : `${searchResults.length} rezultate pentru „${searchQuery.trim()}”`}
+                <ArrowLeft className="w-4 h-4" />
+                <span className="truncate max-w-[200px]">{primaryItem.name}</span>
+              </button>
+            ) : (
+              <div className="inline-flex items-center gap-2 text-xs font-medium text-white/70">
+                <span className="w-2 h-2 rounded-full bg-emerald-400" />
+                <span>Proiecție privată</span>
+                {expiresAt > 0 && (
+                  <span className="text-white/45 tabular-nums">
+                    · {formatShareRemainingLabel(expiresAt)}
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSearchResults([]);
-                      setHasSearchedOnce(false);
-                    }}
-                    className="text-xs text-zinc-400 hover:text-white cursor-pointer px-2 py-1"
-                  >
-                    Închide
-                  </button>
-                </div>
-
-                {!isSearching && searchResults.length === 0 ? (
-                  <p className="text-sm text-zinc-400 py-3 text-center">
-                    Nu am găsit niciun titlu. Încearcă titlul în engleză (ex. Interstellar, Gladiator).
-                  </p>
-                ) : (
-                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3 max-h-[380px] overflow-y-auto pr-0.5">
-                    {searchResults.map((resItem) => (
-                      <button
-                        key={`${resItem.type}_${resItem.id}`}
-                        type="button"
-                        data-guest-search-card="true"
-                        onClick={() => selectGuestTitle(resItem)}
-                        style={{ touchAction: 'manipulation' }}
-                        className="group text-left rounded-2xl bg-white/[0.04] hover:bg-white/[0.1] border border-white/10 overflow-hidden transition cursor-pointer flex flex-col"
-                      >
-                        <div className="relative w-full aspect-[2/3] bg-zinc-900 overflow-hidden">
-                          {resItem.poster ? (
-                            <img
-                              src={resItem.poster}
-                              alt={resItem.name}
-                              loading="lazy"
-                              referrerPolicy="no-referrer"
-                              className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                            />
-                          ) : (
-                            <div className="w-full h-full flex items-center justify-center text-zinc-600">
-                              <Film className="w-7 h-7" />
-                            </div>
-                          )}
-                          <span className="absolute top-2 left-2 px-2 py-0.5 rounded-md bg-black/75 text-[10px] font-bold text-white border border-white/10">
-                            {resItem.type === 'series' ? 'Serial' : 'Film'}
-                          </span>
-                          {resItem.imdbRating && (
-                            <span className="absolute top-2 right-2 px-1.5 py-0.5 rounded-md bg-black/75 text-[10px] font-bold text-[#E2BE74] tabular-nums">
-                              ★ {resItem.imdbRating}
-                            </span>
-                          )}
-                        </div>
-                        <div className="p-2.5 min-w-0">
-                          <div className="text-xs sm:text-sm font-semibold text-white truncate">
-                            {resItem.name}
-                          </div>
-                          {resItem.year && (
-                            <div className="text-[11px] text-zinc-400 tabular-nums mt-0.5">
-                              {resItem.year}
-                            </div>
-                          )}
-                        </div>
-                      </button>
-                    ))}
-                  </div>
                 )}
               </div>
             )}
-          </section>
-        )}
+          </div>
 
-        {/* Hero Card */}
-        <section className="flex flex-col sm:flex-row items-center sm:items-end gap-6 sm:gap-8">
-          {activeItem.poster && (
-            <div className="w-44 sm:w-52 aspect-[2/3] rounded-[24px] overflow-hidden border border-white/20 shadow-[0_24px_70px_rgba(0,0,0,0.85)] shrink-0 bg-zinc-900">
+          {allowSearch && (
+            <form
+              data-guest-search-bar="true"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void runGuestSearch(searchQuery);
+              }}
+              className="flex items-center gap-2 w-full sm:w-auto sm:min-w-[340px] md:min-w-[400px]"
+            >
+              <div className="relative flex-1 min-w-0">
+                <Search className="w-4 h-4 text-white/50 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="search"
+                  data-guest-search-input="true"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Caută alt film sau serial…"
+                  className="w-full h-11 pl-10 pr-9 rounded-full bg-[#1C1C22]/75 border border-white/[0.16] focus:border-white/45 text-base sm:text-[15px] text-white placeholder:text-white/45 focus:outline-none backdrop-blur-2xl transition"
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    aria-label="Șterge căutarea"
+                    onClick={() => {
+                      setSearchQuery('');
+                      setSearchResults([]);
+                      setHasSearchedOnce(false);
+                    }}
+                    className="w-8 h-8 rounded-full hover:bg-white/15 text-white/60 hover:text-white flex items-center justify-center absolute right-1.5 top-1/2 -translate-y-1/2 cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                )}
+              </div>
+              <button
+                type="submit"
+                data-guest-search-submit="true"
+                disabled={isSearching || searchQuery.trim().length < 2}
+                style={{ touchAction: 'manipulation' }}
+                className="h-11 px-5 rounded-full bg-white/[0.14] hover:bg-white/[0.24] text-white border border-white/[0.18] backdrop-blur-2xl text-sm font-medium inline-flex items-center justify-center shrink-0 cursor-pointer transition disabled:opacity-40"
+              >
+                {isSearching ? <Loader2 className="w-4 h-4 animate-spin" /> : <span>Caută</span>}
+              </button>
+            </form>
+          )}
+        </div>
+
+        {/* Search Results Popover Panel (Elevated Dark Material, fixed poster heights — NEVER .aspect-[2/3]!) */}
+        {allowSearch && hasSearchedOnce && (
+          <div
+            data-guest-search-results="true"
+            className="mt-4 rounded-[24px] bg-[#141418]/95 border border-white/[0.12] backdrop-blur-2xl p-4 sm:p-5 space-y-3.5 shadow-[0_28px_80px_rgba(0,0,0,0.85)]"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-medium text-white/60 tabular-nums">
+                {isSearching
+                  ? 'Se caută filme și seriale…'
+                  : `${searchResults.length} rezultate pentru „${searchQuery.trim()}”`}
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchResults([]);
+                  setHasSearchedOnce(false);
+                }}
+                className="text-xs font-medium text-white/60 hover:text-white cursor-pointer px-2.5 py-1 rounded-full hover:bg-white/10 transition"
+              >
+                Închide
+              </button>
+            </div>
+
+            {!isSearching && searchResults.length === 0 ? (
+              <p className="text-sm text-white/55 py-4 text-center">
+                Nu am găsit niciun titlu. Încearcă titlul original (ex. Interstellar, Gladiator).
+              </p>
+            ) : (
+              <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-5 gap-3 max-h-[420px] overflow-y-auto pr-0.5">
+                {searchResults.map((resItem) => (
+                  <button
+                    key={`${resItem.type}_${resItem.id}`}
+                    type="button"
+                    data-guest-search-card="true"
+                    onClick={() => selectGuestTitle(resItem)}
+                    style={{ touchAction: 'manipulation' }}
+                    className="group text-left rounded-2xl bg-white/[0.05] hover:bg-white/[0.11] border border-white/[0.08] overflow-hidden transition cursor-pointer flex flex-col"
+                  >
+                    <div className="relative w-full h-[210px] sm:h-[224px] bg-zinc-900 overflow-hidden shrink-0">
+                      {resItem.poster ? (
+                        <img
+                          src={resItem.poster}
+                          alt={resItem.name}
+                          loading="lazy"
+                          referrerPolicy="no-referrer"
+                          className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                        />
+                      ) : (
+                        <div className="w-full h-full flex items-center justify-center text-white/25">
+                          <Film className="w-7 h-7" />
+                        </div>
+                      )}
+                      <span className="absolute top-2 left-2 px-2 py-0.5 rounded-md bg-black/75 text-[10px] font-semibold text-white">
+                        {resItem.type === 'series' ? 'Serial' : 'Film'}
+                      </span>
+                      {resItem.imdbRating && (
+                        <span className="absolute top-2 right-2 px-1.5 py-0.5 rounded-md bg-black/75 text-[10px] font-semibold text-amber-300 tabular-nums">
+                          ★ {resItem.imdbRating}
+                        </span>
+                      )}
+                    </div>
+                    <div className="p-2.5 min-w-0">
+                      <div className="text-xs font-semibold text-white truncate">
+                        {resItem.name}
+                      </div>
+                      {resItem.year && (
+                        <div className="text-[11px] text-white/50 tabular-nums mt-0.5">
+                          {resItem.year}
+                        </div>
+                      )}
+                    </div>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+      </header>
+
+      {/* Main Content Stage */}
+      <main className="relative z-10 max-w-[1040px] mx-auto px-5 sm:px-10 pt-6 sm:pt-14 space-y-8">
+        {/* Apple TV+ 2-Column Hero — Fixed Explicit Poster Size (NEVER .aspect-[2/3]!) */}
+        <section className="flex flex-col md:flex-row items-center md:items-end gap-7 md:gap-10">
+          {displayPoster && (
+            <div className="w-[172px] h-[258px] md:w-[224px] md:h-[336px] rounded-[20px] overflow-hidden ring-1 ring-white/20 shadow-[0_28px_72px_rgba(0,0,0,0.85)] shrink-0 bg-zinc-900">
               <img
-                src={activeItem.poster}
+                src={displayPoster}
                 alt={activeItem.name}
                 referrerPolicy="no-referrer"
                 className="w-full h-full object-cover"
@@ -1629,70 +1940,75 @@ export const SharedVodGuestView: React.FC<SharedVodGuestViewProps> = ({ token })
             </div>
           )}
 
-          <div className="flex-1 min-w-0 text-center sm:text-left space-y-4">
-            <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2 text-xs font-semibold">
-              <span className="px-3 py-1 rounded-full bg-[#E2BE74]/16 text-[#E2BE74] border border-[#E2BE74]/30">
-                Proiecție privată
-              </span>
-              {(activeItem.imdbRating || activeItem.ratingKinopoisk) && (
-                <span className="px-2.5 py-1 rounded-full bg-white/10 text-[#F7F7F5] border border-white/15 inline-flex items-center gap-1 tabular-nums">
-                  <Star className="w-3.5 h-3.5 text-[#E2BE74] fill-current" />
-                  <span>{activeItem.imdbRating || activeItem.ratingKinopoisk}</span>
-                </span>
-              )}
-              {expiresAt > 0 && (
-                <span className="px-2.5 py-1 rounded-full bg-white/[0.06] text-[#98A0B2] border border-white/10 tabular-nums">
-                  {formatShareRemainingLabel(expiresAt)}
-                </span>
-              )}
-            </div>
-
-            <h1 className="text-3xl sm:text-5xl font-bold tracking-tight text-[#F7F7F5] leading-[1.08]">
+          <div className="flex-1 min-w-0 w-full text-center md:text-left space-y-4">
+            <h1 className="text-3xl sm:text-5xl font-bold tracking-[-0.025em] text-white leading-[1.06]">
               {activeItem.name}
             </h1>
 
-            <div className="flex flex-wrap items-center justify-center sm:justify-start gap-3 text-sm text-[#98A0B2] tabular-nums">
-              {(activeItem.year || activeItem.releaseInfo) && (
-                <span className="inline-flex items-center gap-1.5">
-                  <Calendar className="w-4 h-4 opacity-70" />
-                  <span>{activeItem.year || String(activeItem.releaseInfo).slice(0, 4)}</span>
-                </span>
+            {/* Clean Apple Metadata Line */}
+            <div className="flex flex-wrap items-center justify-center md:justify-start gap-x-2.5 gap-y-1.5 text-sm text-white/70 tabular-nums">
+              <span>{activeItem.type === 'series' ? 'Serial' : 'Film'}</span>
+              {displayYear && (
+                <>
+                  <span className="text-white/30">·</span>
+                  <span>{displayYear}</span>
+                </>
               )}
-              {activeItem.runtime && (
-                <span className="inline-flex items-center gap-1.5">
-                  <Clock className="w-4 h-4 opacity-70" />
-                  <span>{activeItem.runtime}</span>
-                </span>
+              {displayRuntime && (
+                <>
+                  <span className="text-white/30">·</span>
+                  <span>{displayRuntime}</span>
+                </>
               )}
-              {activeItem.genres && activeItem.genres.length > 0 && (
-                <span>{activeItem.genres.slice(0, 3).join(', ')}</span>
+              {displayRating && (
+                <>
+                  <span className="text-white/30">·</span>
+                  <span className="inline-flex items-center gap-1 text-white font-semibold">
+                    <Star className="w-3.5 h-3.5 text-amber-300 fill-current" />
+                    <span>{displayRating}</span>
+                  </span>
+                </>
+              )}
+              {displayGenres.length > 0 && (
+                <>
+                  <span className="text-white/30">·</span>
+                  <span className="text-white/60">{displayGenres.slice(0, 3).join(', ')}</span>
+                </>
               )}
             </div>
 
-            {activeItem.description && (
-              <p className="text-sm sm:text-base text-zinc-300 leading-relaxed max-w-2xl">
-                {activeItem.description}
+            {displayDescription && (
+              <p className="text-[15px] leading-[1.6] text-white/78 max-w-[62ch] mx-auto md:mx-0">
+                {displayDescription}
               </p>
             )}
 
-            {/* Primary Play + Download with Subtitles CTAs */}
-            <div className="pt-2 flex flex-wrap items-center justify-center sm:justify-start gap-3">
+            {(enrichedMeta?.director?.length || enrichedMeta?.cast?.length) && (
+              <p className="text-xs text-white/48 max-w-[62ch] mx-auto md:mx-0">
+                {enrichedMeta.director?.length ? `Regie: ${enrichedMeta.director.join(', ')}` : ''}
+                {enrichedMeta.director?.length && enrichedMeta.cast?.length ? ' · ' : ''}
+                {enrichedMeta.cast?.length ? `Cu: ${enrichedMeta.cast.join(', ')}` : ''}
+              </p>
+            )}
+
+            {/* Apple HIG Equal-Height Single-Line Action Row */}
+            <div className="pt-2 flex flex-wrap items-center justify-center md:justify-start gap-3">
               <button
                 type="button"
                 data-guest-play-btn="true"
                 disabled={isResolvingStream && !hasPlayableStream && !offlineSavedItem}
                 onClick={() => startPlayback(selectedSeason, selectedEpisode, false)}
                 style={{ touchAction: 'manipulation' }}
-                className="min-h-[54px] px-7 rounded-2xl bg-[#E2BE74] hover:bg-[#ecd091] active:scale-[0.98] text-black font-bold text-base inline-flex items-center justify-center gap-2.5 cursor-pointer transition shadow-[0_14px_38px_rgba(226,190,116,0.32)] disabled:opacity-60"
+                className="h-[50px] px-7 rounded-full bg-white hover:bg-white/90 active:scale-[0.98] text-black font-semibold text-[15px] inline-flex items-center justify-center gap-2.5 whitespace-nowrap shrink-0 cursor-pointer transition shadow-[0_12px_32px_rgba(0,0,0,0.45)] disabled:opacity-55"
               >
                 {isResolvingStream && !hasPlayableStream ? (
                   <>
-                    <Loader2 className="w-5 h-5 animate-spin" />
+                    <Loader2 className="w-4 h-4 animate-spin" />
                     <span>Se pregătește…</span>
                   </>
                 ) : (
                   <>
-                    <Play className="w-5 h-5 fill-current" />
+                    <Play className="w-4 h-4 fill-current" />
                     <span>
                       {savedResume > 15
                         ? activeItem.type === 'series'
@@ -1712,10 +2028,10 @@ export const SharedVodGuestView: React.FC<SharedVodGuestViewProps> = ({ token })
                   data-guest-download-btn="true"
                   onClick={() => setIsDownloadPanelOpen((v) => !v)}
                   style={{ touchAction: 'manipulation' }}
-                  className={`min-h-[54px] px-5 rounded-2xl border font-semibold text-sm sm:text-base inline-flex items-center justify-center gap-2 cursor-pointer transition active:scale-[0.98] ${
-                    isDownloadPanelOpen || offlineSavedItem
-                      ? 'bg-white text-black border-white shadow-lg'
-                      : 'bg-white/10 hover:bg-white/18 text-white border-white/18 backdrop-blur-xl'
+                  className={`h-[50px] px-6 rounded-full border font-medium text-[15px] inline-flex items-center justify-center gap-2 whitespace-nowrap shrink-0 cursor-pointer transition active:scale-[0.98] ${
+                    isDownloadPanelOpen
+                      ? 'bg-white/25 text-white border-white/40'
+                      : 'bg-white/[0.11] hover:bg-white/[0.19] text-white border-white/[0.18] backdrop-blur-2xl'
                   }`}
                 >
                   {downloadProgress ? (
@@ -1725,13 +2041,13 @@ export const SharedVodGuestView: React.FC<SharedVodGuestViewProps> = ({ token })
                     </>
                   ) : offlineSavedItem ? (
                     <>
-                      <Check className="w-4 h-4 stroke-[3] text-emerald-600" />
-                      <span>Descărcat (MP4 + Subtitrări)</span>
+                      <Check className="w-4 h-4 stroke-[2.5] text-emerald-400" />
+                      <span>Descărcat</span>
                     </>
                   ) : (
                     <>
                       <Download className="w-4 h-4" />
-                      <span>Descarcă (cu subtitrări)</span>
+                      <span>Descarcă (MP4 + .SRT)</span>
                     </>
                   )}
                 </button>
@@ -1743,7 +2059,7 @@ export const SharedVodGuestView: React.FC<SharedVodGuestViewProps> = ({ token })
                   data-guest-play-offline-btn="true"
                   onClick={() => startPlayback(selectedSeason, selectedEpisode, true)}
                   style={{ touchAction: 'manipulation' }}
-                  className="min-h-[54px] px-5 rounded-2xl bg-emerald-500/18 hover:bg-emerald-500/28 text-emerald-200 border border-emerald-400/35 font-semibold text-sm inline-flex items-center gap-2 cursor-pointer"
+                  className="h-[50px] px-5 rounded-full bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-200 border border-emerald-400/35 font-medium text-sm inline-flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer transition"
                 >
                   <HardDriveDownload className="w-4 h-4" />
                   <span>Redă Offline</span>
@@ -1755,55 +2071,69 @@ export const SharedVodGuestView: React.FC<SharedVodGuestViewProps> = ({ token })
                   type="button"
                   onClick={() => setRetryTick((n) => n + 1)}
                   style={{ touchAction: 'manipulation' }}
-                  className="min-h-[54px] px-5 rounded-2xl bg-white/10 hover:bg-white/20 text-white font-semibold text-sm border border-white/15 inline-flex items-center gap-2 cursor-pointer"
+                  className="h-[50px] px-5 rounded-full bg-white/12 hover:bg-white/20 text-white font-medium text-sm border border-white/18 inline-flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <RefreshCw className="w-4 h-4" />
-                  <span>Reîncearcă sursa</span>
+                  <span>Reîncearcă</span>
                 </button>
+              )}
+            </div>
+
+            {/* Quiet Status Footnote (Zero visual clutter) */}
+            <div className="flex flex-wrap items-center justify-center md:justify-start gap-x-3 gap-y-1 text-xs text-white/45 pt-0.5">
+              <span>
+                {activeSource === 'filelist' && flStream?.ok
+                  ? 'Sursă Original HD · Audio Original'
+                  : directStream?.ok
+                    ? 'Sursă Cloud 1080p'
+                    : isResolvingStream
+                      ? 'Se conectează la sursă…'
+                      : 'Sursă indisponibilă temporar'}
+              </span>
+              {subCues.length > 0 && preferredSubLang !== 'off' && (
+                <span>· Subtitrare {subLabel || preferredSubLang.toUpperCase()} pregătită</span>
               )}
             </div>
           </div>
         </section>
 
-        {/* Guest Download Panel: MP4 + Matching .SRT Subtitle + Instant .SRT Export */}
+        {/* Elevated Dark Download Sheet (MP4 + Matching .SRT + Instant .SRT) */}
         {allowDownload && isDownloadPanelOpen && (
           <section
             data-guest-download-panel="true"
-            className="rounded-[26px] bg-[#111319]/92 border border-white/14 backdrop-blur-2xl p-5 sm:p-6 space-y-4 shadow-[0_24px_70px_rgba(0,0,0,0.65)]"
+            className="rounded-[24px] bg-[#141418]/95 border border-white/[0.12] p-5 sm:p-6 space-y-5 shadow-[0_24px_70px_rgba(0,0,0,0.7)]"
           >
-            <div className="flex items-start justify-between gap-3">
-              <div className="min-w-0">
-                <h2 className="text-base sm:text-lg font-bold text-white flex items-center gap-2">
-                  <Download className="w-4 h-4 text-[#E2BE74]" />
-                  <span>
-                    Descarcă {activeItem.type === 'series' ? `S${selectedSeason}:E${selectedEpisode}` : 'filmul'} cu subtitrări
-                  </span>
+            <div className="flex items-start justify-between gap-4">
+              <div className="min-w-0 space-y-1">
+                <h2 className="text-base sm:text-lg font-semibold text-white">
+                  Descarcă {activeItem.type === 'series' ? `S${selectedSeason}:E${selectedEpisode}` : 'filmul'} cu subtitrări
                 </h2>
-                <p className="text-xs text-[#98A0B2] mt-1">
-                  Salvează video (<span className="text-zinc-200">{downloadFilenames.videoFilename}</span>) și subtitrarea (
-                  <span className="text-zinc-200">{downloadFilenames.subtitleFilename}</span>) cu același nume — VLC, Infuse și televizoarele încarcă subtitrarea automat.
+                <p className="text-xs sm:text-[13px] text-white/55 leading-relaxed">
+                  Primești fișierul video{' '}
+                  <span className="text-white/90 font-medium">{downloadFilenames.videoFilename}</span> și subtitrarea{' '}
+                  <span className="text-white/90 font-medium">{downloadFilenames.subtitleFilename}</span> cu același nume — VLC, Infuse și televizoarele încarcă subtitrarea automat.
                 </p>
               </div>
               <button
                 type="button"
                 aria-label="Închide panoul de descărcare"
                 onClick={() => setIsDownloadPanelOpen(false)}
-                className="w-10 h-10 rounded-full bg-white/10 hover:bg-white/20 text-white flex items-center justify-center shrink-0 cursor-pointer"
+                className="w-9 h-9 rounded-full bg-white/10 hover:bg-white/20 text-white/80 flex items-center justify-center shrink-0 cursor-pointer transition"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            {/* Subtitle Language Picker */}
+            {/* Subtitle Language Segmented Row */}
             <div className="space-y-2">
               <div className="flex items-center justify-between gap-2 flex-wrap">
-                <span className="text-xs font-semibold text-zinc-300 inline-flex items-center gap-1.5">
-                  <Subtitles className="w-3.5 h-3.5 text-[#E2BE74]" />
+                <span className="text-xs font-medium text-white/70 inline-flex items-center gap-1.5">
+                  <Subtitles className="w-3.5 h-3.5 text-white/60" />
                   <span>Limbă subtitrare (.SRT)</span>
                 </span>
                 <span
                   data-guest-sub-status="true"
-                  className="text-xs text-zinc-400 tabular-nums"
+                  className="text-xs text-white/50 tabular-nums"
                 >
                   {preferredSubLang === 'off'
                     ? 'Fără subtitrare'
@@ -1822,12 +2152,15 @@ export const SharedVodGuestView: React.FC<SharedVodGuestViewProps> = ({ token })
                       key={opt.id}
                       type="button"
                       data-guest-sub-lang={opt.id}
-                      onClick={() => setPreferredSubLang(opt.id)}
+                      onClick={() => {
+                        setSelectedMkvSubIdx(null);
+                        setPreferredSubLang(opt.id);
+                      }}
                       style={{ touchAction: 'manipulation' }}
-                      className={`min-h-[42px] px-4 rounded-xl text-xs sm:text-sm font-semibold border transition cursor-pointer ${
+                      className={`h-10 px-4 rounded-full text-xs sm:text-sm font-medium border transition cursor-pointer ${
                         active
-                          ? 'bg-[#E2BE74] text-black border-[#E2BE74]'
-                          : 'bg-white/[0.06] hover:bg-white/[0.12] text-zinc-200 border-white/12'
+                          ? 'bg-white text-black border-white font-semibold'
+                          : 'bg-white/[0.06] hover:bg-white/[0.12] text-white/80 border-white/[0.1]'
                       }`}
                     >
                       {opt.label}
@@ -1837,11 +2170,11 @@ export const SharedVodGuestView: React.FC<SharedVodGuestViewProps> = ({ token })
               </div>
             </div>
 
-            {/* Video Quality Selector (only needed when falling back to Cloud HLS) */}
+            {/* Video Quality Selector (only when Cloud HLS is used) */}
             {!flStream?.ok && directStream?.ok && (
               <div className="space-y-2">
-                <span className="text-xs font-semibold text-zinc-300 block">
-                  Calitate video descărcare
+                <span className="text-xs font-medium text-white/70 block">
+                  Calitate descărcare
                 </span>
                 <div className="flex flex-wrap items-center gap-2">
                   {([1080, 720, 480] as const).map((h) => (
@@ -1850,10 +2183,10 @@ export const SharedVodGuestView: React.FC<SharedVodGuestViewProps> = ({ token })
                       type="button"
                       onClick={() => setDownloadQualityHeight(h)}
                       style={{ touchAction: 'manipulation' }}
-                      className={`min-h-[40px] px-4 rounded-xl text-xs font-bold border tabular-nums cursor-pointer ${
+                      className={`h-10 px-4 rounded-full text-xs font-semibold border tabular-nums cursor-pointer transition ${
                         downloadQualityHeight === h
                           ? 'bg-white text-black border-white'
-                          : 'bg-white/[0.06] hover:bg-white/[0.12] text-zinc-200 border-white/12'
+                          : 'bg-white/[0.06] hover:bg-white/[0.12] text-white/80 border-white/[0.1]'
                       }`}
                     >
                       {h}p {h === 1080 ? 'Full HD' : h === 720 ? 'HD' : 'Mobil'}
@@ -1867,24 +2200,24 @@ export const SharedVodGuestView: React.FC<SharedVodGuestViewProps> = ({ token })
             {downloadProgress && (
               <div
                 data-guest-download-progress="true"
-                className="rounded-2xl bg-black/50 border border-[#E2BE74]/35 p-4 space-y-2.5"
+                className="rounded-2xl bg-black/50 border border-white/[0.14] p-4 space-y-2.5"
               >
                 <div className="flex items-center justify-between gap-2 text-xs sm:text-sm">
-                  <span className="font-semibold text-white truncate">
+                  <span className="font-medium text-white truncate">
                     {downloadProgress.stage}
                   </span>
-                  <span className="font-bold text-[#E2BE74] tabular-nums shrink-0">
+                  <span className="font-semibold text-white tabular-nums shrink-0">
                     {downloadProgress.percent}%
                   </span>
                 </div>
-                <div className="w-full h-2 rounded-full bg-white/12 overflow-hidden">
+                <div className="w-full h-1.5 rounded-full bg-white/15 overflow-hidden">
                   <div
-                    className="h-full rounded-full bg-gradient-to-r from-[#E2BE74] to-[#f6dfb0] transition-all duration-300"
+                    className="h-full rounded-full bg-white transition-all duration-300"
                     style={{ width: `${Math.max(3, Math.min(100, downloadProgress.percent))}%` }}
                   />
                 </div>
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-[11px] text-zinc-400 tabular-nums">
+                  <span className="text-[11px] text-white/50 tabular-nums">
                     {downloadProgress.downloadedBytes > 0
                       ? formatBytes(downloadProgress.downloadedBytes)
                       : 'Se inițializează transferul…'}
@@ -1892,7 +2225,7 @@ export const SharedVodGuestView: React.FC<SharedVodGuestViewProps> = ({ token })
                   <button
                     type="button"
                     onClick={handleCancelDownload}
-                    className="min-h-[36px] px-3 rounded-lg bg-rose-500/20 hover:bg-rose-500/35 text-rose-200 text-xs font-semibold cursor-pointer"
+                    className="h-8 px-3 rounded-full bg-rose-500/20 hover:bg-rose-500/35 text-rose-200 text-xs font-medium cursor-pointer"
                   >
                     Anulează
                   </button>
@@ -1903,7 +2236,7 @@ export const SharedVodGuestView: React.FC<SharedVodGuestViewProps> = ({ token })
             {downloadError && (
               <div
                 role="alert"
-                className="px-3.5 py-2.5 rounded-xl bg-rose-500/15 border border-rose-400/35 text-rose-200 text-xs font-semibold"
+                className="px-3.5 py-2.5 rounded-xl bg-rose-500/15 border border-rose-400/30 text-rose-200 text-xs font-medium"
               >
                 {downloadError}
               </div>
@@ -1912,13 +2245,13 @@ export const SharedVodGuestView: React.FC<SharedVodGuestViewProps> = ({ token })
             {downloadSuccessNote && (
               <div
                 data-guest-download-success="true"
-                className="px-3.5 py-2.5 rounded-xl bg-emerald-500/15 border border-emerald-400/35 text-emerald-200 text-xs font-semibold"
+                className="px-3.5 py-2.5 rounded-xl bg-emerald-500/15 border border-emerald-400/30 text-emerald-200 text-xs font-medium"
               >
                 {downloadSuccessNote}
               </div>
             )}
 
-            {/* Action Buttons */}
+            {/* Download Action Buttons */}
             <div className="flex flex-wrap items-center gap-2.5 pt-1">
               {!offlineSavedItem ? (
                 <button
@@ -1927,7 +2260,7 @@ export const SharedVodGuestView: React.FC<SharedVodGuestViewProps> = ({ token })
                   disabled={Boolean(downloadProgress) || !downloadSourceInfo}
                   onClick={() => void handleStartGuestDownload()}
                   style={{ touchAction: 'manipulation' }}
-                  className="min-h-[48px] px-5 rounded-xl bg-[#E2BE74] hover:bg-[#ecd091] text-black font-bold text-sm inline-flex items-center justify-center gap-2 cursor-pointer transition disabled:opacity-50"
+                  className="h-12 px-6 rounded-full bg-white hover:bg-white/90 text-black font-semibold text-sm inline-flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer transition disabled:opacity-45"
                 >
                   {downloadProgress ? (
                     <Loader2 className="w-4 h-4 animate-spin" />
@@ -1953,7 +2286,7 @@ export const SharedVodGuestView: React.FC<SharedVodGuestViewProps> = ({ token })
                       )
                     }
                     style={{ touchAction: 'manipulation' }}
-                    className="min-h-[48px] px-5 rounded-xl bg-[#E2BE74] hover:bg-[#ecd091] text-black font-bold text-sm inline-flex items-center gap-2 cursor-pointer disabled:opacity-50"
+                    className="h-12 px-6 rounded-full bg-white hover:bg-white/90 text-black font-semibold text-sm inline-flex items-center gap-2 whitespace-nowrap cursor-pointer disabled:opacity-45"
                   >
                     {isExportingFiles ? (
                       <Loader2 className="w-4 h-4 animate-spin" />
@@ -1967,7 +2300,7 @@ export const SharedVodGuestView: React.FC<SharedVodGuestViewProps> = ({ token })
                     type="button"
                     onClick={() => void handleDeleteOfflineCopy()}
                     style={{ touchAction: 'manipulation' }}
-                    className="min-h-[48px] px-4 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 text-rose-200 border border-rose-400/30 font-semibold text-xs sm:text-sm inline-flex items-center gap-1.5 cursor-pointer"
+                    className="h-12 px-4 rounded-full bg-rose-500/15 hover:bg-rose-500/25 text-rose-200 border border-rose-400/30 font-medium text-xs sm:text-sm inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
                   >
                     <Trash2 className="w-4 h-4" />
                     <span>Șterge copia ({formatBytes(offlineSavedItem.sizeBytes)})</span>
@@ -1982,9 +2315,9 @@ export const SharedVodGuestView: React.FC<SharedVodGuestViewProps> = ({ token })
                   disabled={subCues.length === 0 || isSubLoading}
                   onClick={handleDownloadSubtitleOnly}
                   style={{ touchAction: 'manipulation' }}
-                  className="min-h-[48px] px-4 rounded-xl bg-white/10 hover:bg-white/18 text-white border border-white/15 font-semibold text-sm inline-flex items-center gap-2 cursor-pointer disabled:opacity-45"
+                  className="h-12 px-5 rounded-full bg-white/[0.1] hover:bg-white/[0.18] text-white border border-white/[0.15] font-medium text-sm inline-flex items-center gap-2 whitespace-nowrap cursor-pointer transition disabled:opacity-40"
                 >
-                  <FileText className="w-4 h-4 text-[#E2BE74]" />
+                  <FileText className="w-4 h-4 text-white/75" />
                   <span>Doar subtitrarea (.SRT)</span>
                 </button>
               )}
@@ -1992,11 +2325,11 @@ export const SharedVodGuestView: React.FC<SharedVodGuestViewProps> = ({ token })
           </section>
         )}
 
-        {/* Series Episode Picker (STRICTLY limited to active series & primary scope!) */}
+        {/* Series Episodes Picker */}
         {activeItem.type === 'series' && availableSeasons.length > 0 && (
-          <section className="rounded-[26px] bg-[#111319]/88 border border-white/10 p-5 sm:p-6 space-y-4">
+          <section className="rounded-[24px] bg-[#141418]/92 border border-white/[0.1] p-5 sm:p-6 space-y-4">
             <div className="flex flex-wrap items-center gap-2">
-              <Layers className="w-4 h-4 text-[#E2BE74]" />
+              <Layers className="w-4 h-4 text-white/60" />
               <span className="text-sm font-semibold text-white mr-2">Episoade</span>
               {availableSeasons.map((sNum) => (
                 <button
@@ -2007,10 +2340,10 @@ export const SharedVodGuestView: React.FC<SharedVodGuestViewProps> = ({ token })
                     setSelectedEpisode(seriesEpisodesBySeason[sNum]?.[0]?.episode || 1);
                   }}
                   style={{ touchAction: 'manipulation' }}
-                  className={`min-h-[40px] px-4 rounded-full text-xs font-bold border transition cursor-pointer ${
+                  className={`h-9 px-4 rounded-full text-xs font-semibold border transition cursor-pointer ${
                     selectedSeason === sNum
-                      ? 'bg-[#E2BE74] text-black border-[#E2BE74]'
-                      : 'bg-white/[0.06] hover:bg-white/[0.12] text-zinc-200 border-white/12'
+                      ? 'bg-white text-black border-white'
+                      : 'bg-white/[0.06] hover:bg-white/[0.12] text-white/80 border-white/[0.1]'
                   }`}
                 >
                   Sezonul {sNum}
@@ -2025,10 +2358,10 @@ export const SharedVodGuestView: React.FC<SharedVodGuestViewProps> = ({ token })
                     key={ch.index}
                     type="button"
                     onClick={() => setEpisodePageIdx(ch.index)}
-                    className={`min-h-[36px] px-3 rounded-full text-xs font-semibold border tabular-nums cursor-pointer ${
+                    className={`h-9 px-3.5 rounded-full text-xs font-medium border tabular-nums cursor-pointer ${
                       episodePageIdx === ch.index
                         ? 'bg-white text-black border-white'
-                        : 'bg-white/[0.06] text-zinc-300 border-white/12'
+                        : 'bg-white/[0.06] text-white/75 border-white/[0.1]'
                     }`}
                   >
                     Ep. {ch.label}
@@ -2057,18 +2390,18 @@ export const SharedVodGuestView: React.FC<SharedVodGuestViewProps> = ({ token })
                     style={{ touchAction: 'manipulation' }}
                     className={`text-left rounded-2xl p-3 border transition cursor-pointer flex items-center gap-3 min-w-0 ${
                       isCur
-                        ? 'bg-[#E2BE74]/15 border-[#E2BE74]/50 text-white'
-                        : 'bg-white/[0.05] hover:bg-white/[0.1] border-white/10 text-zinc-200'
+                        ? 'bg-white/[0.14] border-white/35 text-white'
+                        : 'bg-white/[0.05] hover:bg-white/[0.1] border-white/[0.08] text-white/85'
                     }`}
                   >
-                    <span className="w-10 h-10 rounded-xl bg-black/50 border border-white/15 text-xs font-bold text-[#E2BE74] inline-flex items-center justify-center shrink-0 tabular-nums">
+                    <span className="w-10 h-10 rounded-xl bg-black/50 border border-white/15 text-xs font-semibold text-white inline-flex items-center justify-center shrink-0 tabular-nums">
                       E{ep.episode}
                     </span>
                     <div className="min-w-0 flex-1">
-                      <div className="text-sm font-semibold truncate">
+                      <div className="text-sm font-medium truncate">
                         {ep.name || `Episodul ${ep.episode}`}
                       </div>
-                      <div className="text-xs text-zinc-400 tabular-nums">
+                      <div className="text-xs text-white/50 tabular-nums">
                         Sezonul {selectedSeason} · Ep. {ep.episode}
                       </div>
                     </div>

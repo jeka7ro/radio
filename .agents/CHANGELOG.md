@@ -6,6 +6,18 @@ Acest fișier ține evidența tuturor modificărilor făcute în proiect, indife
 
 ---
 
+### 2027-01-01 21:05 — **Redesign Apple TV+ pentru `/share/<token>` (eliminat bug-ul `.aspect-[2/3]` de 832px, hidratare completă Cinemeta) + Fix „Fără subtitrare” alb activ în player + Fix parametri FileList `q/s/e` & sincronizare MKV** (`SharedVodGuestView.tsx`, `VodNativeHlsPlayer.tsx`)
+- **Autor:** Antigravity
+- **Ce:**
+  - **Fix layout spart pe `/share/<token>` ([SharedVodGuestView.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/SharedVodGuestView.tsx)):** regula globală LG webOS din `src/index.css` (`:not(img).aspect-[2/3] { width: 100% !important }`) marea posterul la `832×1250px` și comprima titlul/butoanele într-o coloană de `120px`. Eliminat complet `.aspect-[2/3]` și refăcut ecranul în stil Apple TV+ (backdrop full-bleed cu scrim cinematografic, bară top floating Liquid Glass, poster fix `224×336px` desktop / `172×258px` mobil, butoane single-line `whitespace-nowrap` egale de `50px`, hidratare completă Cinemeta pentru descriere/rating/durată/genuri/regie/distribuție).
+  - **Fix „Fără subtitrare” evidențiat alb când subtitrările sunt PORNITE ([VodNativeHlsPlayer.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/components/tv/VodNativeHlsPlayer.tsx)):** sincronizat automat `activeSubTrackId` când părintele încarcă o subtitrare online (astfel `#1` devine verde activ), oprit auto-focus-ul forțat pe „Fără subtitrare” la click de mouse/touch și trecut focus-ul pe `focus-visible` + badge clar `Activă: <limbă>`.
+  - **Fix stream & sincronizare subtitrări pe `/share/<token>` ([SharedVodGuestView.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/SharedVodGuestView.tsx)):** corectat parametrii `/api/filelist/resolve` din `title/season/episode` în `q/s/e/ru`, conectat `subReferenceUrl` (`/api/filelist/live-sub?...&ref=1` pentru auto-aliniere 25↔23.976fps și offset-uri), conectat `onSelectEmbeddedSubtitle` pentru subtitrările MKV încorporate (100% sincron, ex. *Gladiator* `MKV • Română` index 27).
+  - **Fix selecție subtitrare CD2/CD1 la filme lungi ([subtitleSearchService.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/services/subtitleSearchService.ts), [SharedVodGuestView.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/SharedVodGuestView.tsx)):** `scoreSubtitleCandidateCoverage` + `expectedDurationSec` resping automat subtitrările parțiale CD1/CD2 (ex. la *Gladiator*, OpenSubtitles servea fișierul CD2 de 592 linii care începea la `00:00` cu dialogul de la ora 1!) și aleg subtitrarea completă (1305 linii) potrivită duratei reale a montajului (Theatrical vs Extended).
+- **De ce:** Screenshot-uri utilizator de pe `https://filmio.my/share/n6jxt3xcb2` (poster uriaș care strica pagina + „Fără subtitrare” afișat alb în timp ce subtitrările apăreau desincronizate).
+- **Fișiere:** `src/views/SharedVodGuestView.tsx`, `src/components/tv/VodNativeHlsPlayer.tsx`, `src/services/subtitleSearchService.ts`, `.agents/CHANGELOG.md`
+
+---
+
 ### 2027-01-01 20:47 — **Fix autentificare automată Admin JEKA la generarea linkurilor cu PIN (`profiles_state_v1` Blobs key + citire PIN live fără prompt inutil)** (`vod-share.mjs`, `vodShareService.ts`, `ShareVodLinkModal.tsx`, `SmartTvLampaViewCore.tsx`, `vodShare.test.ts`)
 - **Autor:** Antigravity
 - **Ce:**

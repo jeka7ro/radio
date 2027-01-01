@@ -2436,6 +2436,24 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
               // ignore
             }
           }
+        } else if (
+          hasActiveSubtitleRef.current &&
+          list.length > 0 &&
+          !(subtitleLabelRef.current || '').includes('MKV')
+        ) {
+          // Parent already auto-loaded an online subtitle: sync activeSubTrackId so the active #1 pill highlights green and "Fără subtitrare" never looks active!
+          const effLang = (preferredSubLangRef.current || 'ro').toLowerCase();
+          const matched =
+            list.find((t) => t.langCode2 === effLang) ||
+            list.find(
+              (t) =>
+                subtitleLabelRef.current &&
+                t.langLabel &&
+                subtitleLabelRef.current.toLowerCase().includes(t.langLabel.toLowerCase())
+            );
+          if (matched) {
+            setActiveSubTrackId(matched.id);
+          }
         }
       })
       .catch(() => {
@@ -9138,16 +9156,25 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
                         setOpenMenu(next);
                         if (next === 'subtitles') {
                           const container = e.currentTarget.parentElement;
-                          window.setTimeout(() => {
-                            const activeBtn =
-                              container?.querySelector<HTMLButtonElement>(
-                                '[data-sub-track-active="true"]'
-                              ) ||
-                              container?.querySelector<HTMLButtonElement>(
-                                '[data-sub-track-opt="true"]'
-                              );
-                            activeBtn?.focus();
-                          }, 40);
+                          // Only auto-focus inside popover on Smart TV / keyboard trigger (prevents mouse click from painting "Fără subtitrare" solid white!)
+                          const isKeyboardTrigger = e.detail === 0;
+                          if (isSmartTvDevice() || isKeyboardTrigger) {
+                            window.setTimeout(() => {
+                              const activeBtn =
+                                container?.querySelector<HTMLButtonElement>(
+                                  '[data-sub-track-active="true"]'
+                                ) ||
+                                (hasActiveSubtitle
+                                  ? container?.querySelector<HTMLButtonElement>(
+                                      '[data-sub-track-opt="true"]:not([data-sub-off-btn="true"])'
+                                    )
+                                  : null) ||
+                                container?.querySelector<HTMLButtonElement>(
+                                  '[data-sub-track-opt="true"]'
+                                );
+                              activeBtn?.focus();
+                            }, 40);
+                          }
                         }
                       }}
                       title="Subtitrări (Butonul Verde)"
@@ -9195,6 +9222,7 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
                           <button
                             type="button"
                             data-sub-track-opt="true"
+                            data-sub-off-btn="true"
                             data-sub-track-active={
                               !hasActiveSubtitle ? 'true' : undefined
                             }
@@ -9204,15 +9232,19 @@ export const VodNativeHlsPlayer: React.FC<VodNativeHlsPlayerProps> = ({
                               onClearSubtitle?.();
                               setOpenMenu('none');
                             }}
-                            className={`w-full px-3 py-2 rounded-xl text-left text-xs font-semibold flex items-center justify-between transition-all focus:outline-none focus:bg-white focus:text-zinc-950 focus:ring-2 focus:ring-white cursor-pointer ${!hasActiveSubtitle
-                              ? 'bg-white/25 text-white border border-white/30'
-                              : 'bg-white/10 hover:bg-white/15 text-white/90'
+                            className={`w-full px-3 py-2 rounded-xl text-left text-xs font-semibold flex items-center justify-between transition-all focus:outline-none focus-visible:bg-white focus-visible:text-zinc-950 focus-visible:ring-2 focus-visible:ring-white cursor-pointer ${!hasActiveSubtitle
+                              ? 'bg-emerald-400 text-zinc-950 font-bold border border-emerald-300 shadow-sm'
+                              : 'bg-white/[0.08] hover:bg-white/15 text-white/75 border border-white/10'
                               }`}
                           >
                             <span>Fără subtitrare</span>
-                            {!hasActiveSubtitle && (
-                              <Check className="w-3.5 h-3.5" />
-                            )}
+                            {!hasActiveSubtitle ? (
+                              <Check className="w-3.5 h-3.5 stroke-[3]" />
+                            ) : subtitleLabel ? (
+                              <span className="px-2 py-0.5 rounded-full bg-emerald-400/20 text-emerald-300 text-[10px] font-bold truncate max-w-[150px]">
+                                Activă: {subtitleLabel}
+                              </span>
+                            ) : null}
                           </button>
                         </div>
 

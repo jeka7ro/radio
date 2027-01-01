@@ -601,6 +601,61 @@ export function filterDisplayAudioItems<T>(
 }
 
 /**
+ * Scores a downloaded subtitle candidate's temporal coverage so split CD1/CD2 half-movie
+ * subtitles (e.g. 592 cues ending at 84 min or starting mid-dialogue at 00:00) NEVER beat
+ * full-length subtitles, and Theatrical vs Extended cuts match the video's actual duration.
+ */
+export function scoreSubtitleCandidateCoverage(
+  cues: SubtitleCue[],
+  expectedDurationSec?: number,
+  isMovie = true
+): number {
+  if (!Array.isArray(cues) || cues.length === 0) return -10_000;
+  const firstStart = Number(cues[0]?.start || 0);
+  const lastEnd = Number(cues[cues.length - 1]?.end || 0);
+  const cueCount = cues.length;
+
+  if (!isMovie) {
+    return Math.min(500, cueCount);
+  }
+
+  let score = 0;
+  const hasDur = typeof expectedDurationSec === 'number' && expectedDurationSec >= 3600;
+  if (hasDur) {
+    const coverageRatio = lastEnd / expectedDurationSec;
+    if (coverageRatio < 0.72) {
+      // Split CD1/CD2 partial subtitle — strongly reject
+      score -= 1500;
+    } else if (coverageRatio > 1.35) {
+      // Wrong cut / concatenated garbage
+      score -= 600;
+    } else {
+      // Full-length match: reward closest match to the actual video cut duration (Theatrical vs Extended!)
+      const diffSec = Math.abs(lastEnd - expectedDurationSec);
+      score += Math.max(0, 600 - Math.round(diffSec / 3));
+    }
+    if (firstStart <= 3 && cueCount < 750 && expectedDurationSec >= 5400) {
+      // Classic CD2 starting mid-sentence at 00:00
+      score -= 900;
+    }
+  } else {
+    // No video duration hint yet: still strongly penalize short CD1/CD2 splits on feature films
+    if (lastEnd < 5400 && cueCount < 800) {
+      score -= 700;
+    } else if (lastEnd >= 5400) {
+      score += 300;
+    }
+    if (firstStart <= 3 && cueCount < 750) {
+      score -= 500;
+    }
+  }
+
+  // Prefer richer complete subtitle scripts over bare forced/partial tracks
+  score += Math.min(250, Math.round(cueCount / 6));
+  return score;
+}
+
+/**
  * Automatically resolve IMDb ID (if missing) and fetch + download the best subtitle according to preferredLang.
  */
 export async function autoResolveAndFetchBestRoRuSubtitle(params: {
@@ -612,6 +667,7 @@ export async function autoResolveAndFetchBestRoRuSubtitle(params: {
   episode?: number;
   preferredLang?: string;
   releaseHint?: string;
+  expectedDurationSec?: number;
 }): Promise<{
   resolvedImdbId: string;
   track: OnlineSubtitleTrack;
@@ -669,37 +725,83 @@ export async function autoResolveAndFetchBestRoRuSubtitle(params: {
     requestedLang,
     ...baseOrder.filter((c) => c !== requestedLang),
   ];
-  const candidateTracks: OnlineSubtitleTrack[] = [];
-  const seenUrls = new Set<string>();
+  const isMovie = params.type === 'movie';
   for (const code of pref) {
+    const langTracks: OnlineSubtitleTrack[] = [];
+    const seenUrls = new Set<string>();
     for (const t of tracks) {
       if (t.langCode2 === code && t.url && !seenUrls.has(t.url)) {
         seenUrls.add(t.url);
-        candidateTracks.push(t);
-        if (candidateTracks.length >= 4) break;
+        langTracks.push(t);
+        if (langTracks.length >= (isMovie ? 6 : 3)) break;
       }
     }
-    if (candidateTracks.length >= 4) break;
-  }
+    if (langTracks.length === 0) continue;
 
-  for (const chosen of candidateTracks) {
-    try {
-      const { vttBlobUrl, cues } = await downloadSubtitleAsVttBlobUrl(
-        chosen.url,
-        0,
-        chosen.langCode2
+    // For movies, evaluate top candidates in parallel so split CD1/CD2 subtitles never beat full-length cut-matched subtitles!
+    if (isMovie && langTracks.length > 1) {
+      const downloaded = await Promise.all(
+        langTracks.map(async (chosen, idx) => {
+          try {
+            const { vttBlobUrl, cues } = await downloadSubtitleAsVttBlobUrl(
+              chosen.url,
+              0,
+              chosen.langCode2
+            );
+            if (!cues || cues.length === 0) {
+              URL.revokeObjectURL(vttBlobUrl);
+              return null;
+            }
+            const score =
+              scoreSubtitleCandidateCoverage(cues, params.expectedDurationSec, true) -
+              idx * 5;
+            return { chosen, vttBlobUrl, cues, score };
+          } catch {
+            return null;
+          }
+        })
       );
-      if (cues && cues.length > 0) {
+      const valid = downloaded
+        .filter((x): x is NonNullable<typeof x> => Boolean(x))
+        .sort((a, b) => b.score - a.score);
+      if (valid.length > 0) {
+        const best = valid[0];
+        for (let i = 1; i < valid.length; i++) {
+          try {
+            URL.revokeObjectURL(valid[i].vttBlobUrl);
+          } catch {
+            // ignore
+          }
+        }
         return {
           resolvedImdbId: cleanImdb,
-          track: chosen,
-          vttBlobUrl,
-          cues,
+          track: best.chosen,
+          vttBlobUrl: best.vttBlobUrl,
+          cues: best.cues,
         };
       }
-      URL.revokeObjectURL(vttBlobUrl);
-    } catch {
-      // try next subtitle candidate if upstream returned 404/empty
+      continue;
+    }
+
+    for (const chosen of langTracks) {
+      try {
+        const { vttBlobUrl, cues } = await downloadSubtitleAsVttBlobUrl(
+          chosen.url,
+          0,
+          chosen.langCode2
+        );
+        if (cues && cues.length > 0) {
+          return {
+            resolvedImdbId: cleanImdb,
+            track: chosen,
+            vttBlobUrl,
+            cues,
+          };
+        }
+        URL.revokeObjectURL(vttBlobUrl);
+      } catch {
+        // try next subtitle candidate if upstream returned 404/empty
+      }
     }
   }
 
