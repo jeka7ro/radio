@@ -40,10 +40,14 @@ const TEST_ADMIN_PIN = '54321';
 function installMockBlobStores() {
   const sharesData = new Map<string, unknown>();
   const profilesData = new Map<string, unknown>();
-  profilesData.set('profiles_v1', [
-    { id: 'p1', name: 'JEKA', pin: TEST_ADMIN_PIN, isAdmin: true },
-    { id: 'p2', name: 'Emma', pin: '1111' },
-  ]);
+  // Match tv-sync.mjs exact blob key ('profiles_state_v1') and object shape ({ profiles, deletedMap })
+  profilesData.set('profiles_state_v1', {
+    profiles: [
+      { id: 'p1', name: 'JEKA', pin: TEST_ADMIN_PIN, isAdmin: true },
+      { id: 'p2', name: 'Emma', pin: '1111' },
+    ],
+    deletedMap: {},
+  });
 
   const g = globalThis as Record<string, unknown>;
   g.__aetherVodSharesState = {

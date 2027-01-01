@@ -1,4 +1,8 @@
 import {
+  isProfileRememberedOnDevice,
+  loadSharedProfiles,
+} from './deviceContinuityService';
+import {
   buildPublicShareUrl,
   type SharedVodAdminSummary,
   type SharedVodItemSnapshot,
@@ -9,6 +13,14 @@ import {
 export function readVerifiedAdminPin(): string {
   if (typeof window === 'undefined') return '';
   try {
+    // 1. Authoritative check: if JEKA (p1) is already unlocked/remembered on this device, use p1's live synced PIN automatically
+    const profiles = loadSharedProfiles();
+    const adminProf = profiles.find((p) => p.id === 'p1');
+    if (adminProf && isProfileRememberedOnDevice(adminProf)) {
+      const livePin = String(adminProf.pin || '').trim();
+      if (livePin) return livePin;
+    }
+    // 2. Fallback to direct session/local verified token
     const s =
       window.sessionStorage.getItem('smartcinema_pin_verified_p1') ||
       window.localStorage.getItem('smartcinema_pin_verified_p1') ||

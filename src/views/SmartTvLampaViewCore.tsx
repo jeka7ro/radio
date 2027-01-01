@@ -22191,6 +22191,11 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                           }}
                           selectedSeason={selectedSeason}
                           selectedEpisode={selectedEpisode}
+                          adminPin={
+                            isAdminJekaProfile(activeProfile) && !isPinLockRequired
+                              ? activeProfile?.pin
+                              : undefined
+                          }
                           onClose={() => setIsShareVodModalOpen(false)}
                         />,
                         document.body

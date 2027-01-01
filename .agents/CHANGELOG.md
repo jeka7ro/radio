@@ -6,6 +6,16 @@ Acest fișier ține evidența tuturor modificărilor făcute în proiect, indife
 
 ---
 
+### 2027-01-01 20:47 — **Fix autentificare automată Admin JEKA la generarea linkurilor cu PIN (`profiles_state_v1` Blobs key + citire PIN live fără prompt inutil)** (`vod-share.mjs`, `vodShareService.ts`, `ShareVodLinkModal.tsx`, `SmartTvLampaViewCore.tsx`, `vodShare.test.ts`)
+- **Autor:** Antigravity
+- **Ce:**
+  - **Cauză rădăcină #1 ([vod-share.mjs](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/netlify/functions/vod-share.mjs)):** `vod-share.mjs` citea cheia greșită `profiles_v1` în loc de cheia reală `profiles_state_v1` (`{ profiles, deletedMap }`) scrisă de `tv-sync.mjs`, căzând pe PIN-ul de seed și respingând PIN-ul real live al profilului JEKA (`p1`). Schimbat la `profiles_state_v1` (cu fallback `profiles_v1` și auto-refresh la mismatch).
+  - **Cauză rădăcină #2 ([vodShareService.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/services/vodShareService.ts), [ShareVodLinkModal.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/components/vod/ShareVodLinkModal.tsx), [SmartTvLampaViewCore.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/SmartTvLampaViewCore.tsx)):** `readVerifiedAdminPin()` folosește acum `loadSharedProfiles()` + `isProfileRememberedOnDevice(p1)`, iar `SmartTvLampaViewCore.tsx` transmite direct `activeProfile.pin` când JEKA e deja logat — modalul nu mai cere niciodată reintroducerea PIN-ului JEKA.
+- **De ce:** Screenshot utilizator din producție (`filmio.my`): fereastra cerea „Confirmă PIN-ul administratorului (JEKA)” și respingea PIN-ul real din cauza cheii `profiles_v1` greșite.
+- **Fișiere:** `netlify/functions/vod-share.mjs`, `src/services/vodShareService.ts`, `src/components/vod/ShareVodLinkModal.tsx`, `src/views/SmartTvLampaViewCore.tsx`, `tests/vodShare.test.ts`, `.agents/CHANGELOG.md`
+
+---
+
 ### 2027-01-01 20:32 — **Linkuri private cu PIN pentru partajare izolat pe un singur titlu (`/share/<token>`), cu Descărcare Video `.MP4` + Subtitrări `.SRT` și Căutare opțională per link** (`vodShareLogic.mjs`, `vod-share.mjs`, `vodShareHelpers.ts`, `vodShareService.ts`, `ShareVodLinkModal.tsx`, `SharedVodGuestView.tsx`, `App.tsx`, `SmartTvLampaViewCore.tsx`, `RemoteVodDetailModal.tsx`, `netlify.toml`, `stream-server.ts`, `index.css`, `vodShare.test.ts`)
 - **Autor:** Antigravity
 - **Ce:**

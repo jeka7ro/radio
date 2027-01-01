@@ -27,7 +27,8 @@ import {
 const SHARES_STORE_NAME = 'filmio-vod-shares-v1';
 const SHARES_BLOB_KEY = 'shares_map_v1';
 const PROFILES_STORE_NAME = 'filmio-tv-sync-v1';
-const PROFILES_BLOB_KEY = 'profiles_v1';
+const PROFILES_BLOB_KEY = 'profiles_state_v1';
+const LEGACY_PROFILES_BLOB_KEY = 'profiles_v1';
 const BLOB_CACHE_TTL_MS = 10_000;
 
 const memState = globalThis.__aetherVodSharesState || {
@@ -61,28 +62,30 @@ function getProfilesBlobStore() {
   }
 }
 
-async function resolveAdminProfilePin() {
+async function resolveAdminProfilePin(forceFresh = false) {
   const now = Date.now();
-  if (memState.adminPinCache && now - memState.adminPinCacheTs < 60_000) {
+  if (!forceFresh && memState.adminPinCache && now - memState.adminPinCacheTs < 60_000) {
     return memState.adminPinCache;
   }
   const profStore = getProfilesBlobStore();
   if (profStore) {
-    try {
-      const data = await profStore.get(PROFILES_BLOB_KEY, { type: 'json' });
-      const list = Array.isArray(data)
-        ? data
-        : Array.isArray(data?.profiles)
-          ? data.profiles
-          : [];
-      const p1 = list.find((p) => p && p.id === 'p1');
-      if (p1 && typeof p1.pin === 'string' && p1.pin.trim()) {
-        memState.adminPinCache = p1.pin.trim();
-        memState.adminPinCacheTs = now;
-        return memState.adminPinCache;
+    for (const blobKey of [PROFILES_BLOB_KEY, LEGACY_PROFILES_BLOB_KEY]) {
+      try {
+        const data = await profStore.get(blobKey, { type: 'json' });
+        const list = Array.isArray(data)
+          ? data
+          : Array.isArray(data?.profiles)
+            ? data.profiles
+            : [];
+        const p1 = list.find((p) => p && p.id === 'p1');
+        if (p1 && typeof p1.pin === 'string' && p1.pin.trim()) {
+          memState.adminPinCache = p1.pin.trim();
+          memState.adminPinCacheTs = now;
+          return memState.adminPinCache;
+        }
+      } catch {
+        // try next key
       }
-    } catch {
-      // fall through to seed
     }
   }
   const seedP1 = Array.isArray(SEED_PROFILES)
@@ -308,10 +311,13 @@ export default async function handler(request) {
     }
 
     // 2. Admin-only actions (create / list / revoke): require valid p1 Admin PIN
-    const expectedAdminPin = await resolveAdminProfilePin();
     const providedAdminPin = String(
       request.headers.get('x-filmio-admin-pin') || body.adminPin || ''
     ).trim();
+    let expectedAdminPin = await resolveAdminProfilePin(false);
+    if (!expectedAdminPin || !timingSafeEqualStr(providedAdminPin, expectedAdminPin)) {
+      expectedAdminPin = await resolveAdminProfilePin(true);
+    }
     if (!expectedAdminPin || !timingSafeEqualStr(providedAdminPin, expectedAdminPin)) {
       return jsonResponse({ ok: false, code: 'unauthorized' });
     }

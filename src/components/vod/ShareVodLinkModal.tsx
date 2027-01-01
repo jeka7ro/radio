@@ -33,6 +33,7 @@ interface ShareVodLinkModalProps {
   item: SharedVodItemSnapshot | null;
   selectedSeason?: number;
   selectedEpisode?: number;
+  adminPin?: string;
   onClose: () => void;
 }
 
@@ -78,6 +79,7 @@ export const ShareVodLinkModal: React.FC<ShareVodLinkModalProps> = ({
   item,
   selectedSeason = 1,
   selectedEpisode = 1,
+  adminPin,
   onClose,
 }) => {
   const [pinInput, setPinInput] = useState<string>(() => makeClientRandomPin());
@@ -105,7 +107,8 @@ export const ShareVodLinkModal: React.FC<ShareVodLinkModalProps> = ({
   const [isLoadingShares, setIsLoadingShares] = useState<boolean>(false);
   const [revokingToken, setRevokingToken] = useState<string | null>(null);
 
-  const effectiveAdminPin = adminPinOverride.trim() || readVerifiedAdminPin();
+  const effectiveAdminPin =
+    adminPinOverride.trim() || String(adminPin || '').trim() || readVerifiedAdminPin();
 
   const refreshActiveShares = useCallback(async () => {
     if (!item?.id) return;
