@@ -18,6 +18,8 @@ import { SettingsView } from './views/SettingsView';
 import { SmartTvLampaView } from './views/SmartTvLampaViewCore';
 import { HiFiRoonView } from './views/HiFiRoonView';
 import { FilmioRemoteView } from './views/FilmioRemoteView';
+import { SharedVodGuestView } from './views/SharedVodGuestView';
+import { extractShareTokenFromLocation } from './utils/vodShareHelpers';
 import {
   SMART_TV_UA_REGEX,
   MOBILE_PHONE_UA_REGEX,
@@ -80,6 +82,14 @@ export const App: React.FC = () => {
   useTheme();
   const { t } = useTranslation();
 
+  const [shareToken, setShareToken] = useState<string | null>(() => {
+    if (typeof window === 'undefined') return null;
+    return extractShareTokenFromLocation(
+      window.location.pathname,
+      window.location.search
+    );
+  });
+
   const [isHiFiMode, setIsHiFiMode] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     const params = new URLSearchParams(window.location.search);
@@ -122,7 +132,7 @@ export const App: React.FC = () => {
     return true;
   });
 
-  const { countries, selectedCountry, isLoading: isCountriesLoading } = useCountries(!isSmartTvMode);
+  const { countries, selectedCountry, isLoading: isCountriesLoading } = useCountries(!isSmartTvMode && !shareToken);
 
   const activeTab = useRadioStore((state) => (isSmartTvMode ? 'home' : state.activeTab));
   const setActiveTab = useRadioStore((state) => state.setActiveTab);
@@ -173,6 +183,7 @@ export const App: React.FC = () => {
     const handlePopState = () => {
       const p = window.location.pathname.toLowerCase();
       const h = window.location.hostname.toLowerCase();
+      setShareToken(extractShareTokenFromLocation(window.location.pathname, window.location.search));
       setIsHiFiMode(h === 'hifi.filmio.my' || p === '/hifi' || p.startsWith('/hifi/'));
       setIsRemoteMode(h === 'remote.filmio.my' || p === '/remote' || p.startsWith('/remote/'));
     };
@@ -334,9 +345,15 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('keydown', handleTvRemoteKeyDown);
   }, [setActiveTab, isSmartTvMode]);
 
-  // Ensure Hi-Fi (/hifi) and Remote (/remote) get native document scrolling on iPadOS/iOS/Desktop (never trapped by smart-tv-mode fixed body)
+  // Ensure Hi-Fi (/hifi), Remote (/remote), and Private Share (/share/<token>) get native document scrolling on iPadOS/iOS/Desktop
   useEffect(() => {
     const html = document.documentElement;
+    if (shareToken) {
+      html.classList.add('share-guest-mode');
+      html.classList.remove('smart-tv-mode');
+    } else {
+      html.classList.remove('share-guest-mode');
+    }
     if (isHiFiMode) {
       html.classList.add('hifi-mode');
       html.classList.remove('smart-tv-mode');
@@ -350,14 +367,15 @@ export const App: React.FC = () => {
       html.classList.remove('remote-mode');
     }
     return () => {
+      html.classList.remove('share-guest-mode');
       html.classList.remove('hifi-mode');
       html.classList.remove('remote-mode');
     };
-  }, [isHiFiMode, isRemoteMode]);
+  }, [shareToken, isHiFiMode, isRemoteMode]);
 
   // Dynamically update document title
   useEffect(() => {
-    if (isHiFiMode || isRemoteMode) return;
+    if (shareToken || isHiFiMode || isRemoteMode) return;
     if (isSmartTvMode) {
       document.title = 'Filmio';
       return;
@@ -368,7 +386,16 @@ export const App: React.FC = () => {
     } else {
       document.title = 'Filmio';
     }
-  }, [isHiFiMode, isRemoteMode, isSmartTvMode, activeTab, selectedCountry.localizedName, currentStation, playerStatus, t]);
+  }, [shareToken, isHiFiMode, isRemoteMode, isSmartTvMode, activeTab, selectedCountry.localizedName, currentStation, playerStatus, t]);
+
+  // STRICT ISOLATION: Private PIN-protected share links (/share/<token>) NEVER mount Remote, HiFi, SmartTV, or platform chrome
+  if (shareToken) {
+    return (
+      <TvErrorBoundary>
+        <SharedVodGuestView token={shareToken} />
+      </TvErrorBoundary>
+    );
+  }
 
   if (isRemoteMode) {
     return (

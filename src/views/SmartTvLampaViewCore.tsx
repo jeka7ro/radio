@@ -61,7 +61,9 @@ import {
   ListPlus,
   ListChecks,
   Compass,
+  Share2,
 } from 'lucide-react';
+import { ShareVodLinkModal } from '../components/vod/ShareVodLinkModal';
 import { matchesSmartSearch } from '../utils/smartSearch';
 import {
   clearAllOfflineMusic,
@@ -3805,9 +3807,11 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
   const [downloadsFilterTab, setDownloadsFilterTab] = useState<'all' | 'movies' | 'series' | 'music'>('all');
   const [isDownloadsEditMode, setIsDownloadsEditMode] = useState<boolean>(false);
   const [isDownloadModalOpen, setIsDownloadModalOpen] = useState<boolean>(false);
+  const [isShareVodModalOpen, setIsShareVodModalOpen] = useState<boolean>(false);
 
   useEffect(() => {
     setIsDownloadModalOpen(false);
+    setIsShareVodModalOpen(false);
     setIsInfoSheetOpen(false);
     setIsEpisodesDrawerOpen(false);
     setIsDownloadsEditMode(false);
@@ -5218,6 +5222,10 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
         setIsDownloadModalOpen(false);
         return;
       }
+      if (isShareVodModalOpen) {
+        setIsShareVodModalOpen(false);
+        return;
+      }
       if (document.querySelector('[data-iedem-detail-modal="true"]')) {
         window.dispatchEvent(new CustomEvent('aether:close-iedem-detail'));
         return;
@@ -5377,6 +5385,7 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
     isCatalogDrawerOpen,
     isSubFinderOpen,
     isDownloadModalOpen,
+    isShareVodModalOpen,
     section,
   ]);
 
@@ -5476,6 +5485,10 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
         }
         if (isDownloadModalOpen) {
           setIsDownloadModalOpen(false);
+          return;
+        }
+        if (isShareVodModalOpen) {
+          setIsShareVodModalOpen(false);
           return;
         }
         if (document.querySelector('[data-iedem-detail-modal="true"]')) {
@@ -6735,6 +6748,7 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
           document.querySelector<HTMLElement>('[data-weather-modal="true"]') ||
           (isSubFinderOpen ? document.querySelector<HTMLElement>('[data-sub-finder-modal="true"]') : null) ||
           (isDownloadModalOpen ? document.querySelector<HTMLElement>('[data-download-modal="true"]') : null) ||
+          (isShareVodModalOpen ? document.querySelector<HTMLElement>('[data-share-vod-modal="true"]') : null) ||
           (isTrailerModalOpen ? document.querySelector<HTMLElement>('[data-trailer-fullscreen-box="true"]') : null) ||
           document.querySelector<HTMLElement>('[data-iedem-detail-modal="true"]') ||
           document.querySelector<HTMLElement>('[data-music-fullscreen-modal="true"]');
@@ -7653,6 +7667,7 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
     isTrailerModalOpen,
     isHandoffModalOpen,
     isDownloadModalOpen,
+    isShareVodModalOpen,
     isPinLockRequired,
     isProfilePickerOpen,
     editingProfileId,
@@ -21922,6 +21937,37 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
                             );
                           })()}
 
+                          {/* Private PIN Share Link Pill (Admin JEKA only, strictly non-18+ & non-YouTube) */}
+                          {isAdminJekaProfile(activeProfile) &&
+                            !isPinLockRequired &&
+                            !activeVodItem.isAdult18 &&
+                            !activeVodItem.isAdultKlubnichka &&
+                            !String(activeVodItem.id || '').startsWith('klub_') &&
+                            !String(activeVodItem.id || '').startsWith('yt_') && (
+                              <button
+                                type="button"
+                                data-vod-share-link-btn="true"
+                                title={tr(
+                                  'Trimite link privat cu PIN (fără acces la platformă)',
+                                  'Send private PIN link (no platform access)',
+                                  'Отправить приватную ссылку с PIN'
+                                )}
+                                aria-label={tr(
+                                  'Trimite link privat cu PIN',
+                                  'Send private PIN link',
+                                  'Отправить приватную ссылку с PIN'
+                                )}
+                                onClick={() => setIsShareVodModalOpen(true)}
+                                className={`h-9 w-9 sm:h-11 sm:w-12 rounded-full border flex items-center justify-center shrink-0 transition-all cursor-pointer focus:outline-none focus:ring-4 focus:ring-white ${
+                                  isShareVodModalOpen
+                                    ? 'bg-[#E2BE74] text-[#141414] border-[#f3d99d] shadow-[0_6px_20px_rgba(226,190,116,0.35)]'
+                                    : 'bg-white/10 backdrop-blur-xl border-white/15 shadow-[inset_0_1px_0_rgba(255,255,255,0.22)] hover:bg-white hover:text-[#141414] focus:bg-white focus:text-[#141414] text-white'
+                                }`}
+                              >
+                                <Share2 className="w-4 h-4 sm:w-[18px] sm:h-[18px] shrink-0" />
+                              </button>
+                            )}
+
                           {/* Subtitles Icon Pill */}
                           <button
                             type="button"
@@ -22118,6 +22164,37 @@ export const SmartTvLampaView: React.FC<SmartTvLampaViewProps> = ({
 
                       </div>
                     </div>
+
+                    {/* PRIVATE PIN-PROTECTED SINGLE-TITLE SHARE MODAL (Admin JEKA only) */}
+                    {isShareVodModalOpen &&
+                      createPortal(
+                        <ShareVodLinkModal
+                          isOpen={isShareVodModalOpen}
+                          item={{
+                            id: activeVodItem.id,
+                            imdbId: activeVodItem.imdbId,
+                            kpId: activeVodItem.kpId,
+                            iedemFid: activeVodItem.iedemFid,
+                            name: activeVodItem.name,
+                            nameOriginal: activeVodItem.nameOriginal,
+                            type: activeVodItem.type,
+                            poster: activeVodItem.poster,
+                            background: activeVodItem.background,
+                            description: activeVodItem.description,
+                            releaseInfo: activeVodItem.releaseInfo,
+                            year: activeVodItem.year,
+                            runtime: activeVodItem.runtime,
+                            imdbRating: activeVodItem.imdbRating,
+                            ratingKinopoisk: activeVodItem.ratingKinopoisk,
+                            country: activeVodItem.country,
+                            genres: activeVodItem.genres,
+                          }}
+                          selectedSeason={selectedSeason}
+                          selectedEpisode={selectedEpisode}
+                          onClose={() => setIsShareVodModalOpen(false)}
+                        />,
+                        document.body
+                      )}
 
                     {/* LOCAL / OFFLINE DOWNLOAD MODAL OVERLAY (Sezon & Episoade + Piste Audio + Calitate Video) */}
                     {isDownloadModalOpen &&

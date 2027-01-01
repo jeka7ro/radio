@@ -11,11 +11,14 @@ import {
   Loader2,
   Play,
   RotateCcw,
+  Share2,
   Star,
   Tv,
   Users,
   X,
 } from 'lucide-react';
+import { ShareVodLinkModal } from '../vod/ShareVodLinkModal';
+import { readVerifiedAdminPin } from '../../services/vodShareService';
 import {
   formatRemoteTime,
   type RemoteVodState,
@@ -206,17 +209,22 @@ export const RemoteVodDetailModal: React.FC<RemoteVodDetailModalProps> = ({
   const [isLaunching, setIsLaunching] = useState<boolean>(false);
   const [isSavingFav, setIsSavingFav] = useState<boolean>(false);
   const [isAboutExpanded, setIsAboutExpanded] = useState<boolean>(false);
+  const [isShareModalOpen, setIsShareModalOpen] = useState<boolean>(false);
   const episodesAnchorRef = useRef<HTMLDivElement | null>(null);
 
-  // Close cleanly on Escape key
+  useEffect(() => {
+    setIsShareModalOpen(false);
+  }, [item?.id]);
+
+  // Close cleanly on Escape key (only when Share modal is not open)
   useEffect(() => {
     if (!item) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape' && !isShareModalOpen) onClose();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [item, onClose]);
+  }, [item, onClose, isShareModalOpen]);
 
   const isCurrentlyPlayingThis = useMemo(() => {
     if (!item || !activeVod) return false;
@@ -1107,6 +1115,22 @@ export const RemoteVodDetailModal: React.FC<RemoteVodDetailModalProps> = ({
                   <span>{isSaved ? 'Salvat' : 'Favorite'}</span>
                 </button>
               )}
+
+              {!item.isAdult18 &&
+                !String(item.id || '').startsWith('klub_') &&
+                !String(item.id || '').startsWith('yt_') &&
+                Boolean(readVerifiedAdminPin()) && (
+                  <button
+                    type="button"
+                    data-remote-share-link-btn="true"
+                    onClick={() => setIsShareModalOpen(true)}
+                    style={{ touchAction: 'manipulation' }}
+                    className="min-h-[48px] px-4 rounded-2xl border bg-white/[0.07] hover:bg-white/[0.14] border-white/[0.1] text-white text-sm font-semibold inline-flex items-center justify-center gap-2 transition active:scale-95 cursor-pointer"
+                  >
+                    <Share2 className="w-4 h-4 text-[#E2BE74]" />
+                    <span>Trimite cu PIN</span>
+                  </button>
+                )}
             </div>
 
             {/* Collapsible About / Synopsis / Cast Accordion (Collapsed by default so Episodes stay immediately visible) */}
@@ -1475,6 +1499,35 @@ export const RemoteVodDetailModal: React.FC<RemoteVodDetailModalProps> = ({
           </div>
         </div>
       </div>
+
+      <ShareVodLinkModal
+        isOpen={isShareModalOpen}
+        item={
+          isShareModalOpen
+            ? {
+                id: enrichedLaunchItem.id,
+                imdbId: enrichedLaunchItem.imdbId,
+                kpId: enrichedLaunchItem.kpId,
+                iedemFid: enrichedLaunchItem.iedemFid,
+                name: meta?.title || enrichedLaunchItem.name,
+                nameOriginal: enrichedLaunchItem.nameOriginal,
+                type: enrichedLaunchItem.type,
+                poster: posterUrl || enrichedLaunchItem.poster,
+                background: meta?.backdrop || enrichedLaunchItem.backdrop,
+                description: descriptionText || enrichedLaunchItem.description,
+                releaseInfo: meta?.releaseInfo || enrichedLaunchItem.releaseInfo,
+                year: enrichedLaunchItem.year,
+                runtime: meta?.runtime || enrichedLaunchItem.runtime,
+                imdbRating: meta?.imdbRating || enrichedLaunchItem.imdbRating,
+                country: enrichedLaunchItem.country,
+                genres: genresList.length > 0 ? genresList : enrichedLaunchItem.genres,
+              }
+            : null
+        }
+        selectedSeason={selectedSeason}
+        selectedEpisode={effectiveEpisode || 1}
+        onClose={() => setIsShareModalOpen(false)}
+      />
     </div>
   );
 };

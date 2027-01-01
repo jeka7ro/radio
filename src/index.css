@@ -1702,14 +1702,17 @@ html.smart-tv-sub1080 [data-vod-card="true"] {
   -webkit-overflow-scrolling: touch;
 }
 
-/* Unlock 100% native 120Hz ProMotion iPadOS / iOS Safari / Desktop scrolling on /hifi & /remote
+/* Unlock 100% native 120Hz ProMotion iPadOS / iOS Safari / Desktop scrolling on /hifi, /remote & /share
    (avoids html overflow-x: hidden scroll-container trap & smart-tv-mode fixed lock). */
 html.hifi-mode:not(.ios-pwa-standalone),
 html.hifi-mode:not(.ios-pwa-standalone) body,
 html.hifi-mode:not(.ios-pwa-standalone) #root,
 html.remote-mode:not(.ios-pwa-standalone),
 html.remote-mode:not(.ios-pwa-standalone) body,
-html.remote-mode:not(.ios-pwa-standalone) #root {
+html.remote-mode:not(.ios-pwa-standalone) #root,
+html.share-guest-mode:not(.ios-pwa-standalone),
+html.share-guest-mode:not(.ios-pwa-standalone) body,
+html.share-guest-mode:not(.ios-pwa-standalone) #root {
   position: relative !important;
   height: auto !important;
   overflow-x: clip !important;

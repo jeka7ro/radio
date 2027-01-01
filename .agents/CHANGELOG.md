@@ -6,6 +6,27 @@ Acest fișier ține evidența tuturor modificărilor făcute în proiect, indife
 
 ---
 
+### 2027-01-01 20:32 — **Linkuri private cu PIN pentru partajare izolat pe un singur titlu (`/share/<token>`), cu Descărcare Video `.MP4` + Subtitrări `.SRT` și Căutare opțională per link** (`vodShareLogic.mjs`, `vod-share.mjs`, `vodShareHelpers.ts`, `vodShareService.ts`, `ShareVodLinkModal.tsx`, `SharedVodGuestView.tsx`, `App.tsx`, `SmartTvLampaViewCore.tsx`, `RemoteVodDetailModal.tsx`, `netlify.toml`, `stream-server.ts`, `index.css`, `vodShare.test.ts`)
+- **Autor:** Antigravity
+- **Ce:**
+  - **Backend securizat + logică pură ([vodShareLogic.mjs](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/shared/vodShareLogic.mjs), [vod-share.mjs](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/netlify/functions/vod-share.mjs), [netlify.toml](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/netlify.toml)):**
+    - Endpoint `/api/vod-share` persistat în `@netlify/blobs` (`filmio-vod-shares-v1`, strong consistency, write-dedupe) cu PIN hash-uit SHA-256 cu salt + verificare constant-time, blocare anti brute-force după 8 greșeli (10 min), expirare configurabilă (24h / 3z / 7z / 30z), revocare instantanee și blocare strictă a oricărui conținut 18+.
+    - Acțiunile de administrare (`create`, `list`, `revoke`) verifică dinamic PIN-ul profilului admin (`p1` JEKA) din `filmio-tv-sync-v1`, fără secrete hardcodate.
+    - Suport per link pentru `allowDownload` (ON implicit) și `allowSearch` (OFF implicit — opțional, doar filme/seriale non-18+).
+  - **UI Admin „Trimite link cu PIN” ([ShareVodLinkModal.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/components/vod/ShareVodLinkModal.tsx), [SmartTvLampaViewCore.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/SmartTvLampaViewCore.tsx), [RemoteVodDetailModal.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/components/remote/RemoteVodDetailModal.tsx)):**
+    - Buton disponibil doar pentru Admin (`p1`) pe filme/seriale normale (exclus 18+ și YouTube), atât din pagina de detalii VOD cât și din `/remote`.
+    - Generare PIN aleatoriu/personalizat, alegere valabilitate, scop serial (Tot serialul / Sezon / Episod), 2 bife separate (`Permite descărcare Video + Subtitrare .SRT` ON implicit + `Permite căutare alte filme/seriale` OFF implicit), copiere rapidă „Link + PIN” (mereu cu `https://filmio.my/share/<token>` chiar dacă e generat din LAN), listă linkuri active + buton **Revocă**.
+  - **Cameră de proiecție izolată pentru invitat (`/share/<token>`, [SharedVodGuestView.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/SharedVodGuestView.tsx), [App.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/App.tsx), [index.css](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/index.css)):**
+    - Montat cu prioritate maximă în `App.tsx` (nu montează niciodată Smart TV, `/remote`, `/hifi`, sidebar, profiluri, TV Live, Radio, Muzică sau 18+).
+    - Ecran PIN cu poster/titlu -> redare nativă `<VodNativeHlsPlayer>` (QNAP Cloudflare tunnel FileList 1080p/4K cu **0 MB egress Netlify** + fallback Cloud 1080p, subtitrări auto RO/EN/RU, resume strict local).
+    - **Descărcare cu subtitrări (`allowDownload`):** salvează `.mp4` (prin QNAP `?download=1` sau CDN direct, **zero proxy Netlify**) + subtitrare UTF-8 BOM `.srt` (RO/EN/RU) cu același nume de bază (`Gladiator (2000).mp4` + `Gladiator (2000).ro.srt`), buton instant „Doar subtitrarea (.SRT)” și redare Offline direct pe `/share/<token>` (stocată izolat sub `share_<token>`).
+    - **Căutare opțională (`allowSearch`):** activă doar dacă administratorul a bifat-o pe link; caută Cinemeta direct din browser (**0 KB trafic Netlify**), filtrează strict 18+, permite redare + descărcare `.mp4` + `.srt` pe orice rezultat și revenire rapidă la titlul inițial.
+  - **Teste unitare ([vodShare.test.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/tests/vodShare.test.ts)):** acoperire completă pentru token/PIN/lockout/revocare/18+/SRT/nume fișiere/handler serverless.
+- **De ce:** Solicitare utilizator: partajare privată prin link cu PIN pentru un film (ex. *Gladiator*) fără acces la restul platformei Filmio, cu opțiune de descărcare cu subtitrări și opțiune configurabilă de căutare/descărcare alte filme.
+- **Fișiere:** `src/shared/vodShareLogic.mjs`, `src/utils/vodShareHelpers.ts`, `netlify/functions/vod-share.mjs`, `src/services/vodShareService.ts`, `src/components/vod/ShareVodLinkModal.tsx`, `src/views/SharedVodGuestView.tsx`, `src/App.tsx`, `src/index.css`, `src/views/SmartTvLampaViewCore.tsx`, `src/components/remote/RemoteVodDetailModal.tsx`, `netlify.toml`, `server/stream-server.ts`, `tests/vodShare.test.ts`, `.agents/CHANGELOG.md`
+
+---
+
 ### 2026-12-27 20:54 — **Fix dublu OSD la redare Offline / Mod Avion și poster offline încorporat pentru `Полярный` (și toate descărcările)** (`vodSeekHelpers.ts`, `SmartTvLampaViewCore.tsx`, `offlineMediaService.ts`, `VodNativeHlsPlayer.tsx`, `smartTvLampaHelpers.ts`, `vodSeekAndEpisodeNav.test.ts`)
 - **Autor:** Antigravity
 - **Ce:**

@@ -31,6 +31,8 @@ import radioMetaHandler from '../netlify/functions/radio-meta.mjs';
 import iedemVodHandler from '../netlify/functions/iedem-vod.mjs';
 // @ts-ignore
 import { handler as vodStreamHandler } from '../netlify/functions/vod-stream.mjs';
+// @ts-ignore
+import vodShareHandler from '../netlify/functions/vod-share.mjs';
 
 const PORT = Number(process.env.PORT || 8769);
 const HOST = '0.0.0.0';
@@ -619,6 +621,15 @@ const handleRequest = async (
         urlPath: rawUrl,
         defaultPort: PORT,
         extraHeaders: { 'X-Filmio-Runtime': 'qnap-local' },
+      });
+      return;
+    }
+
+    if (pathname === '/api/vod-share' && process.env.FILMIO_LOCAL_VOD_SHARE === '1') {
+      await invokeWebHandlerOnNodeHttp(req, res, vodShareHandler, {
+        urlPath: rawUrl,
+        defaultPort: PORT,
+        extraHeaders: { 'X-Filmio-Runtime': 'local-share-test' },
       });
       return;
     }

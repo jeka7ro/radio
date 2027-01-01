@@ -40,6 +40,12 @@
   force = true
 
 [[redirects]]
+  from = "/api/vod-share"
+  to = "/.netlify/functions/vod-share"
+  status = 200
+  force = true
+
+[[redirects]]
   from = "/api/filelist/*"
   to = "/.netlify/functions/filelist-catalog"
   status = 200
@@ -289,6 +295,20 @@
   [headers.values]
     X-Content-Type-Options = "nosniff"
     Strict-Transport-Security = "max-age=31536000; includeSubDomains"
+
+[[headers]]
+  for = "/share"
+  [headers.values]
+    Cache-Control = "no-cache, no-store, must-revalidate"
+    Referrer-Policy = "no-referrer"
+    X-Robots-Tag = "noindex, nofollow"
+
+[[headers]]
+  for = "/share/*"
+  [headers.values]
+    Cache-Control = "no-cache, no-store, must-revalidate"
+    Referrer-Policy = "no-referrer"
+    X-Robots-Tag = "noindex, nofollow"
 
 [[headers]]
   for = "/sw.js"
