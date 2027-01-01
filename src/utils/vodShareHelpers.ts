@@ -279,3 +279,99 @@ export function isBlockedGuestSearchResult(raw: {
   }
   return false;
 }
+
+const RUSSIAN_DUB_LABEL_RE =
+  /[а-яёіїєґА-ЯЁІЇЄҐ]|\b(rus|russian|ru\s*dub|iedem|kinozal|lostfilm|hdrezka|rezka|jaskier|alexfilm|baibako|kubik|coldfilm|newstudio)\b/i;
+
+/**
+ * Strictly rejects Russian-dub-only cloud streams (e.g. iEdem VIP) for foreign (non-Russian)
+ * titles so a foreign movie like Gladiator can NEVER silently fall back to Russian dubbing.
+ */
+export function shouldRejectRussianDubDirectStream(
+  isForeign: boolean,
+  audioNames?: string[],
+  sourcePath?: string
+): boolean {
+  if (!isForeign) return false;
+  const src = String(sourcePath || '').trim();
+  if (/\b(iedem|kinozal)\b/i.test(src)) return true;
+  if (Array.isArray(audioNames) && audioNames.length > 0) {
+    const allRussian = audioNames.every((name) => RUSSIAN_DUB_LABEL_RE.test(String(name || '')));
+    if (allRussian) return true;
+  }
+  return false;
+}
+
+export interface FileListTorrentCandidateLite {
+  id: number;
+  releaseTitle?: string;
+  quality?: string;
+  sizeBytes?: number;
+  seeders?: number;
+  isRo?: boolean;
+}
+
+function isFastH2641080Release(title: string): boolean {
+  const t = String(title || '');
+  if (/\b(2160p|4k|uhd|bdmv|remux|hevc|x265|h\.?265|dovi|dv)\b/i.test(t)) return false;
+  if (!/\b(1080p|720p)\b/i.test(t)) return false;
+  return /\b(x264|h\.?264|avc)\b/i.test(t) || !/\b(x265|h\.?265|hevc)\b/i.test(t);
+}
+
+/**
+ * For external / mobile guests streaming via Cloudflare Tunnel (including iPhone Safari HLS),
+ * prefers a fast native 1080p H.264 release (zero video transcode on QNAP, <2s startup)
+ * over heavy 35GB 4K HEVC remuxes that can time out over mobile 5G.
+ */
+export function pickFastOriginalFileListTorrent<T extends FileListTorrentCandidateLite>(
+  torrents: T[] | undefined,
+  current?: T | null,
+  excludeIds?: Set<number>
+): T | null {
+  const list = Array.isArray(torrents) ? torrents : [];
+  if (
+    current &&
+    (!excludeIds || !excludeIds.has(current.id)) &&
+    isFastH2641080Release(current.releaseTitle || '') &&
+    Number(current.seeders || 0) >= 3
+  ) {
+    return current;
+  }
+
+  const eligible = list.filter((t) => {
+    if (!t || !t.id) return false;
+    if (excludeIds && excludeIds.has(t.id)) return false;
+    if (Number(t.seeders || 0) <= 0) return false;
+    const title = String(t.releaseTitle || '');
+    if (/\b(bdmv|iso|3d|sbs|hsbs)\b/i.test(title)) return false;
+    return true;
+  });
+  if (eligible.length === 0) return null;
+
+  const scoreCandidate = (t: T): number => {
+    const title = String(t.releaseTitle || '');
+    const seeders = Number(t.seeders || 0);
+    const sizeGb = Number(t.sizeBytes || 0) / (1024 * 1024 * 1024);
+    let score = 0;
+
+    if (isFastH2641080Release(title)) {
+      score += 500;
+      if (/\b1080p\b/i.test(title)) score += 120;
+      if (/\b(x264|h\.?264|avc)\b/i.test(title)) score += 80;
+    } else if (/\b1080p\b/i.test(title) && !/\bremux\b/i.test(title)) {
+      score += 220;
+    } else if (/\b(2160p|4k)\b/i.test(title)) {
+      score -= 180;
+    }
+
+    if (/\bremux\b/i.test(title)) score -= 220;
+    if (t.isRo) score += 60;
+    if (/\btheatrical\b/i.test(title)) score += 35;
+    if (sizeGb > 0 && sizeGb <= 16) score += 45;
+    else if (sizeGb > 28) score -= 70;
+    score += Math.min(100, Math.round(Math.log2(seeders + 1) * 18));
+    return score;
+  };
+
+  return [...eligible].sort((a, b) => scoreCandidate(b) - scoreCandidate(a))[0] || null;
+}

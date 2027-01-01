@@ -31,6 +31,8 @@ import {
   formatSrtTimestamp,
   isBlockedGuestSearchResult,
   isPrivateLanHost,
+  pickFastOriginalFileListTorrent,
+  shouldRejectRussianDubDirectStream,
 } from '../src/utils/vodShareHelpers.ts';
 // @ts-ignore — Netlify ESM function under test
 import vodShareHandler from '../netlify/functions/vod-share.mjs';
@@ -277,6 +279,48 @@ test('vodShareHelpers: URL parsing, LAN rewrite to filmio.my, SRT export & match
   assert.equal(isBlockedGuestSearchResult({ id: 'tt0172495', name: 'Gladiator', genres: ['Action'] }), false);
   assert.equal(isBlockedGuestSearchResult({ id: 'klub_12', name: 'X' }), true);
   assert.equal(isBlockedGuestSearchResult({ id: 'tt123', name: 'X', genres: ['18+'] }), true);
+
+  // Strict Foreign Audio policy: NEVER allow Russian-dubbed iEdem VIP on foreign movies!
+  assert.equal(
+    shouldRejectRussianDubDirectStream(true, ['Русский (iEdem VIP • 1080p)'], 'iEdem VIP (1080p Full HD)'),
+    true
+  );
+  assert.equal(
+    shouldRejectRussianDubDirectStream(false, ['Русский (iEdem VIP • 1080p)'], 'iEdem VIP (1080p Full HD)'),
+    false
+  );
+  assert.equal(
+    shouldRejectRussianDubDirectStream(true, ['English Original'], 'Direct 1080p'),
+    false
+  );
+
+  // Fast 1080p H.264 selector beats 35GB 4K HEVC for instant iPhone/mobile Cloudflare HLS startup
+  const picked = pickFastOriginalFileListTorrent(
+    [
+      {
+        id: 987008,
+        releaseTitle: 'Gladiator.2000.Theatrical.Cut.2160p.MA.WEB-DL.DTS-X.7.1.H.265-Kitsune',
+        sizeBytes: 37708724297,
+        seeders: 28,
+        isRo: false,
+      },
+      {
+        id: 799148,
+        releaseTitle: 'Gladiator.2000.Theatrical.Cut.1080p.BluRay.DD5.1.x264-playHD',
+        sizeBytes: 24018868894,
+        seeders: 22,
+        isRo: true,
+      },
+    ],
+    {
+      id: 987008,
+      releaseTitle: 'Gladiator.2000.Theatrical.Cut.2160p.MA.WEB-DL.DTS-X.7.1.H.265-Kitsune',
+      sizeBytes: 37708724297,
+      seeders: 28,
+      isRo: false,
+    }
+  );
+  assert.equal(picked?.id, 799148);
 });
 
 test('vod-share serverless handler: full lifecycle, auth guard, lockout, revoke, malformed JSON', async () => {

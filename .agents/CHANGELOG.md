@@ -6,6 +6,17 @@ Acest fișier ține evidența tuturor modificărilor făcute în proiect, indife
 
 ---
 
+### 2027-01-01 21:26 — **Blocare strictă dublaj rusesc (`iEdem VIP`) pe filme străine în `/share/<token>` + selecție automată 1080p H.264 Original Audio (pornire <2s pe iPhone 5G)** (`vodShareHelpers.ts`, `SharedVodGuestView.tsx`, `vodShare.test.ts`)
+- **Autor:** Antigravity
+- **Ce:**
+  - **Eliminat complet dublajul rusesc pe filme străine ([vodShareHelpers.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/utils/vodShareHelpers.ts), [SharedVodGuestView.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/SharedVodGuestView.tsx)):** eliminat fallback-ul care reîncerca `/api/vod-stream` fără `ru=0` și adăugat gardul strict `shouldRejectRussianDubDirectStream` — pe filmele străine (ex. *Gladiator*) sursa `Русский (iEdem VIP • 1080p)` nu mai poate fi încărcată, redată sau afișată în lista de surse.
+  - **Pornire instant <2s pe iPhone Safari / 5G ([vodShareHelpers.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/utils/vodShareHelpers.ts), [SharedVodGuestView.tsx](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/src/views/SharedVodGuestView.tsx)):** `pickFastOriginalFileListTorrent` alege automat varianta nativă `1080p x264` cu audio Original Engleză (ex. `id=799148`, `Gladiator.2000.Theatrical.Cut.1080p.BluRay.DD5.1.x264-playHD`, zero transcodare video pe QNAP, verificat live `<2s` pe `/api/filelist/hls.m3u8`) în locul torrentului de `35.12 GB` 4K HEVC care dădea timeout pe iPhone 5G. La eroare de stream, face failover tot pe următorul torrent Original Audio, niciodată pe dublaj rusesc.
+  - **Teste unitare ([vodShare.test.ts](file:///Users/eugeniucazmal/Downloads/dev_office/radio%201/tests/vodShare.test.ts)):** acoperire pentru `shouldRejectRussianDubDirectStream` și `pickFastOriginalFileListTorrent`.
+- **De ce:** Screenshot utilizator de pe iPhone 5G pe `filmio.my/share/...`: torrentul 4K HEVC de 35 GB a dat timeout pe HLS mobil și a căzut pe dublajul rusesc `Русский (iEdem VIP • 1080p)`.
+- **Fișiere:** `src/utils/vodShareHelpers.ts`, `src/views/SharedVodGuestView.tsx`, `tests/vodShare.test.ts`, `.agents/CHANGELOG.md`
+
+---
+
 ### 2027-01-01 21:05 — **Redesign Apple TV+ pentru `/share/<token>` (eliminat bug-ul `.aspect-[2/3]` de 832px, hidratare completă Cinemeta) + Fix „Fără subtitrare” alb activ în player + Fix parametri FileList `q/s/e` & sincronizare MKV** (`SharedVodGuestView.tsx`, `VodNativeHlsPlayer.tsx`)
 - **Autor:** Antigravity
 - **Ce:**

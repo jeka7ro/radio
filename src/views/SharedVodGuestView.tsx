@@ -63,6 +63,8 @@ import {
   buildSrtFromSubtitleCues,
   formatShareRemainingLabel,
   isBlockedGuestSearchResult,
+  pickFastOriginalFileListTorrent,
+  shouldRejectRussianDubDirectStream,
   type SharedVodItemSnapshot,
   type SharedVodPreview,
   type SharedVodScope,
@@ -220,6 +222,7 @@ export const SharedVodGuestView: React.FC<SharedVodGuestViewProps> = ({ token })
   const [flStream, setFlStream] = useState<ResolvedFileListStream | null>(null);
   const [directStream, setDirectStream] = useState<ResolvedDirectVodStream | null>(null);
   const [activeSource, setActiveSource] = useState<'filelist' | 'direct'>('direct');
+  const [failedFlTorrentIds, setFailedFlTorrentIds] = useState<number[]>([]);
   const [streamError, setStreamError] = useState<boolean>(false);
   const [retryTick, setRetryTick] = useState<number>(0);
 
@@ -634,6 +637,7 @@ export const SharedVodGuestView: React.FC<SharedVodGuestViewProps> = ({ token })
     setMkvLiveCues([]);
     setMkvLiveLabel('');
     setLiveDiscoveredMkvTracks([]);
+    setFailedFlTorrentIds([]);
     setAudioTrackIdx(-1);
     setEnrichedMeta(null);
     setActiveItem(nextItem);
@@ -675,34 +679,70 @@ export const SharedVodGuestView: React.FC<SharedVodGuestViewProps> = ({ token })
       const flPromise: Promise<ResolvedFileListStream | null> = isLocalHomeServer()
         ? (async () => {
             try {
-              const qs = new URLSearchParams({
-                q: queryTitle,
-                type: activeItem.type,
-                year: yearStr,
-                ru: isForeign ? '0' : '1',
-                maxQ: '1080p',
-              });
-              if (cleanImdb) qs.set('imdb', cleanImdb);
-              if (activeItem.type === 'series') {
-                qs.set('s', String(selectedSeason));
-                qs.set('e', String(selectedEpisode));
-              }
-              const res = await fetch(buildFileListApiUrl(`/api/filelist/resolve?${qs.toString()}`));
+              const buildFlResolveUrl = (explicitTorrentId?: number) => {
+                const qs = new URLSearchParams({
+                  q: queryTitle,
+                  type: activeItem.type,
+                  year: yearStr,
+                  ru: isForeign ? '0' : '1',
+                  maxQ: '1080p',
+                });
+                if (cleanImdb) qs.set('imdb', cleanImdb);
+                if (activeItem.type === 'series') {
+                  qs.set('s', String(selectedSeason));
+                  qs.set('e', String(selectedEpisode));
+                }
+                if (explicitTorrentId) {
+                  qs.set('id', String(explicitTorrentId));
+                  qs.set('strictId', '1');
+                }
+                return buildFileListApiUrl(`/api/filelist/resolve?${qs.toString()}`);
+              };
+
+              const res = await fetch(buildFlResolveUrl());
               if (!res.ok) return null;
-              const d = (await res.json()) as ResolvedFileListStream;
-              if (d?.ok && d.streamUrl) {
-                return {
-                  ...d,
-                  streamUrl: buildFileListApiUrl(d.streamUrl),
-                };
+              let d = (await res.json()) as ResolvedFileListStream;
+              if (!d?.ok || !d.streamUrl) return null;
+
+              // Prefer a fast native 1080p H.264 Original-Audio release (instant <2s iPhone/mobile HLS startup without 4K HEVC timeout!)
+              const excludeSet = new Set<number>(failedFlTorrentIds);
+              const fastCandidate = pickFastOriginalFileListTorrent(
+                d.torrents,
+                d.selectedTorrent,
+                excludeSet
+              );
+              if (fastCandidate && fastCandidate.id && fastCandidate.id !== d.torrentId) {
+                try {
+                  const resFast = await fetch(buildFlResolveUrl(fastCandidate.id));
+                  if (resFast.ok) {
+                    const fastData = (await resFast.json()) as ResolvedFileListStream;
+                    if (fastData?.ok && fastData.streamUrl) {
+                      d = {
+                        ...fastData,
+                        torrents:
+                          fastData.torrents && fastData.torrents.length > 0
+                            ? fastData.torrents
+                            : d.torrents,
+                      };
+                    }
+                  }
+                } catch {
+                  // keep initial resolve
+                }
               }
-              return null;
+
+              if (!d.streamUrl) return null;
+              return {
+                ...d,
+                streamUrl: buildFileListApiUrl(d.streamUrl),
+              };
             } catch {
               return null;
             }
           })()
         : Promise.resolve(null);
 
+      // STRICT FOREIGN AUDIO POLICY: NEVER fall back to Russian-dubbed iEdem/Kinozal streams for foreign movies/series!
       const directPromise = (async (): Promise<ResolvedDirectVodStream | null> => {
         const first = await resolveDirectVodStreamClient({
           kp: activeItem.kpId,
@@ -715,23 +755,18 @@ export const SharedVodGuestView: React.FC<SharedVodGuestViewProps> = ({ token })
           ru: isForeign ? '0' : '1',
         }).catch(() => ({ ok: false } as ResolvedDirectVodStream));
         if (first?.ok && (first.hlsUrl || first.dashUrl || first.proxyHlsUrl)) {
+          if (
+            shouldRejectRussianDubDirectStream(
+              isForeign,
+              first.audioNames,
+              first.sourcePath
+            )
+          ) {
+            return null;
+          }
           return first;
         }
-        if (isForeign) {
-          const second = await resolveDirectVodStreamClient({
-            kp: activeItem.kpId,
-            imdb: cleanImdb,
-            title: queryTitle,
-            type: activeItem.type,
-            year: yearStr,
-            season: selectedSeason,
-            episode: selectedEpisode,
-          }).catch(() => ({ ok: false } as ResolvedDirectVodStream));
-          if (second?.ok && (second.hlsUrl || second.dashUrl || second.proxyHlsUrl)) {
-            return second;
-          }
-        }
-        return first?.seasons?.length ? first : null;
+        return !isForeign && first?.seasons?.length ? first : null;
       })();
 
       const [flRes, dirRes] = await Promise.all([flPromise, directPromise]);
@@ -802,6 +837,7 @@ export const SharedVodGuestView: React.FC<SharedVodGuestViewProps> = ({ token })
     selectedSeason,
     selectedEpisode,
     retryTick,
+    failedFlTorrentIds,
     effectiveScope.mode,
     effectiveScope.season,
     effectiveScope.episode,
@@ -1689,9 +1725,27 @@ export const SharedVodGuestView: React.FC<SharedVodGuestViewProps> = ({ token })
                 setPlayOfflineMode(false);
                 return;
               }
+              // On FileList error, fail over to the NEXT fast Original-Audio torrent (NEVER to a Russian dub!)
+              if (activeSource === 'filelist' && flStream?.torrentId) {
+                const nextFailed = new Set<number>([...failedFlTorrentIds, flStream.torrentId]);
+                const nextAlt = pickFastOriginalFileListTorrent(
+                  flStream.torrents,
+                  null,
+                  nextFailed
+                );
+                if (nextAlt && nextAlt.id && nextFailed.size <= 3) {
+                  setFailedFlTorrentIds(Array.from(nextFailed));
+                  return;
+                }
+              }
               if (
                 activeSource === 'filelist' &&
                 directStream?.ok &&
+                !shouldRejectRussianDubDirectStream(
+                  isForeignItem,
+                  directStream.audioNames,
+                  directStream.sourcePath
+                ) &&
                 (directStream.hlsUrl || directStream.dashUrl || directStream.proxyHlsUrl)
               ) {
                 setActiveSource('direct');
